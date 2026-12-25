@@ -73,14 +73,6 @@ int flex_scheduler_init(struct flex *flex)
 	return 0;
 }
 
-/* Cleanup scheduler resources -- free N_Counter tables. */
-void flex_scheduler_cleanup(struct flex *flex)
-{
-	int pol;
-	for (pol = 0; pol < FLEX_TX_POLARITIES; pol++)
-		flex_n_counter_cleanup(&flex->tx_pol[pol]);
-}
-
 /* Compute current cycle/frame from wall clock.
  *
  * FLEX time-division structure (ARIB STD-43A Section 3.2.1):
@@ -191,6 +183,37 @@ int flex_scheduler_ers_cycles(int collapse, int bitrate)
 	return cycles;
 }
 
+/* A message to one of the Operator Messaging Addresses: all pagers look for it from frame 0 on, whatever their own frame */
+int flex_scheduler_is_system(const flex_msg_t *msg)
+{
+	return msg->temp_delivery_slot < 0 && flex_capcode_special_type(msg->capcode) == FLEX_ADDR_OPER_MSG;
+}
+
+/* First frame of a system message: frame 0 of the next cycle, or the first one after it with room (STD-43A 3.9.2).
+ * After the first cycle of an hour a message without a delay is sent at once.
+ * A System Event Notification is sent in any frame (STD-43A 3.8.2.4). */
+void flex_scheduler_system_frame(flex_msg_t *msg)
+{
+	uint32_t lsb = (uint32_t)(msg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK;
+	flex_frame_time_t ft;
+	uint32_t first;
+
+	if (!msg->flex->network_mode || !flex_scheduler_is_system(msg) || lsb == FLEX_OPER_MSG_SYS_EVENT)
+		return;
+	flex_scheduler_get_time(msg->flex, &ft);
+	if (!msg->next_send_frame && ft.cycle)
+		return;
+	first = (msg->next_send_frame > ft.number + 1) ? msg->next_send_frame : ft.number + 1;
+	msg->next_send_frame = (first + 127) / 128 * 128;
+}
+
+/* Whether a message is a fragment after the first one, for which the pager stays awake.  The parts of a long numeric message
+ * are messages of their own to the pager. */
+int flex_scheduler_is_continuation(const flex_msg_t *msg)
+{
+	return msg->total_fragments > 1 && msg->fragment_index > 0 && msg->msg_type != FLEX_MSG_TYPE_NUMERIC;
+}
+
 /* Select baud rate for the next frame based on queued messages.
  *
  * Walks the message list and counts messages per (speed, modulation_type) group.
@@ -219,11 +242,11 @@ enum flex_fit flex_scheduler_fit(const flex_msg_t *msg, const flex_frame_time_t 
 				return FLEX_FIT_NONE;
 		}
 	}
-	if (flex->collapse > 0) {
+	if (flex->collapse > 0 && !flex_scheduler_is_system(msg)) {
 		flex_scheduler_capcode_info(msg->capcode, &sched);
-		/* frames since the one of the pager; with carry-on it stays for up to 3 more */
-		late = (ft->frame - sched.assigned_frame) % (1U << flex->collapse);
-		if (late > ((msg->fragment_index > 0 && flex->num_transmissions <= 1) ? 3 : 0))
+		/* frames since the one of the pager; it stays for all fragments of a message */
+		late = (ft->frame - sched.assigned_frame) % (1U << flex_scheduler_pager_collapse(flex));
+		if (late && (!flex_scheduler_is_continuation(msg) || flex->num_transmissions > 1))
 			return FLEX_FIT_NONE;
 	}
 	return (msg->fragment_index > 0) ? FLEX_FIT_NEXT : FLEX_FIT_FREE;
@@ -387,6 +410,23 @@ uint32_t flex_scheduler_repeat_interval(int collapse, int td_collapse)
 	return 1U << m;
 }
 
+int flex_scheduler_pager_collapse(const struct flex *flex)
+{
+	return (flex->num_transmissions > 1 && flex->td_collapse >= 0) ? flex->td_collapse : flex->collapse;
+}
+
+/* Whether each POCSAG slot is also one a repeat interval later, so that no frame with repeats is left out (STD-43A 7.1.2) */
+int flex_scheduler_pocsag_slots_repeat(const struct flex *flex)
+{
+	int interval = flex_scheduler_repeat_interval(flex->collapse, flex->td_collapse), i;
+
+	for (i = 0; i < 128; i++) {
+		if (flex->pocsag_frame_slots[i] != flex->pocsag_frame_slots[(i + interval) % 128])
+			return 0;
+	}
+	return 1;
+}
+
 /* Compute repeat unit for multiple transmission (Spec Section 3.4.2, Fig. 3.4.2-3).
  *
  * repeat_unit = num_transmissions × repeat_interval.
@@ -398,101 +438,6 @@ uint32_t flex_scheduler_repeat_unit(int num_transmissions, int collapse, int td_
 		return flex_scheduler_repeat_interval(collapse, td_collapse);
 	return (uint32_t)num_transmissions *
 	       flex_scheduler_repeat_interval(collapse, td_collapse);
-}
-
-/* Determine which subframe index (0..num_transmissions-1) to transmit
- * for the current frame number.
- *
- * Per Spec Section 3.4.2 / Fig. 3.4.2-3:
- * Within each repeat unit, subframes are transmitted in order at
- * repeat_interval spacing.  The subframe index is:
- *   (frame / repeat_interval) % num_transmissions
- *
- * Returns 0 if num_transmissions <= 1 (no subframing). */
-int flex_scheduler_subframe_index(uint32_t frame, int num_transmissions,
-				  int collapse, int td_collapse)
-{
-	uint32_t interval;
-
-	if (num_transmissions <= 1)
-		return 0;
-
-	interval = flex_scheduler_repeat_interval(collapse, td_collapse);
-	return (int)((frame / interval) % (uint32_t)num_transmissions);
-}
-
-/* Request a parameter change (collapse, num_transmissions, td_collapse).
- *
- * Per §3.4.2: "the base station waits until transmission of the multiple
- * transmission units for the paging information is completed, then changes
- * these parameters.  Once the parameters are changed, Frames without paging
- * information are transmitted for the duration of one repeat unit at the
- * value before the change."
- *
- * If num_transmissions <= 1 (no repeat), the change is applied immediately.
- * Otherwise, the scheduler enters a two-phase transition:
- *   1. DRAIN: finish the current repeat unit (send remaining copies)
- *   2. COOLDOWN: send idle frames for one repeat unit at old params
- *   3. Apply new params
- *
- * Returns 1 if the change was deferred (transition started),
- *         0 if applied immediately. */
-int flex_scheduler_request_param_change(struct flex *flex,
-					int new_collapse,
-					int new_num_transmissions,
-					int new_td_collapse,
-					uint32_t current_abs_frame)
-{
-	/* No transition needed if not currently using multiple transmission */
-	if (flex->num_transmissions <= 1) {
-		flex->collapse = new_collapse;
-		flex->num_transmissions = new_num_transmissions;
-		flex->td_collapse = new_td_collapse;
-		return 0;
-	}
-
-	/* No change — nothing to do */
-	if (new_collapse == flex->collapse &&
-	    new_num_transmissions == flex->num_transmissions &&
-	    new_td_collapse == flex->td_collapse)
-		return 0;
-
-	/* Already in a transition — update pending values */
-	if (flex->param_change_state > 0) {
-		flex->pending_collapse = new_collapse;
-		flex->pending_num_transmissions = new_num_transmissions;
-		flex->pending_td_collapse = new_td_collapse;
-		return 1;
-	}
-
-	/* Snapshot old params */
-	flex->old_collapse = flex->collapse;
-	flex->old_num_transmissions = flex->num_transmissions;
-	flex->old_td_collapse = flex->td_collapse;
-	flex->old_bitrate = flex->current_frame_speed;
-	flex->old_mod_type = flex->current_frame_mod_type;
-
-	/* Store pending new params */
-	flex->pending_collapse = new_collapse;
-	flex->pending_num_transmissions = new_num_transmissions;
-	flex->pending_td_collapse = new_td_collapse;
-
-	/* Compute drain deadline: end of current repeat unit.
-	 * repeat_unit = num_transmissions × 2^collapse frames.
-	 * We need to finish the current repeat unit boundary. */
-	{
-		uint32_t ru = flex_scheduler_repeat_unit(
-			flex->num_transmissions, flex->collapse, flex->td_collapse);
-		uint32_t next_boundary = ((current_abs_frame / ru) + 1) * ru;
-		flex->param_change_deadline = next_boundary % 1920;
-	}
-
-	flex->param_change_state = 1; /* DRAIN */
-	LOGP(DFLEX, LOGL_INFO,
-	     "SCHED: Parameter change requested, draining until frame %u.\n",
-	     flex->param_change_deadline);
-
-	return 1;
 }
 
 /* Called each frame during network mode to advance the parameter change

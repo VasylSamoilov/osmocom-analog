@@ -38,7 +38,6 @@
 
 /* exit codes (--help, docs/HEADLESS.md); 3: the SDR's TX broke while running (main_mobile_exit()) */
 #define EXIT_USAGE	1	/* a bad option or a combination that can't work: nothing started */
-#define EXIT_START	2	/* the start failed: FIFO, channel, audio or SDR (the log says why) */
 
 #define MSG_SEND_DEFAULT "/tmp/ermes_msg_send"
 #define MAX_START_PAGES 16

@@ -93,6 +93,8 @@ enum flex_word_status {
  * Address Field, Vector Field, Message Field and Idle Blocks
  * in the 2nd, 3rd and 4th transmissions." */
 
+#define FLEX_MAX_TRANSMISSIONS	4
+
 /* Subframe word counts per transmission count */
 #define FLEX_SUBFRAME_WORDS_2X	44
 #define FLEX_SUBFRAME_WORDS_3X	29
@@ -153,12 +155,6 @@ static inline int flex_subframe_offset(int num_transmissions, int subframe_index
  * Multi-area/Roaming channel), the transmission interval for each
  * fragment can be 128 Frames (equivalent to 4 minutes) or less." */
 #define FLEX_FRAG_INTERVAL_SHARED	128
-
-/* Max subframes per frame (4x transmission) */
-#define FLEX_MAX_FRAG_SLOTS		4
-
-/* Max tracked collapse-cycle fragment streams */
-#define FLEX_MAX_COLLAPSE_STATE		32
 
 /* ===== Emergency Re-Synchronization ===== */
 
@@ -235,6 +231,8 @@ static inline int flex_subframe_offset(int num_transmissions, int subframe_index
 #define FLEX_MAX_MSG_WORDS_NUMERIC	8
 /* 5 nibbles per 21-bit word (21/4=5), minus 2 bits overhead, divided by 4 bits per digit */
 #define FLEX_MAX_CHARS_NUMERIC		(((FLEX_MAX_MSG_WORDS_NUMERIC * FLEX_BCH_DATA_BITS) - 2) >> 2)
+/* Digits of a numbered numeric message: 8 words without 10 bits of checksum and header */
+#define FLEX_MAX_CHARS_NUMBERED		39
 /* Maximum hex message words and characters */
 #define FLEX_MAX_MSG_WORDS_HEX		FLEX_MAX_MSG_WORDS_ALPHA
 /* Digits of one HEX fragment: all data bits of the words after one header
@@ -255,9 +253,7 @@ static inline int flex_subframe_offset(int num_transmissions, int subframe_index
  *   100 Special Format Numeric   SNUM    BCD, display per ID-ROM
  *   101 Alphanumeric             ALN     7-bit chars, 1 char in 7 bits
  *   110 HEX/Binary               HEX     Raw hex/binary data
- *   111 Numbered Numeric         NNUM    BCD with message number N
- *
- * Confirmed by PDW (MODE_*) and multimon-ng (FLEX_PAGETYPE_*). */
+ *   111 Numbered Numeric         NNUM    BCD with message number N */
 
 #define FLEX_VECTOR_TYPE_SECURE		0x0	/* Secure message */
 #define FLEX_VECTOR_TYPE_SHORT_INSTR	0x1	/* Short instruction */
@@ -2202,24 +2198,13 @@ typedef struct flex_frame_params {
 						 * MSB phases use alternating 1s/0s,
 						 * LSB phases (4FSK) use all-zeros. */
 
-	/* Multiple transmission (subframe repeat).
-	 *
-	 * num_transmissions: 1 (default), 2, 3, or 4.
-	 *   When >1, FIW r=1 and [t1,t0] encode the count.
-	 *   The frame is divided into N subframes of equal size.
-	 *
-	 * td_collapse: -1 = use system collapse (default).
-	 *   5, 6, or 7 = TD Collapse cycle override.
-	 *   When set, FIW [t3,t2] encode the override value.
-	 *   TD Collapse takes priority over System Collapse.
-	 *
-	 * subframe_index: which subframe (0..N-1) this encoding
-	 *   represents.  The scheduler sets this per transmission.
-	 *   Word numbering within the subframe starts at 0.
-	 *   Word 0 always contains the Block Information Word. */
-	int		num_transmissions;	/* 1, 2, 3, or 4 */
-	int		td_collapse;		/* -1=system, 5/6/7=override */
-	int		subframe_index;		/* 0..num_transmissions-1 */
+	/* Multiple transmission (STD-43A 3.4.2) */
+	int		num_transmissions;	/* 1 (default), 2, 3, or 4: subframes of a frame */
+	int		td_collapse;		/* -1 = system collapse cycle, or 5, 6, 7: it has priority over the system's */
+	/* Words of the subframes after the first one, sent before in the first subframe of an earlier frame.  NULL for a subframe
+	 * without messages; the first element is not used. */
+	const uint32_t	*repeats[FLEX_MAX_TRANSMISSIONS];
+	uint32_t	*first_subframe;	/* takes the words of the first subframe to repeat them, or NULL */
 
 	/* BIW Channel Setup (A-type 0x06) */
 	int		chan_setup_enabled;	/* 1 = emit channel setup BIW, default 0 */
@@ -2313,12 +2298,6 @@ typedef struct flex_phase_data {
 
 /* ===== Public API ===== */
 
-/* Encode a complete FLEX frame (ERS + sync + FIW + data + interleave).
- * Returns bytes written to buffer, or 0 on error (with *error set). */
-size_t flex_encode_frame(uint64_t capcode, int msg_type,
-			 const char *message, uint8_t *buffer,
-			 size_t buffer_size, int *error);
-
 /* Initialize frame params with defaults matching current one-shot behavior */
 void flex_frame_params_default(flex_frame_params_t *params);
 
@@ -2329,6 +2308,9 @@ size_t flex_encode_frame_multi(const flex_frame_msg_t *msgs, int msg_count,
 			       const flex_frame_params_t *params,
 			       uint8_t *buffer, size_t buffer_size,
 			       int *msgs_packed, int *error);
+
+/* Words of the body of a message, -1 if it cannot be sent */
+int flex_body_length(const flex_frame_msg_t *msg);
 
 /* Split a long message into fragments.
  * Returns number of fragments. */
@@ -2353,17 +2335,6 @@ int flex_capcode_valid(uint64_t capcode);
 
 /* Temporary address encoding (§3.8.2.3) */
 uint32_t flex_encode_temp_address(uint32_t temp_addr);
-
-/* Network address encoding.
- * Encodes a network (NID) address word from the raw address value.
- * addr_offset: offset within the network range (0 to FLEX_ADDR_NETWORK_MAX - FLEX_ADDR_NETWORK_MIN).
- * Returns the encoded 32-bit BCH codeword, or 0 on invalid offset. */
-uint32_t flex_encode_network_address(uint32_t addr_offset);
-
-/* Operator messaging address encoding.
- * Encodes an operator messaging address word from the sub-type LSB (0x00-0x0F).
- * Returns the encoded 32-bit BCH codeword, or 0 on invalid sub-type. */
-uint32_t flex_encode_oper_msg_address(uint32_t subtype_lsb);
 
 /* Individual encoding functions (exposed for testing) */
 uint32_t flex_encode_word(uint32_t dw);
@@ -2491,8 +2462,6 @@ size_t flex_encode_data(const flex_frame_msg_t *msgs, int msg_count,
  * padding word of a last fragment that ends exactly at a word end. */
 int flex_binary_data_words(const char *data, int len, int blocking, int last_fragment);
 
-/* Text utilities */
-const char *flex_print_message(const char *message, int message_length);
 int flex_scan_message(const char *message_input, int message_input_length,
 		      char *message_output, int message_output_length);
 

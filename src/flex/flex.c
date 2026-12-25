@@ -29,6 +29,7 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <osmocom/core/utils.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libmobile/call.h"
@@ -151,7 +152,7 @@ void flex_trigger_ers(flex_t *flex)
 	if (flex->ers_cycles_override > 0)
 		ers_cycles = flex->ers_cycles_override;
 	else
-		ers_cycles = flex_scheduler_ers_cycles(flex->collapse, 1600);
+		ers_cycles = flex_scheduler_ers_cycles(flex_scheduler_pager_collapse(flex), 1600);
 
 	/* Reset streaming counters (used by network mode) */
 	flex->ers_total_cycles = ers_cycles;
@@ -221,6 +222,85 @@ static uint32_t flex_compute_hex_signature(const char *data, int len)
 	return (~sum) & 0xFF;
 }
 
+/* Log the address of a new message, with a warning if it is not one that a user may have (STD-43A table 3.8.1-1) */
+static void flex_log_capcode(uint64_t capcode, enum flex_msg_type msg_type)
+{
+	enum flex_addr_type special = flex_capcode_special_type(capcode);
+	uint32_t aw = (uint32_t)(capcode + FLEX_SHORT_ADDR_OFFSET);
+	const char *detail;
+
+	if (special == FLEX_ADDR_TEMPORARY)
+		LOGP(DFLEX, LOGL_INFO, "Creating msg instance to page capcode '%" PRIu64 "' (%s G=%u) / type '%s'.\n",
+		     capcode, flex_capcode_type_name(capcode), flex_temp_addr_slot(aw), flex_msg_type_name(msg_type));
+	else
+		LOGP(DFLEX, LOGL_INFO, "Creating msg instance to page capcode '%" PRIu64 "' (%s) / type '%s'.\n",
+		     capcode, flex_capcode_type_name(capcode), flex_msg_type_name(msg_type));
+
+	if (!flex_capcode_is_special(capcode))
+		return;
+	if (special == FLEX_ADDR_OPER_MSG) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Warning: capcode %" PRIu64 " is special address %s/%s (aw=0x%05X) — not a user-assignable capcode.\n",
+		     capcode, flex_addr_type_name(special),
+		     flex_oper_msg_subtype_name(aw), aw);
+	} else if (special == FLEX_ADDR_TEMPORARY) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Warning: capcode %" PRIu64 " is Temporary group slot %u (aw=0x%05X).\n",
+		     capcode, flex_temp_addr_slot(aw), aw);
+	} else {
+		detail = flex_special_addr_detail(aw);
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Warning: capcode %" PRIu64 " is special address %s (aw=0x%05X) — %s.\n",
+		     capcode, flex_addr_type_name(special), aw,
+		     detail ? detail : "not a user-assignable capcode");
+	}
+}
+
+/* Log a message that was put in the queue */
+static void flex_log_enqueued(const flex_msg_t *msg)
+{
+	switch (msg->msg_type) {
+	case FLEX_MSG_TYPE_SECURE:
+		LOGP(DFLEX, LOGL_INFO,
+		     "Enqueue: capcode=%" PRIu64 " type=secure subtype=%s len=%d\n",
+		     msg->capcode,
+		     (msg->secure_encoding == 0) ? "alpha" : "binary",
+		     msg->data_length);
+		break;
+	case FLEX_MSG_TYPE_SPECIAL_NUM:
+		LOGP(DFLEX, LOGL_INFO,
+		     "Enqueue: capcode=%" PRIu64 " type=special_num len=%d\n",
+		     msg->capcode, msg->data_length);
+		break;
+	case FLEX_MSG_TYPE_NUMBERED_NUM:
+	case FLEX_MSG_TYPE_NUMBERED_SPECIAL:
+		LOGP(DFLEX, LOGL_INFO,
+		     "Enqueue: capcode=%" PRIu64 " type=%s msgnum=%d len=%d\n",
+		     msg->capcode, flex_msg_type_name(msg->msg_type),
+		     msg->numbered_msgnum,
+		     msg->data_length);
+		break;
+	default:
+		break;
+	}
+	LOGP(DFLEX, LOGL_DEBUG,
+	     "Enqueue: capcode=%" PRIu64 " polarity=%s queue_depth=%d\n",
+	     msg->capcode,
+	     (msg->polarity < 0) ? "inverted" : "normal",
+	     msg->flex->tx_pol[pol_index(msg->polarity)].msg_count);
+}
+
+/* Start the transmitter if it is idle, first with the emergency resynchronization if it was not sent yet */
+static void flex_start_sending(flex_t *flex)
+{
+	if (flex->state != FLEX_STATE_IDLE)
+		flex_display_status();
+	else if (flex->network_mode ? !flex->sched_ers_done : !flex->no_ers)
+		flex_trigger_ers(flex);
+	else
+		flex_new_state(flex, flex->network_mode ? FLEX_STATE_NET_FRAME : FLEX_STATE_MESSAGE);
+}
+
 /*
  * Create msg instance.
  */
@@ -228,223 +308,77 @@ flex_msg_t *flex_msg_create(flex_t *flex, uint64_t capcode,
 			    enum flex_msg_type msg_type,
 			    const char *data, int data_length)
 {
+	double polarity = flex->default_polarity ? flex->default_polarity : FLEX_DEFAULT_POLARITY;
+	int pi = pol_index(polarity);
 	flex_msg_t *msg;
 
-	{
-		const char *type_name = flex_capcode_type_name(capcode);
-		if (flex_capcode_special_type(capcode) == FLEX_ADDR_TEMPORARY) {
-			uint32_t aw = (uint32_t)(capcode + FLEX_SHORT_ADDR_OFFSET);
-			LOGP(DFLEX, LOGL_INFO, "Creating msg instance to page capcode '%" PRIu64 "' (%s G=%u) / type '%s'.\n",
-			     capcode, type_name, flex_temp_addr_slot(aw), flex_msg_type_name(msg_type));
-		} else {
-			LOGP(DFLEX, LOGL_INFO, "Creating msg instance to page capcode '%" PRIu64 "' (%s) / type '%s'.\n",
-			     capcode, type_name, flex_msg_type_name(msg_type));
-		}
+	flex_log_capcode(capcode, msg_type);
+
+	/* a message may get another polarity later, but the queue of the default one is checked */
+	if (flex->tx_pol[pi].msg_count >= FLEX_MSG_QUEUE_MAX) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Queue overflow: polarity=%s depth=%d, rejecting capcode=%" PRIu64 "\n",
+		     (pi == FLEX_POL_INVERTED) ? "inverted" : "normal",
+		     flex->tx_pol[pi].msg_count, capcode);
+		return NULL;
+	}
+	/* the encoding of secure data is not known here, the caller checks it */
+	if (flex_msg_validate(msg_type, data, data_length, 0)) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Rejecting capcode %" PRIu64 " type=%s: invalid payload (len=%d).\n",
+		     capcode, flex_msg_type_name(msg_type), data_length);
+		return NULL;
 	}
 
-	/* Warn if capcode falls in a special protocol address range.
-	 * These are not user-assignable per Table 3.8.1-1 but we allow
-	 * them through for testing and protocol experimentation. */
-	if (flex_capcode_is_special(capcode)) {
-		enum flex_addr_type stype = flex_capcode_special_type(capcode);
-		uint32_t aw = (uint32_t)(capcode + FLEX_SHORT_ADDR_OFFSET);
-		if (stype == FLEX_ADDR_OPER_MSG)
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Warning: capcode %" PRIu64 " is special address %s/%s (aw=0x%05X) — not a user-assignable capcode.\n",
-			     capcode, flex_addr_type_name(stype),
-			     flex_oper_msg_subtype_name(aw), aw);
-		else if (stype == FLEX_ADDR_TEMPORARY)
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Warning: capcode %" PRIu64 " is Temporary group slot %u (aw=0x%05X).\n",
-			     capcode, flex_temp_addr_slot(aw), aw);
-		else
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Warning: capcode %" PRIu64 " is special address %s (aw=0x%05X) — %s.\n",
-			     capcode, flex_addr_type_name(stype), aw,
-			     flex_special_addr_detail(aw) ? flex_special_addr_detail(aw) : "not a user-assignable capcode");
-	}
-
-	/* Queue overflow protection: check per-polarity depth limit.
-	 * Use the per-polarity msg_count for O(1) check.
-	 * At this point the message's polarity isn't set yet — use
-	 * the default polarity.  The actual polarity may be overridden
-	 * later by FIFO options, but the default is the best estimate. */
-	{
-		int pi = pol_index(flex->default_polarity ? flex->default_polarity : FLEX_DEFAULT_POLARITY);
-		if (flex->tx_pol[pi].msg_count >= FLEX_MSG_QUEUE_MAX) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Queue overflow: polarity=%s depth=%d, rejecting capcode=%" PRIu64 "\n",
-			     (pi == FLEX_POL_INVERTED) ? "inverted" : "normal",
-			     flex->tx_pol[pi].msg_count, capcode);
-			return NULL;
-		}
-	}
-
-	/* create */
 	msg = calloc(1, sizeof(*msg));
 	if (!msg) {
 		LOGP(DFLEX, LOGL_ERROR, "No mem!\n");
 		abort();
 	}
-
-	/* Validate payload before enqueuing — reject messages that would
-	 * cause encoding errors at frame time and block the entire queue.
-	 * Note: secure_encoding is not yet known here (set by caller after
-	 * create), so secure binary validation must happen at the call site. */
-	{
-		int verr = flex_msg_validate(msg_type, data, data_length, 0);
-		if (verr) {
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "Rejecting capcode %" PRIu64 " type=%s: invalid payload (len=%d).\n",
-			     capcode, flex_msg_type_name(msg_type), data_length);
-			free(msg);
-			return NULL;
-		}
-	}
-
 	if ((size_t)data_length > sizeof(msg->data)) {
 		LOGP(DFLEX, LOGL_ERROR, "Text too long!\n");
 		data_length = sizeof(msg->data);
 	}
-
-	/* init */
+	msg->flex = flex;
 	msg->capcode = capcode;
 	msg->msg_type = msg_type;
 	if (data && data_length > 0)
 		memcpy(msg->data, data, data_length);
 	msg->data_length = data_length;
 
-	/* per-message parameter defaults (use flex->default_polarity from CLI -P) */
+	/* what is not 0 by default */
 	msg->speed = 1600;
 	msg->modulation_type = FLEX_MOD_2FSK;
-	msg->polarity = flex->default_polarity ? flex->default_polarity : FLEX_DEFAULT_POLARITY;
-
-	/* Apply fixed-mode polarity if set (CLI --fixed-polarity).
-	 * This overrides the default and any per-message setting. */
-	if (flex->fixed_polarity != 0.0)
-		msg->polarity = flex->fixed_polarity;
-	msg->priority = 0;
-	msg->is_temp_group = 0;
+	msg->polarity = (flex->fixed_polarity != 0.0) ? flex->fixed_polarity : polarity;
 	msg->temp_delivery_slot = -1;
-	msg->source_id[0] = '\0';
 	msg->short_msg_type = FLEX_SMSG_TYPE_NUMERIC;
-	msg->short_msg_source = 0;
-	msg->short_msg_number = 0;
-	msg->short_msg_r = 0;
 	msg->blocking_length = flex->default_blocking_length;
-	msg->hex_display_rtl = 0;
-	msg->hex_header_msg = 0;
-	msg->hex_status_info = 0;
-	msg->mail_drop = 0;
 	msg->phase = -1;
-
-	/* secure / numbered numeric defaults */
-	msg->secure_subtype = 0;
-	msg->secure_encoding = 0;
-	msg->numbered_r = 1;	/* retransmission scheduler sets R=0
-				 * on retransmissions with same N */
-	/* S flag derived from message type:
-	 *   NUMBERED_NUM     (nnumeric) → S=0: standard digit display
-	 *   NUMBERED_SPECIAL (nspecial) → S=1: ID-ROM display (like special/V=100)
-	 * Both use V=111 on the wire; S is the only difference. */
+	msg->numbered_r = 1;
+	/* both numbered types have the same vector, the flag S tells the special one */
 	msg->numbered_s = (msg_type == FLEX_MSG_TYPE_NUMBERED_SPECIAL) ? 1 : 0;
 	msg->numbered_msgnum = -1;
+	msg->fragment_tx_phase = -1;
+	msg->retransmit_interval = 128;
+	msg->assigned_n = -1;
 
-	/* fragmentation state defaults */
-	msg->fragment_index = 0;
-	msg->total_fragments = 0;
-	msg->retrieval_num = 0;
-	msg->fragment_tx_phase = -1; /* not yet transmitted */
-
-	/* Pre-compute message signature from raw text.
-	 * This covers the entire message before any fragmentation.
-	 * For alpha: 7-bit sig excluding ETX.
-	 * For hex: 8-bit sig over data bytes.
-	 * Secure messages are computed later (encoding not known yet). */
+	/* The signature of the whole text, before it is split.  That of a secure message is made when its encoding is known. */
 	if (msg_type == FLEX_MSG_TYPE_ALPHA)
 		msg->precomputed_sig = flex_compute_alpha_signature(msg->data, msg->data_length);
 	else if (msg_type == FLEX_MSG_TYPE_HEX)
 		msg->precomputed_sig = flex_compute_hex_signature(msg->data, msg->data_length);
 	else
-		msg->precomputed_sig = 0xFFFFFFFF; /* not applicable or computed later */
+		msg->precomputed_sig = 0xFFFFFFFF;
 
-	/* retransmission scheduling defaults */
-	msg->retransmit_max = 0;
-	msg->retransmit_count = 0;
-	msg->retransmit_interval = 128;
-	msg->send_delay = 0;
-	msg->next_send_frame = 0;
-	msg->assigned_n = -1;
-	msg->assigned_r = 0;
-
-	/* link to tail of list (legacy global queue) — O(1) via tail pointer */
-	msg->flex = flex;
-	if (flex->msg_list_tail) {
+	if (flex->msg_list_tail)
 		flex->msg_list_tail->next = msg;
-	} else {
+	else
 		flex->msg_list = msg;
-	}
 	flex->msg_list_tail = msg;
+	flex->tx_pol[pol_index(msg->polarity)].msg_count++;
 
-	/* Also link to per-polarity queue (new scheduler path).
-	 * Both lists share the same flex_msg_t nodes — the per-polarity
-	 * list uses a separate linkage via the same ->next pointer,
-	 * so for now we just track the count.  Full migration to
-	 * per-polarity-only lists happens in task 6+. */
-	{
-		int pi = pol_index(msg->polarity);
-		flex->tx_pol[pi].msg_count++;
-	}
-
-	/* Type-specific enqueue logging */
-	switch (msg_type) {
-	case FLEX_MSG_TYPE_SECURE:
-		LOGP(DFLEX, LOGL_INFO,
-		     "Enqueue: capcode=%" PRIu64 " type=secure subtype=%s len=%d\n",
-		     capcode,
-		     (msg->secure_encoding == 0) ? "alpha" : "binary",
-		     data_length);
-		break;
-	case FLEX_MSG_TYPE_SPECIAL_NUM:
-		LOGP(DFLEX, LOGL_INFO,
-		     "Enqueue: capcode=%" PRIu64 " type=special_num len=%d\n",
-		     capcode, data_length);
-		break;
-	case FLEX_MSG_TYPE_NUMBERED_NUM:
-	case FLEX_MSG_TYPE_NUMBERED_SPECIAL:
-		LOGP(DFLEX, LOGL_INFO,
-		     "Enqueue: capcode=%" PRIu64 " type=%s msgnum=%d len=%d\n",
-		     capcode, flex_msg_type_name(msg->msg_type),
-		     msg->numbered_msgnum,
-		     data_length);
-		break;
-	default:
-		break;
-	}
-
-	/* Log polarity assignment at DEBUG level (Req 11.3) */
-	LOGP(DFLEX, LOGL_DEBUG,
-	     "Enqueue: capcode=%" PRIu64 " polarity=%s queue_depth=%d\n",
-	     capcode,
-	     (msg->polarity < 0) ? "inverted" : "normal",
-	     flex->tx_pol[pol_index(msg->polarity)].msg_count);
-
-	/* kick transmitter */
-	if (flex->state == FLEX_STATE_IDLE) {
-		if (flex->network_mode) {
-			if (flex->sched_ers_done)
-				flex_new_state(flex, FLEX_STATE_NET_FRAME);
-			else
-				flex_trigger_ers(flex);
-		} else {
-			if (flex->no_ers)
-				flex_new_state(flex, FLEX_STATE_MESSAGE);
-			else
-				flex_trigger_ers(flex);
-		}
-	} else
-		flex_display_status();
-
+	flex_log_enqueued(msg);
+	flex_start_sending(flex);
 	return msg;
 }
 
@@ -543,6 +477,35 @@ static void flex_tg_free_slot(flex_t *flex, int pol, int slot)
 	memset(&flex->tx_pol[pol].tx_temp[slot], 0, sizeof(flex->tx_pol[pol].tx_temp[slot]));
 }
 
+/* The first frame at or after the given one in which a pager listens: its frame in each 2^collapse */
+static uint32_t flex_tg_setup_frame(uint64_t capcode, int collapse, uint32_t earliest, uint32_t *assigned_frame)
+{
+	flex_capcode_sched_t sched;
+	uint32_t period = (collapse > 0) ? 1U << collapse : 1;
+
+	flex_scheduler_capcode_info(capcode, &sched);
+	*assigned_frame = sched.assigned_frame;
+	return earliest + (sched.assigned_frame + period - earliest % period) % period;
+}
+
+/* Create a message of a group call for a certain frame */
+static flex_msg_t *flex_tg_create_msg(flex_t *flex, uint64_t capcode, enum flex_msg_type type, const char *data, int length,
+				      int speed, int modulation_type, double polarity, int phase, uint32_t frame)
+{
+	flex_msg_t *msg = flex_msg_create(flex, capcode, type, data, length);
+
+	if (!msg)
+		return NULL;
+	msg->speed = speed;
+	msg->modulation_type = modulation_type;
+	flex_msg_set_polarity(msg, polarity);
+	msg->pinned = 1;
+	if (phase >= 0)
+		msg->phase = phase;
+	msg->next_send_frame = frame;
+	return msg;
+}
+
 /*
  * Enqueue a temporary group message.
  *
@@ -569,16 +532,12 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			   double polarity, int priority, int phase,
 			   int mail_drop, char *why, size_t why_len)
 {
-	int slot, i, pol;
-	uint32_t target_frame;
+	uint32_t setup_abs[FLEX_TEMP_GROUP_MAX_MEMBERS];	/* frame of each setup, counted on */
+	uint32_t first_setup_abs = UINT32_MAX, last_setup_abs = 0, last_repeat_abs = 0, delivery_abs, now, assigned, instruction;
+	int pol = pol_index(polarity), slot, collapse, i;
 	flex_frame_time_t ft;
-	uint32_t abs_frame;
-	/* Per-pager: absolute frame when SETUP should be sent */
-	uint32_t setup_abs[FLEX_TEMP_GROUP_MAX_MEMBERS];
-	uint32_t first_setup_abs, last_setup_abs, delivery_abs;
-	int sys_collapse = flex->collapse;
-
-	pol = pol_index(polarity);
+	flex_msg_t *msg;
+	char text[16];
 
 	if (count <= 0 || count > FLEX_TEMP_GROUP_MAX_MEMBERS) {
 		snprintf(why, why_len,
@@ -586,7 +545,6 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 		     FLEX_TEMP_GROUP_MAX_MEMBERS, count);
 		return -EINVAL;
 	}
-
 	for (i = 0; i < count; i++) {
 		if (!flex_capcode_valid(capcodes[i])) {
 			snprintf(why, why_len,
@@ -595,7 +553,11 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			return -EINVAL;
 		}
 	}
-
+	/* a setup for each member and the message */
+	if (flex->tx_pol[pol].msg_count + count + 1 > FLEX_MSG_QUEUE_MAX) {
+		snprintf(why, why_len, "tempgroup: no room in the queue for %d messages", count + 1);
+		return -EINVAL;
+	}
 	slot = flex_tg_alloc_slot(flex, pol);
 	if (slot < 0) {
 		snprintf(why, why_len,
@@ -604,133 +566,55 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 		return -EINVAL;
 	}
 
-	if (flex_scheduler_get_time(flex, &ft) < 0) {
-		abs_frame = 0;
-	} else {
-		abs_frame = ft.number;
+	/* The setup of each member is in a frame in which it listens, and is repeated in the next ones with multiple
+	 * transmission */
+	now = (flex_scheduler_get_time(flex, &ft) < 0) ? 0 : ft.number;
+	for (i = 0; i < count; i++) {
+		/* the cycle of the network has priority over the one of the pager with multiple transmission (STD-43A 3.1.3) */
+		collapse = (collapses && collapses[i] >= 0 && flex->num_transmissions <= 1) ? collapses[i] : flex_scheduler_pager_collapse(flex);
+		setup_abs[i] = flex_tg_setup_frame(capcodes[i], collapse, now + FLEX_TG_QUEUE_LEAD, &assigned);
+		first_setup_abs = OSMO_MIN(first_setup_abs, setup_abs[i]);
+		last_setup_abs = OSMO_MAX(last_setup_abs, setup_abs[i]);
+		last_repeat_abs = OSMO_MAX(last_repeat_abs,
+				      setup_abs[i] + (uint32_t)(flex->num_transmissions - 1) * ((collapse > 0) ? 1U << collapse : 1));
+		LOGP(DFLEX, LOGL_INFO,
+		     "TX: tempgroup SETUP[%d] cap=%" PRIu64 " collapse=%d "
+		     "assigned_frame=%u pinned_frame=%u (abs=%u)\n",
+		     i, capcodes[i], collapse, assigned,
+		     setup_abs[i] % 128, setup_abs[i]);
 	}
-
-	/* --- Compute exact absolute frame for each SETUP ---
-	 *
-	 * Each SETUP must land on a collapse-aligned frame for its capcode.
-	 * We find the first such frame at or after (abs_frame + lead).
-	 * All arithmetic is in absolute frame space to avoid wrap issues. */
-	{
-		uint32_t earliest_abs = abs_frame + FLEX_TG_QUEUE_LEAD;
-
-		first_setup_abs = UINT32_MAX;
-		last_setup_abs = 0;
-
-		for (i = 0; i < count; i++) {
-			flex_capcode_sched_t sched;
-			int m;
-			uint32_t period, target, frame_mod;
-
-			flex_scheduler_capcode_info(capcodes[i], &sched);
-			m = (collapses && collapses[i] >= 0) ? collapses[i] : sys_collapse;
-
-			if (m <= 0) {
-				/* collapse=0: any frame is valid */
-				setup_abs[i] = earliest_abs;
-			} else {
-				/* Find first frame >= earliest_abs where
-				 * (frame % 128) % period == assigned_frame % period */
-				period = 1U << m;
-				target = sched.assigned_frame % period;
-				frame_mod = (earliest_abs % 128) % period;
-
-				if (frame_mod <= target)
-					setup_abs[i] = earliest_abs + (target - frame_mod);
-				else
-					setup_abs[i] = earliest_abs + (period - frame_mod + target);
-			}
-
-			if (setup_abs[i] < first_setup_abs)
-				first_setup_abs = setup_abs[i];
-			if (setup_abs[i] > last_setup_abs)
-				last_setup_abs = setup_abs[i];
-
-			LOGP(DFLEX, LOGL_INFO,
-			     "TX: tempgroup SETUP[%d] cap=%" PRIu64 " collapse=%d "
-			     "assigned_frame=%u pinned_frame=%u (abs=%u)\n",
-			     i, capcodes[i], m, sched.assigned_frame,
-			     setup_abs[i] % 128, setup_abs[i]);
-		}
-	}
-
-	/* --- Compute frame N (DELIVERY) ---
-	 *
-	 * The delivery frame must be AFTER the last actual transmission
-	 * of ALL SETUPs.  With num_transmissions > 1, each SETUP is
-	 * retransmitted on successive collapse-aligned frames:
-	 *   last_tx_for_member_i = setup_abs[i] + (num_tx - 1) * 2^collapse_i
-	 *
-	 * Per §5.2.1: "The Frame in which the Temporary Address is
-	 * transmitted is any Frame except the first subsequent Frame
-	 * after the multiple transmission for the page including the
-	 * Short Instruction Vector is completed."
-	 *
-	 * Algorithm:
-	 *   1. Compute actual_last_setup = max over all members of
-	 *      setup_abs[i] + (num_tx - 1) * 2^collapse_i
-	 *   2. Delivery = actual_last_setup + 2 (skip one frame per §5.2.1) */
-	{
-		uint32_t actual_last_setup_abs = 0;
-
-		for (i = 0; i < count; i++) {
-			int m = (collapses && collapses[i] >= 0) ? collapses[i] : sys_collapse;
-			uint32_t period = (m > 0) ? (1U << m) : 1;
-			uint32_t last_tx = setup_abs[i]
-					 + (uint32_t)(flex->num_transmissions - 1) * period;
-			if (last_tx > actual_last_setup_abs)
-				actual_last_setup_abs = last_tx;
-		}
-
-		delivery_abs = actual_last_setup_abs + 2;
-	}
-	target_frame = delivery_abs % 128;
-
-	/* First DELIVERY must start within 128 frames of first SETUP */
+	/* The message is not in the frame right after the last setup (STD-43A 5.2.1), and less than 128 frames after the first */
+	delivery_abs = last_repeat_abs + 2;
 	if (delivery_abs - first_setup_abs > 127) {
 		snprintf(why, why_len,
 		     "tempgroup DELIVERY frame %u exceeds 128-frame limit "
 		     "from first SETUP (span=%u)",
-		     target_frame, delivery_abs - first_setup_abs);
+		     delivery_abs % 128, delivery_abs - first_setup_abs);
 		flex_tg_free_slot(flex, pol, slot);
 		return -EINVAL;
 	}
-
 	LOGP(DFLEX, LOGL_INFO,
 	     "TX: tempgroup schedule: first_setup=%u last_setup=%u "
 	     "delivery(N)=%u (abs=%u) slot=%d\n",
 	     first_setup_abs % 128, last_setup_abs % 128,
-	     target_frame, delivery_abs, slot);
+	     delivery_abs % 128, delivery_abs, slot);
 
-	/* --- Populate slot --- */
 	flex->tx_pol[pol].tx_temp[slot].state = FLEX_TG_SETUP;
 	flex->tx_pol[pol].tx_temp[slot].count = count;
 	flex->tx_pol[pol].tx_temp[slot].setups_sent = 0;
-	flex->tx_pol[pol].tx_temp[slot].target_frame = target_frame;
-	flex->tx_pol[pol].tx_temp[slot].setup_abs = abs_frame;
+	flex->tx_pol[pol].tx_temp[slot].target_frame = delivery_abs % 128;
+	flex->tx_pol[pol].tx_temp[slot].setup_abs = now;
 	for (i = 0; i < count; i++)
 		flex->tx_pol[pol].tx_temp[slot].capcodes[i] = capcodes[i];
 
-	/* --- Create SETUP messages, each pinned to its frame --- */
+	/* The setup is a short instruction with the frame and the temporary address of the message */
+	instruction = FLEX_INSTR_TYPE_TEMP_ADDR & FLEX_INSTR_TYPE_MASK;
+	instruction |= (delivery_abs % 128 & FLEX_INSTR_FRAME_MASK) << FLEX_INSTR_FRAME_SHIFT;
+	instruction |= ((uint32_t)slot & FLEX_INSTR_SLOT_MASK) << FLEX_INSTR_SLOT_SHIFT;
+	snprintf(text, sizeof(text), "%u", instruction);
 	for (i = 0; i < count; i++) {
-		uint32_t idata = 0;
-		char ibuf[16];
-		flex_msg_t *msg;
-
-		idata = (FLEX_INSTR_TYPE_TEMP_ADDR & FLEX_INSTR_TYPE_MASK);
-		idata |= ((uint32_t)target_frame & FLEX_INSTR_FRAME_MASK)
-			 << FLEX_INSTR_FRAME_SHIFT;
-		idata |= ((uint32_t)slot & FLEX_INSTR_SLOT_MASK)
-			 << FLEX_INSTR_SLOT_SHIFT;
-
-		snprintf(ibuf, sizeof(ibuf), "%u", idata);
-		msg = flex_msg_create(flex, capcodes[i],
-				      FLEX_MSG_TYPE_INSTRUCTION,
-				      ibuf, (int)strlen(ibuf));
+		msg = flex_tg_create_msg(flex, capcodes[i], FLEX_MSG_TYPE_INSTRUCTION, text, (int)strlen(text),
+					 speed, modulation_type, polarity, phase, setup_abs[i]);
 		if (!msg) {
 			snprintf(why, why_len,
 			     "tempgroup SETUP failed for cap=%" PRIu64,
@@ -738,60 +622,32 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 			flex_tg_free_slot(flex, pol, slot);
 			return -EINVAL;
 		}
-		msg->speed = speed;
-		msg->modulation_type = modulation_type;
-		flex_msg_set_polarity(msg, polarity);
-		msg->pinned = 1;
-		if (phase >= 0)
-			msg->phase = phase;
-
-		/* Pin to exact frame */
-		msg->next_send_frame = setup_abs[i];
-
 		LOGP(DFLEX, LOGL_INFO,
 		     "TX: SETUP slot=%d N=%u cap=%" PRIu64 " (%d/%d) "
 		     "idata=0x%04X pinned_abs=%u\n",
-		     slot, target_frame, capcodes[i], i + 1, count,
-		     idata, setup_abs[i]);
+		     slot, delivery_abs % 128, capcodes[i], i + 1, count,
+		     instruction, setup_abs[i]);
 	}
 
-	/* --- Create single DELIVERY message, pinned to frame N --- */
-	{
-		flex_msg_t *msg;
-		uint64_t delivery_capcode = (uint64_t)(FLEX_ADDR_TEMPORARY_MIN
-					    + (uint32_t)slot)
-					    - FLEX_SHORT_ADDR_OFFSET;
-
-		msg = flex_msg_create(flex, delivery_capcode, msg_type, data, data_length);
-		if (!msg) {
-			snprintf(why, why_len,
-			     "tempgroup DELIVERY creation failed for slot=%d", slot);
-			flex_tg_free_slot(flex, pol, slot);
-			return -EINVAL;
-		}
-		msg->speed = speed;
-		msg->modulation_type = modulation_type;
-		flex_msg_set_polarity(msg, polarity);
-		msg->priority = priority;
-		msg->temp_delivery_slot = slot;
-		msg->pinned = 1;
-		msg->mail_drop = mail_drop;
-		if (phase >= 0)
-			msg->phase = phase;
-
-		/* Pin to frame N */
-		msg->next_send_frame = delivery_abs;
-		msg->send_delay = (int)(delivery_abs - abs_frame);
-
-		flex->tx_pol[pol].tx_temp[slot].delivery_msg = msg;
-
-		LOGP(DFLEX, LOGL_INFO,
-		     "TX: DELIVERY queued slot=%d N=%u type=%s members=%d "
-		     "len=%d pinned_abs=%u\n",
-		     slot, target_frame, flex_msg_type_name(msg_type),
-		     count, data_length, delivery_abs);
-		return pages_add(&msg->page, msg);
+	msg = flex_tg_create_msg(flex, (uint64_t)(FLEX_ADDR_TEMPORARY_MIN + (uint32_t)slot) - FLEX_SHORT_ADDR_OFFSET,
+				 msg_type, data, data_length, speed, modulation_type, polarity, phase, delivery_abs);
+	if (!msg) {
+		snprintf(why, why_len,
+		     "tempgroup DELIVERY creation failed for slot=%d", slot);
+		flex_tg_free_slot(flex, pol, slot);
+		return -EINVAL;
 	}
+	msg->priority = priority;
+	msg->temp_delivery_slot = slot;
+	msg->mail_drop = mail_drop;
+	msg->send_delay = (int)(delivery_abs - now);
+	flex->tx_pol[pol].tx_temp[slot].delivery_msg = msg;
+	LOGP(DFLEX, LOGL_INFO,
+	     "TX: DELIVERY queued slot=%d N=%u type=%s members=%d "
+	     "len=%d pinned_abs=%u\n",
+	     slot, delivery_abs % 128, flex_msg_type_name(msg_type),
+	     count, data_length, delivery_abs);
+	return pages_add(&msg->page, msg);
 }
 
 /*
@@ -850,64 +706,6 @@ void flex_tempgroup_tick(flex_t *flex, uint32_t abs_frame)
 	}
 }
 
-/*
- * Check if a message needs fragmentation and split it if so.
- *
- * When the full length of a message cannot be contained in one
- * Frame, it must be broken down into fragments transmitted over
- * several Frames.
- *
- * Walks the message queue and splits any message that exceeds the
- * single-frame capacity for its type.  The original message is replaced
- * with fragment messages, each carrying the same retrieval number (N).
- *
- * Fragment scheduling constraints:
- *   ① Once an address is used to begin transmitting a fragmented message,
- *     that same address must not be used to start a new fragmented
- *     transmission until the first fragmented transmission has been
- *     completed.  (Enforced by frag_excluded() at scheduling time.)
- *   ② For the duration that an address is being used to send a fragmented
- *     message, that same address must not appear more than once in any
- *     Frame to send an unfragmented message.  (Enforced by frag_excluded().)
- *   ③ Numeric Messages (V=011, V=100, V=111) cannot be fragmented.
- *   ④ The transmission interval between each fragment of the same message
- *     must be 32 Frames or less (FLEX_FRAG_INTERVAL_SINGLE).  When the
- *     channel is shared with another system or uses multiple transmission /
- *     Multi-area/Roaming, the interval can be 128 Frames
- *     (FLEX_FRAG_INTERVAL_SHARED).  (Enforced by frag_excluded().)
- *
- * Each fragment carries:
- *   F: 2-bit Fragment Number — modulo 3 sequence (11, 00, 01, 10, 00, ...).
- *      "11" is skipped after the first fragment.
- *   C: Message Continued Flag — 1 = more fragments follow; the last
- *      fragment resets C to 0.
- *   N: 6-bit Message Number (0-63) — same across all fragments.
- *
- * The first fragment (index 0) is immediately eligible for transmission;
- * subsequent fragments are held ineligible until the preceding fragment's
- * post-transmit handler releases them.  The last fragment triggers
- * retransmission cycling or stream destruction.
- *
- * Carry-on: when fragments span multiple frames, the scheduler sets the
- * BIW1 carry-on field (0-3) to indicate how many additional frames the
- * pager should continue decoding beyond its assigned collapse frame.
- * Carry-on is not allowed for multiple transmission (num_transmissions > 1).
- *
- * Polarity: retrieval numbers (N) are assigned per-polarity via
- * frag_retrieval_seq to avoid N collisions across polarities.
- *
- * Phase: fragments inherit the phase assignment from the original message
- * (capcode-based or explicit override).  The scheduler's phase assignment
- * ensures all fragments of a message appear on the same phase.
- *
- * Collapse: the first fragment respects the collapse schedule — it is
- * only eligible on frames matching the capcode's assigned collapse frame.
- * Continuation fragments (index > 0) also respect the collapse schedule
- * by default, but when carry-on is set, they are allowed on frames within
- * the carry-on window beyond the collapse frame.  This ensures the pager
- * (which is told to keep decoding via BIW1 carry-on) can receive the
- * continuation fragments without waiting for the next collapse-aligned frame.
- */
 /* Data bits of a fragment of binary data that is not the last
  * (STD-43A 3.10.1.2 p.61-62, 3.10.1.4 p.70).  Such a fragment is packed
  * full: it ends on a character (blocking bits) and on a hex digit (4 bits)
@@ -987,229 +785,170 @@ static int flex_fragment_binary(const char *data, int blocking, int words_first,
 	return count;
 }
 
+/* Whether BIW 101 announces a message: a system message to the first four audiences, unless sent by its address only */
+static int flex_is_announced(const flex_msg_t *msg)
+{
+	return flex_scheduler_is_system(msg) && msg->sysmsg_method != 'c' &&
+	       ((msg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK) <= FLEX_BIW_SYSINFO_A_MSG_SSID;
+}
+
 /* 4095 characters in subframes of 22 words, with 4 words of block information and a long address */
 #define FLEX_MAX_FRAGMENTS	128
 
-static void flex_fragment_queue(flex_t *flex)
+/* Whether the data of a message is binary (hex digits) */
+static int flex_is_binary(const flex_msg_t *msg)
 {
-	flex_msg_t *msg, *next;
-	int max_chars, frag_count, i;
-	char *fragments[FLEX_MAX_FRAGMENTS];
-	/* with multiple transmission a message has one subframe */
-	int frame_words = flex_subframe_words(flex->num_transmissions);
+	return msg->msg_type == FLEX_MSG_TYPE_HEX || (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->secure_encoding != 0);
+}
 
-	/* Compute actual BIW count for this instance.
-	 * This determines how many frame words are consumed by BIW,
-	 * which reduces the space available for message data. */
-	int biw_count = 1; /* BIW1 always present */
-	if (flex->biw_ssid1_enabled)
-		biw_count++;
-	if (flex->biw_ssid2_enabled)
-		biw_count++;
-	if (flex->biw_datetime_enabled)
-		biw_count += 2; /* Date + Time */
-	if (flex->biw_sysinfo_enabled)
+/* Words of a frame, or of a subframe with multiple transmission, that a message can have in the message field: without the
+ * block information words, its address and its vector.  An announced system message also has BIW 101 and the vector of it. */
+static int flex_message_words(const flex_t *flex, const flex_msg_t *msg)
+{
+	int biw_count = 1 + !!flex->biw_ssid1_enabled + !!flex->biw_ssid2_enabled + 2 * !!flex->biw_datetime_enabled + !!flex->biw_sysinfo_enabled;
+	int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
+	int words;
+
+	if (flex_is_announced(msg))
 		biw_count++;
 	if (biw_count > 4)
-		biw_count = 4; /* max e_biw=3 → 4 total */
+		biw_count = 4;
+	words = flex_subframe_words(flex->num_transmissions) - biw_count - addr_words - 1;
+	return flex_is_announced(msg) ? words - 1 : words;
+}
+
+/* Characters or hex digits that fit in the words of one frame */
+static int flex_max_chars(const flex_msg_t *msg, int words)
+{
+	int chars, limit;
+
+	if (msg->msg_type == FLEX_MSG_TYPE_NUMERIC)
+		return FLEX_MAX_CHARS_NUMERIC;
+	if (flex_is_binary(msg)) {
+		/* 2 header words, 5 digits a word */
+		chars = (words - 2) * 5;
+		limit = FLEX_MAX_CHARS_HEX_SINGLE;
+	} else {
+		/* a header word, 3 characters a word, without the signature and an ETX */
+		chars = (words - 1) * 3 - 2;
+		limit = FLEX_MAX_CHARS_ALPHA;
+	}
+	if (chars > limit)
+		chars = limit;
+	return (chars < 1) ? 1 : chars;
+}
+
+/* Split the data of a message.  Returns the number of fragments (strings to free), 0 on error. */
+static int flex_split_data(const flex_msg_t *msg, int words, char **fragments)
+{
+	int blocking = 1, header_words = 1;
+
+	if (msg->msg_type != FLEX_MSG_TYPE_HEX && msg->secure_encoding != FLEX_SEC_ENC_BINARY)
+		return flex_fragment_message(msg->data, (int)msg->msg_type, flex_max_chars(msg, words), fragments, FLEX_MAX_FRAGMENTS);
+
+	if (words > FLEX_MAX_MSG_WORDS_HEX)
+		words = FLEX_MAX_MSG_WORDS_HEX;
+	/* HEX has a second header word in the first fragment */
+	if (msg->msg_type == FLEX_MSG_TYPE_HEX) {
+		blocking = msg->blocking_length ? msg->blocking_length : 16;
+		header_words = 2;
+	}
+	return flex_fragment_binary(msg->data, blocking, words - header_words, words - 1, fragments, FLEX_MAX_FRAGMENTS);
+}
+
+/* Queue a fragment with the settings of its message */
+static void flex_create_fragment(flex_t *flex, flex_msg_t *msg, const char *data, int index, int count, uint32_t retrieval_num)
+{
+	flex_msg_t *frag = flex_msg_create(flex, msg->capcode, msg->msg_type, data, (int)strlen(data));
+
+	if (!frag)
+		return;
+	frag->speed = msg->speed;
+	frag->modulation_type = msg->modulation_type;
+	flex_msg_set_polarity(frag, msg->polarity);
+	frag->priority = msg->priority;
+	frag->is_temp_group = msg->is_temp_group;
+	frag->temp_delivery_slot = msg->temp_delivery_slot;
+	memcpy(frag->source_id, msg->source_id, sizeof(frag->source_id));
+	frag->short_msg_type = msg->short_msg_type;
+	frag->short_msg_source = msg->short_msg_source;
+	frag->short_msg_number = msg->short_msg_number;
+	frag->short_msg_r = msg->short_msg_r;
+	frag->blocking_length = msg->blocking_length;
+	frag->hex_display_rtl = msg->hex_display_rtl;
+	frag->hex_header_msg = msg->hex_header_msg;
+	frag->hex_status_info = msg->hex_status_info;
+	frag->mail_drop = msg->mail_drop;
+	frag->phase = msg->phase;
+	frag->fragment_tx_phase = msg->fragment_tx_phase;
+	frag->secure_subtype = msg->secure_subtype;
+	frag->sysmsg_method = msg->sysmsg_method;
+	frag->numbered_r = msg->numbered_r;
+	frag->secure_encoding = msg->secure_encoding;
+	/* the scheduler uses those of the first fragment */
+	frag->retransmit_max = msg->retransmit_max;
+	frag->retransmit_interval = msg->retransmit_interval;
+	frag->send_delay = msg->send_delay;
+	frag->next_send_frame = msg->next_send_frame;
+
+	frag->fragment_index = index;
+	frag->total_fragments = count;
+	frag->retrieval_num = retrieval_num;
+	/* The first fragment has the signature of the whole message */
+	if (index == 0)
+		frag->precomputed_sig = msg->precomputed_sig;
+	if (index == count - 1)
+		pages_move(&frag->page, &msg->page, frag);
+}
+
+/* Replace each message that does not fit in a frame by its fragments.  Numeric messages have no fragments (STD-43A 4.2): the
+ * pager receives the parts of a long one as messages of their own. */
+static void flex_fragment_queue(flex_t *flex)
+{
+	char *fragments[FLEX_MAX_FRAGMENTS];
+	flex_msg_t *msg, *next;
+	int words, count, i;
 
 	for (msg = flex->msg_list; msg; msg = next) {
+		uint32_t *sequence = &flex->tx_pol[pol_index(msg->polarity)].frag_retrieval_seq;
+		uint32_t retrieval_num;
+
 		next = msg->next;
-
-		/* Only fragment alpha, hex, and secure messages.
-		 * Numeric Messages (V=011, V=100, V=111) cannot be fragmented. */
-		switch (msg->msg_type) {
-		case FLEX_MSG_TYPE_ALPHA: {
-			/* Available message words = 88 - biw - addr - vector.
-			 * Short addr = 1 word, long = 2.  Vector = 1 word.
-			 * Alpha: chars = (msg_words - 1) * 3 - 2
-			 *   (1 header word, signature eats 1 char slot,
-			 *    ETX padding eats 1 more).
-			 * For a Short Address with 1 BIW: 88-1-1-1 = 85 msg words,
-			 * 84 data words × 3 chars - 1 = 251 chars max. */
-			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = frame_words - biw_count
-					      - addr_words - 1; /* 1 vector */
-			max_chars = (msg_words_avail - 1) * 3 - 2;
-			if (max_chars > FLEX_MAX_CHARS_ALPHA)
-				max_chars = FLEX_MAX_CHARS_ALPHA;
-			if (max_chars < 1)
-				max_chars = 1;
-			break;
-		}
-		case FLEX_MSG_TYPE_NUMERIC:
-			max_chars = FLEX_MAX_CHARS_NUMERIC;
-			break;
-		case FLEX_MSG_TYPE_HEX: {
-			/* Available message words = 88 - biw - addr - vector.
-			 * HEX: initial fragment has 2 header words (hdr1+hdr2),
-			 * continuation has 1 (hdr1 only).
-			 * Data words hold 5 hex nibbles each.
-			 * Use initial fragment sizing (worst case = 2 headers). */
-			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = frame_words - biw_count
-					      - addr_words - 1; /* 1 vector */
-			int data_words = msg_words_avail - 2; /* 2 header words */
-			max_chars = data_words * 5;
-			if (max_chars > FLEX_MAX_CHARS_HEX_SINGLE)
-				max_chars = FLEX_MAX_CHARS_HEX_SINGLE;
-			if (max_chars < 1)
-				max_chars = 1;
-			break;
-		}
-		case FLEX_MSG_TYPE_SECURE: {
-			/* Secure messages use the same fragmentation as alpha
-			 * (for alpha encoding) or hex (for binary encoding).
-			 * The encoding mode is determined by secure_encoding. */
-			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int msg_words_avail = frame_words - biw_count
-					      - addr_words - 1; /* 1 vector */
-			if (msg->secure_encoding == 0) {
-				/* Alpha encoding: same sizing as alpha */
-				max_chars = (msg_words_avail - 1) * 3 - 2;
-				if (max_chars > FLEX_MAX_CHARS_ALPHA)
-					max_chars = FLEX_MAX_CHARS_ALPHA;
-			} else {
-				/* Binary encoding: same sizing as hex */
-				int data_words = msg_words_avail - 2;
-				max_chars = data_words * 5;
-				if (max_chars > FLEX_MAX_CHARS_HEX_SINGLE)
-					max_chars = FLEX_MAX_CHARS_HEX_SINGLE;
-			}
-			if (max_chars < 1)
-				max_chars = 1;
-			break;
-		}
-		default:
-			/* Numeric Messages (vector type 011, 100, 111) cannot
-			 * be fragmented.  Standard numeric, special format,
-			 * and numbered numeric are single-frame only. */
+		if (msg->msg_type != FLEX_MSG_TYPE_ALPHA && msg->msg_type != FLEX_MSG_TYPE_NUMERIC &&
+		    msg->msg_type != FLEX_MSG_TYPE_HEX && msg->msg_type != FLEX_MSG_TYPE_SECURE)
 			continue;
-		}
-
-		/* Already fragmented? Skip. */
 		if (msg->total_fragments > 0)
 			continue;
 
-		/* Compute secure message signature if not yet set.
-		 * secure_encoding isn't known at flex_msg_create() time,
-		 * so we compute it here for all secure messages (fragmented
-		 * or not). */
-		if (msg->precomputed_sig == 0xFFFFFFFF &&
-		    msg->msg_type == FLEX_MSG_TYPE_SECURE) {
+		/* The encoding of a secure message is not known when it is created */
+		if (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->precomputed_sig == 0xFFFFFFFF) {
 			if (msg->secure_encoding == 0)
 				msg->precomputed_sig = flex_compute_alpha_signature(msg->data, msg->data_length);
 			else if (msg->secure_encoding == 1)
 				msg->precomputed_sig = flex_compute_hex_signature(msg->data, msg->data_length);
 		}
 
-		/* Fits in one frame? Skip. */
-		if (msg->data_length <= max_chars)
+		words = flex_message_words(flex, msg);
+		if (msg->data_length <= flex_max_chars(msg, words))
 			continue;
-
-		/* Split the message.  Binary data (HEX, secure binary) is split
-		 * so that no fragment but the last has fill or padding. */
-		if (msg->msg_type == FLEX_MSG_TYPE_HEX ||
-		    (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->secure_encoding == 1)) {
-			int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN) ? 2 : 1;
-			int avail = frame_words - biw_count - addr_words - 1; /* 1 vector */
-
-			if (avail > FLEX_MAX_MSG_WORDS_HEX)
-				avail = FLEX_MAX_MSG_WORDS_HEX;
-			int is_hex = (msg->msg_type == FLEX_MSG_TYPE_HEX);
-			int blocking = is_hex ? (msg->blocking_length ? msg->blocking_length : 16) : 1;
-
-			/* HEX: 2 header words in the first fragment, 1 after; secure: 1 */
-			frag_count = flex_fragment_binary(msg->data, blocking,
-							  is_hex ? avail - 2 : avail - 1,
-							  avail - 1, fragments, FLEX_MAX_FRAGMENTS);
-		} else {
-			frag_count = flex_fragment_message(msg->data, (int)msg->msg_type,
-							   max_chars, fragments, FLEX_MAX_FRAGMENTS);
-		}
-		if (frag_count <= 1) {
-			/* Fragmentation not needed or failed */
-			if (frag_count == 1)
+		count = flex_split_data(msg, words, fragments);
+		if (count <= 1) {
+			if (count == 1)
 				free(fragments[0]);
 			continue;
 		}
 
-		/* Identify the fragments of this message in the queue (the message
-		 * number N is assigned at the first transmission, flex_assign_number).
-		 * Use the per-polarity counter to keep the polarities apart
-		 * (normal vs inverted). */
-		int frag_pol = pol_index(msg->polarity);
-		uint32_t ret_num = flex->tx_pol[frag_pol].frag_retrieval_seq++;
-		flex->tx_pol[frag_pol].frag_retrieval_seq &= 0x3F; /* 6-bit counter: N is 0-63 per spec */
-
+		/* This number keeps the fragments of a message together in the queue; the message number is given at the first
+		 * transmission */
+		retrieval_num = *sequence;
+		*sequence = (*sequence + 1) & 0x3F;
 		LOGP(DFLEX, LOGL_INFO,
 		     "Fragmenting message for capcode %" PRIu64 " into %d fragments (retrieval=%u).\n",
-		     msg->capcode, frag_count, ret_num);
-
-		/* precomputed_sig was already computed above for all types
-		 * (alpha/hex at creation, secure earlier in this function). */
-
-		/* Create fragment messages and insert them in place of the original.
-		 * We insert after the original, then destroy the original.
-		 *
-		 * Each fragment inherits the original message's polarity, phase,
-		 * speed, and modulation type — ensuring all fragments of a
-		 * message are transmitted on the same polarity/phase/speed. */
-		for (i = 0; i < frag_count; i++) {
-			flex_msg_t *frag;
-			int flen = (int)strlen(fragments[i]);
-
-			frag = flex_msg_create(flex, msg->capcode, msg->msg_type,
-					       fragments[i], flen);
+		     msg->capcode, count, retrieval_num);
+		for (i = 0; i < count; i++) {
+			flex_create_fragment(flex, msg, fragments[i], i, count, retrieval_num);
 			free(fragments[i]);
-
-			if (!frag)
-				continue;
-
-			/* Copy per-message parameters from original */
-			frag->speed = msg->speed;
-			frag->modulation_type = msg->modulation_type;
-			flex_msg_set_polarity(frag, msg->polarity);
-			frag->priority = msg->priority;
-			frag->is_temp_group = msg->is_temp_group;
-			frag->temp_delivery_slot = msg->temp_delivery_slot;
-			memcpy(frag->source_id, msg->source_id, sizeof(frag->source_id));
-			frag->short_msg_type = msg->short_msg_type;
-			frag->short_msg_source = msg->short_msg_source;
-			frag->short_msg_number = msg->short_msg_number;
-			frag->short_msg_r = msg->short_msg_r;
-			frag->blocking_length = msg->blocking_length;
-			frag->hex_display_rtl = msg->hex_display_rtl;
-			frag->hex_header_msg = msg->hex_header_msg;
-			frag->hex_status_info = msg->hex_status_info;
-			frag->mail_drop = msg->mail_drop;
-			frag->phase = msg->phase;
-			frag->fragment_tx_phase = msg->fragment_tx_phase; /* -1 until initial is sent */
-			frag->secure_subtype = msg->secure_subtype;
-			frag->secure_encoding = msg->secure_encoding;
-
-			/* Copy retransmission parameters from original.
-			 * retransmit_count/retransmit_max are authoritative
-			 * on the first fragment (index 0); other fragments
-			 * inherit the values for reference but the scheduler
-			 * only checks/updates the first fragment. */
-			frag->retransmit_max = msg->retransmit_max;
-			frag->retransmit_interval = msg->retransmit_interval;
-			frag->send_delay = msg->send_delay;
-			frag->next_send_frame = msg->next_send_frame;
-
-			/* Set fragmentation state */
-			frag->fragment_index = i;
-			frag->total_fragments = frag_count;
-			frag->retrieval_num = ret_num;
-			/* Store whole-message signature on initial fragment */
-			if (i == 0)
-				frag->precomputed_sig = msg->precomputed_sig;
-			if (i == frag_count - 1)
-				pages_move(&frag->page, &msg->page, frag);
 		}
-
-		/* Destroy the original (now replaced by fragments) */
 		flex_msg_destroy(msg);
 	}
 }
@@ -1657,6 +1396,7 @@ static void flex_post_transmit(flex_t *flex, flex_msg_t *msg,
 		/* Retain for retransmission */
 		msg->retransmit_count++;
 		msg->next_send_frame = current_abs_frame + (uint32_t)msg->retransmit_interval;
+		flex_scheduler_system_frame(msg);
 
 		LOGP(DFLEX, LOGL_INFO,
 		     "TX_RETRANSMIT: capcode=%" PRIu64 "%s type=%s N=%d count=%d/%d next_frame=%u\n",
@@ -1727,6 +1467,7 @@ static void flex_post_transmit(flex_t *flex, flex_msg_t *msg,
 		first->fragment_sent = 0;
 		first->fragment_tx_phase = -1; /* re-establish on next initial TX */
 		first->next_send_frame = current_abs_frame + (uint32_t)first->retransmit_interval;
+		flex_scheduler_system_frame(first);
 
 		{
 			flex_msg_t *frag;
@@ -1865,140 +1606,8 @@ static int flex_phase_capacity(const flex_frame_params_t *params,
 	return cap;
 }
 
-/* Estimate total word cost for a queued message (address + vector + body).
- * Mirrors estimate_msg_words() logic in frame.c but operates on flex_msg_t
- * directly (queue entry struct) rather than flex_frame_msg_t (encoder input).
- * Returns total words needed, or -1 if the message is invalid.
- *
- * Address/vector overhead:
- *   Short address (capcode ≤ 1,933,312): 1 addr + 1 vector word
- *   Long address  (capcode ≥ 2,101,249): 2 addr + 2 vector words
- *   Temp address delivery: 1 addr + 1 vector word
- *   Tone-only: address words only (no vector, no body)
- *
- * For long addresses, body word count is reduced by 1 because body[0]
- * is absorbed into the second vector word (Vy). */
-static int flex_estimate_msg_cost(const flex_msg_t *msg)
-{
-	int is_long = (msg->capcode >= FLEX_LONG_ADDR_MIN
-		       && msg->temp_delivery_slot < 0);
-	int aw = is_long ? 2 : 1;
-	int vw, bw;
-	size_t len;
 
-	if (msg->msg_type == FLEX_MSG_TYPE_TONE)
-		return aw; /* address only, no vector, no body */
-
-	vw = is_long ? 2 : 1;
-
-	/* Estimate body words based on message type and length.
-	 * Same formulas as estimate_msg_words() in frame.c. */
-	len = (msg->data_length > 0) ? (size_t)msg->data_length : 0;
-
-	switch (msg->msg_type) {
-	case FLEX_MSG_TYPE_INSTRUCTION:
-	case FLEX_MSG_TYPE_SHORT:
-		bw = 0; /* vector word only */
-		break;
-
-	case FLEX_MSG_TYPE_ALPHA: {
-		if (len == 0)
-			return -1;
-		{
-			int is_continuation = (msg->total_fragments > 1 &&
-					       msg->fragment_index > 0);
-			if (is_continuation)
-				bw = 1 + (int)((len + 2) / 3);
-			else
-				bw = 1 + (int)((len + 2 + 2) / 3);
-		}
-		break;
-	}
-
-	case FLEX_MSG_TYPE_NUMERIC: {
-		if (len == 0)
-			return -1;
-		int bits_needed = (int)len * 4 + 2;
-		bw = (bits_needed + 20) / 21;
-		if (bw > FLEX_MAX_MSG_WORDS_NUMERIC)
-			bw = FLEX_MAX_MSG_WORDS_NUMERIC;
-		if (bw < 1)
-			bw = 1;
-		break;
-	}
-
-	case FLEX_MSG_TYPE_HEX: {
-		if (len == 0)
-			return -1;
-		int is_continuation = (msg->total_fragments > 1 &&
-				       msg->fragment_index > 0);
-		int hdr_words = is_continuation ? 1 : 2;
-		int is_last_frag = (msg->total_fragments <= 1 ||
-				    msg->fragment_index == msg->total_fragments - 1);
-		bw = hdr_words + flex_binary_data_words(msg->data, (int)len,
-				msg->blocking_length ? msg->blocking_length : 16,
-				is_last_frag);
-		break;
-	}
-
-	case FLEX_MSG_TYPE_SECURE: {
-		if (len == 0)
-			return -1;
-		if (msg->secure_encoding == 1) {
-			/* Binary encoding: same as hex */
-			/* one header word in every fragment, 1-bit characters */
-			int is_last_frag = (msg->total_fragments <= 1 ||
-					    msg->fragment_index == msg->total_fragments - 1);
-			bw = 1 + flex_binary_data_words(msg->data, (int)len, 1,
-							is_last_frag);
-		} else {
-			/* Alpha encoding */
-			/* no signature slot in secure alphanumeric */
-			bw = 1 + (int)((len + 2) / 3);
-		}
-		break;
-	}
-
-	case FLEX_MSG_TYPE_SPECIAL_NUM: {
-		if (len == 0)
-			return -1;
-		int bits_needed = (int)len * 4 + 2;
-		bw = (bits_needed + 20) / 21;
-		if (bw > FLEX_MAX_MSG_WORDS_NUMERIC)
-			bw = FLEX_MAX_MSG_WORDS_NUMERIC;
-		if (bw < 1)
-			bw = 1;
-		break;
-	}
-
-	case FLEX_MSG_TYPE_NUMBERED_NUM:
-	case FLEX_MSG_TYPE_NUMBERED_SPECIAL: {
-		if (len == 0)
-			return -1;
-		/* ceil((len*4+10)/21) — 10-bit header (K5K4 + N + R + S) */
-		int bits_needed = (int)len * 4 + FLEX_NUM_NUMBERED_SKIP_BITS;
-		bw = (bits_needed + 20) / 21;
-		if (bw > FLEX_MAX_MSG_WORDS_NUMERIC)
-			bw = FLEX_MAX_MSG_WORDS_NUMERIC;
-		if (bw < 1)
-			bw = 1;
-		break;
-	}
-
-	default:
-		return -1;
-	}
-
-	/* Long address: body[0] absorbed into Vy */
-	if (is_long && bw > 0)
-		bw--;
-
-	return aw + vw + bw;
-}
-
-/* Candidate entry for multi-message collection.
- * Built during three-pass candidate collection in the scheduler.
- * File-scope only — not exposed in headers. */
+/* A message in the frame that is built */
 typedef struct {
 	flex_msg_t      *msg;           /* pointer into msg_list */
 	int              est_words;     /* estimated total word cost */
@@ -2008,141 +1617,43 @@ typedef struct {
 	int              is_long;       /* 1 if capcode > 2,097,151 */
 } flex_candidate_t;
 
-/* In-flight fragment tracking entry.
- * Built by scanning the queue before candidate collection.
- * A capcode is "in-flight" if it has a fragmented message where
- * fragment_index 0 has been transmitted (assigned_n >= 0) but
- * the last fragment has not yet been transmitted.
- * Now defined in flex.h as flex_inflight_frag_t. */
-
-/* Fragment-transmission slot: one (fragment, transmission_repeat) pair
- * to be placed in a specific subframe of a specific frame.
- * File-scope only — not exposed in headers. */
-typedef struct {
-	flex_msg_t      *msg;           /* pointer to the fragment in msg_list */
-	int              fragment_idx;  /* 0-based fragment index */
-	int              tx_repeat;     /* 1-based transmission repeat number */
-	int              subframe_idx;  /* 0-based subframe index within frame */
-} flex_frag_slot_t;
-
-/* Per-frame fragment plan: which fragment-transmission pairs go into
- * this frame, and how many continuing frames have been used so far.
- * File-scope only — not exposed in headers. */
-typedef struct {
-	uint32_t         frame_number;          /* absolute frame number */
-	int              is_collapse_aligned;   /* 1 if this is a Collapse_Aligned_Frame */
-	int              is_continuing;         /* 1 if this is a Continuing_Frame (α frame) */
-	int              n_frag_slots;          /* number of fragment slots placed */
-	flex_frag_slot_t frag_slots[FLEX_MAX_FRAG_SLOTS]; /* max 4 subframes per frame */
-	int              remaining_capacity;    /* words left after fragments for co-packing */
-} flex_frame_frag_plan_t;
-
-/* Collapse-cycle state for an in-flight fragment stream.
- * File-scope only — not exposed in headers. */
-typedef struct {
-	uint64_t         capcode;
-	uint32_t         retrieval_num;
-	int              total_fragments;
-	int              next_fragment_idx;     /* next fragment to transmit */
-	int              next_tx_repeat;        /* next transmission repeat (1-based) */
-	int              alpha_used;            /* continuing frames used so far */
-	int              alpha_max;             /* max continuing frames = 2^m - 1 */
-	uint32_t         collapse_frame;        /* the Collapse_Aligned_Frame that started this burst */
-} flex_collapse_frag_state_t;
-
-/* Check if a frame is collapse-aligned for a given capcode.
- * Returns 1 if frame_number mod 2^m == assigned_frame mod 2^m.
- * When collapse <= 0, every frame is "aligned" (return 1). */
-static inline int is_collapse_aligned(uint32_t frame_number,
-                                      uint32_t assigned_frame,
-                                      int collapse)
-{
-	if (collapse <= 0)
-		return 1; /* no collapse — every frame is "aligned" */
-	uint32_t period = 1U << collapse;
-	return (frame_number % period) == (assigned_frame % period);
-}
-
-/* Scan the message queue to identify capcodes with in-flight fragmented
- * transmissions.  A capcode is "in-flight" when:
- *   - A fragment with fragment_index == 0 has been sent (assigned_n >= 0)
- *   - The last fragment (fragment_index == total_fragments - 1) has NOT
- *     been sent yet
+/* Find the split messages under way: a fragment is next when it was not sent
+ * and the one before it was, or is no longer in the queue.  Only messages of
+ * the polarity that is sent.  last_sent_abs is the frame of the fragment
+ * before, for the interval check (32/128 frames).
  *
- * This is used to enforce address exclusion rules: while a fragmented
- * stream is in-flight for a capcode, no new fragmented or unfragmented
- * message for that same capcode may be transmitted (except the next
- * continuation fragment of the in-flight stream itself).
- *
- * Also tracks last_sent_abs for fragment interval checking (32/128 frames).
- *
- * Returns the number of in-flight entries written to inflight[]. */
+ * Returns the number of entries written to inflight[]. */
 static int flex_scan_inflight(flex_t *flex, flex_inflight_frag_t *inflight,
                               int max_inflight)
 {
-	int n_inflight = 0;
+	int n_inflight = 0, k;
 	flex_msg_t *m, *f;
 
 	for (m = flex->msg_list; m && n_inflight < max_inflight; m = m->next) {
-		flex_msg_t *last;
-		int highest_sent_idx;
-		int already_tracked;
-		int k;
-
-		/* Only interested in fragment_index==0 of multi-fragment streams */
-		if (m->total_fragments <= 1)
+		if (m->total_fragments <= 1 || m->fragment_index == 0 || m->fragment_sent)
 			continue;
-		if (m->fragment_index != 0)
+		if (pol_index(m->polarity) != flex->last_tx_polarity)
 			continue;
-		/* Fragment 0 must have been transmitted at least once */
-		if (m->assigned_n < 0)
-			continue;
-
-		/* Search for the last fragment and track highest sent index.
-		 * Also find the most recently sent fragment to get its
-		 * transmission frame for interval checking. */
-		last = NULL;
-		highest_sent_idx = 0;
-		uint32_t latest_sent_abs = 0;
 		for (f = flex->msg_list; f; f = f->next) {
-			if (f->total_fragments != m->total_fragments)
-				continue;
-			if (f->retrieval_num != m->retrieval_num)
-				continue;
-			if (f->assigned_n >= 0 && f->fragment_index > highest_sent_idx) {
-				highest_sent_idx = f->fragment_index;
-				/* next_send_frame of a just-sent fragment is
-				 * set to current_abs by post_transmit, so it
-				 * approximates the frame it was sent in. */
-				if (f->next_send_frame > 0)
-					latest_sent_abs = f->next_send_frame;
-			}
-			if (f->fragment_index == m->total_fragments - 1)
-				last = f;
-		}
-
-		/* If last fragment exists and has been sent, stream is complete */
-		if (last && last->assigned_n >= 0)
-			continue;
-
-		/* Avoid duplicate entries for the same capcode */
-		already_tracked = 0;
-		for (k = 0; k < n_inflight; k++) {
-			if (inflight[k].capcode == m->capcode) {
-				already_tracked = 1;
+			if (flex_same_fragmented_message(f, m) && f->fragment_index == m->fragment_index - 1)
 				break;
-			}
 		}
-		if (already_tracked)
+		if (f && !f->fragment_sent)
 			continue;
 
-		/* Record this capcode as in-flight */
+		/* One entry for each capcode */
+		for (k = 0; k < n_inflight; k++) {
+			if (inflight[k].capcode == m->capcode)
+				break;
+		}
+		if (k < n_inflight)
+			continue;
+
 		inflight[n_inflight].capcode = m->capcode;
 		inflight[n_inflight].retrieval_num = m->retrieval_num;
 		inflight[n_inflight].total_fragments = m->total_fragments;
-		inflight[n_inflight].last_sent_idx = highest_sent_idx;
-		inflight[n_inflight].last_sent_abs = latest_sent_abs;
-		inflight[n_inflight].first_sent_abs = m->next_send_frame;
+		inflight[n_inflight].last_sent_idx = m->fragment_index - 1;
+		inflight[n_inflight].last_sent_abs = m->next_send_frame;
 		inflight[n_inflight].active = 1;
 		n_inflight++;
 	}
@@ -2223,1636 +1734,1312 @@ static inline int frag_excluded(const flex_msg_t *m,
 		if (m->total_fragments > 1)
 			return 1;
 
-		/* 4.2 (2): unfragmented message for same capcode -- blocked.
-		 *
-		 * NOTE: per 3.8.5 rule 3, the standard allows the same
-		 * address to appear ONCE per frame for unfragmented messages
-		 * during in-flight fragmentation.  We currently block all
-		 * unfragmented messages for the same capcode, which is more
-		 * restrictive than required but safe.  To relax this, the
-		 * caller would need to track per-frame address usage counts
-		 * and pass them here. */
-		return 1;
+		/* 4.2 (2): an unfragmented message to the same address can go
+		 * once in a frame, see flex_address_free() */
+		return 0;
 	}
 	return 0; /* capcode has no in-flight fragments -- allowed */
 }
 
-/*
- * Network mode frame generation.
- *
- * In network mode, the transmitter runs continuously:
- * - ERS re-sync burst is emitted first as a separate event (NET_ERS → NET_FRAME)
- * - Subsequent frames are sent continuously with real-time cycle/frame
- * - Idle frames (BIW + idle fill) are sent when no messages are queued
- * - Always returns 1 (frame always available)
- */
-static int flex_get_next_frame_network(flex_t *flex)
+/* How often an address is used in a frame */
+typedef struct flex_addr_usage {
+	uint64_t	cap;
+	int		count;			/* messages */
+	int		fragments;		/* fragments among them */
+} flex_addr_usage_t;
+
+/* Whether an address can be used once more in a frame: for two unfragmented messages, or for one while a fragmented
+ * message is sent to it (STD-43A 3.8.5) */
+static int flex_address_free(const flex_msg_t *msg, const flex_addr_usage_t *usage, const flex_inflight_frag_t *inflight, int n_inflight)
 {
-	flex_frame_time_t ft;
-	flex_frame_params_t params;
+	int unfragmented = usage ? usage->count - usage->fragments : 0;
+	int split = usage && usage->fragments, k;
+
+	if (msg->total_fragments > 1)
+		return !split && unfragmented <= 1;
+	for (k = 0; k < n_inflight; k++)
+		split |= (inflight[k].capcode == msg->capcode);
+	return unfragmented < (split ? 1 : FLEX_MAX_ADDR_REUSE_PER_FRAME);
+}
+
+/* Leave out BIW 101 of a system message */
+static void flex_drop_sysmsg(flex_frame_params_t *params)
+{
+	int i, n = 0;
+
+	for (i = 0; i < params->biw_selected_n; i++) {
+		if (params->biw_selected[i] != BIW_SYSINFO_MSG)
+			params->biw_selected[n++] = params->biw_selected[i];
+	}
+	params->biw_selected_n = n;
+	params->sysmsg_a_type = -1;
+}
+
+/* The system message to announce in a frame, one at most.  A later fragment has to be in the phase of the first. */
+static flex_msg_t *flex_pick_sysmsg(flex_t *flex, const flex_frame_params_t *params, const flex_frame_time_t *ft,
+				    flex_inflight_frag_t *inflight, int n_inflight)
+{
+	int num_phases = flex_get_phase_count(params->bitrate, params->modulation_type), warn;
 	flex_msg_t *msg;
-	int msgs_packed = 0;
-	int error = 0;
-	size_t len;
-	flex_inflight_frag_t inflight[FLEX_MAX_INFLIGHT];
-	int n_inflight = 0;
 
-	/* === ERS streaming phase ===
-	 * ERS is a standalone re-sync burst emitted before data frames.
-	 * Polarity is irrelevant: each cycle contains both Ar and Ar_inv,
-	 * so pagers of either polarity detect the re-sync pattern. */
-	if (!flex->sched_ers_done) {
-		/* First call: compute total ERS cycles */
-		if (flex->ers_sent_cycles == 0 && flex->ers_total_cycles == 0) {
-			if (flex->ers_cycles_override > 0)
-				flex->ers_total_cycles = flex->ers_cycles_override;
-			else
-				flex->ers_total_cycles = flex_scheduler_ers_cycles(
-					flex->collapse, 1600);
-			LOGP_CHAN(DFLEX, LOGL_INFO,
-				  "Network mode: starting ERS burst (%d cycles, %.1f sec at 1600 baud).\n",
-				  flex->ers_total_cycles,
-				  flex->ers_total_cycles * 96.0 / 1600.0);
-		}
+	for (msg = flex->msg_list; msg; msg = msg->next) {
+		if (!flex_is_announced(msg) || pol_index(msg->polarity) != flex->last_tx_polarity)
+			continue;
+		if (msg->speed != params->bitrate || msg->modulation_type != params->modulation_type)
+			continue;
+		if (flex_scheduler_fit(msg, ft) == FLEX_FIT_NONE)
+			continue;
+		if (msg->fragment_index > 0 && msg->fragment_tx_phase >= 0 &&
+		    msg->fragment_tx_phase % num_phases != flex_ssid_phase(ft->frame, num_phases))
+			continue;
+		if (frag_excluded(msg, inflight, n_inflight, ft->number, FLEX_FRAG_INTERVAL_SINGLE, &warn))
+			continue;
+		return msg;
+	}
+	return NULL;
+}
 
-		/* Generate ERS chunk */
-		if (flex->ers_sent_cycles < flex->ers_total_cycles) {
-			int remaining = flex->ers_total_cycles - flex->ers_sent_cycles;
-			int max_per_buf = (int)(sizeof(flex->frame_buffer) / 12);
-			int chunk = remaining < max_per_buf ? remaining : max_per_buf;
+/* A phase of the frame that is built */
+typedef struct flex_tx_phase {
+	flex_candidate_t	cands[FLEX_MAX_CANDIDATES];	/* the messages in it */
+	int			n_cands;
+	int			capacity;			/* words */
+	int			used;				/* words, estimated */
+	int			prio_words;			/* address words of priority messages */
+} flex_tx_phase_t;
 
-			len = flex_generate_ers(flex->frame_buffer,
-						sizeof(flex->frame_buffer),
-						chunk);
-			if (len == 0) {
-				LOGP_CHAN(DFLEX, LOGL_ERROR,
-					  "Network mode: failed to generate ERS chunk.\n");
-				return 0;
-			}
+/* The frame that is built */
+typedef struct flex_tx_frame {
+	flex_frame_time_t	ft;
+	flex_frame_params_t	params;
+	flex_inflight_frag_t	inflight[FLEX_MAX_INFLIGHT];	/* split messages under way */
+	int			n_inflight;
+	flex_msg_t		*sysmsg;			/* the system message that BIW 101 announces, or NULL */
+	int			has_sysmsg_content;		/* no tone-only messages in this frame */
+	int			num_phases;
+	flex_tx_phase_t		phase[FLEX_MAX_PHASES];
+	flex_addr_usage_t	usage[FLEX_MAX_CANDIDATES];	/* over all phases */
+	int			n_usage;
+	/* Multiple transmission */
+	flex_tx_subframe_t	*subframe;			/* the first subframe of this frame, or NULL */
+	const flex_tx_subframe_t *repeats[FLEX_MAX_TRANSMISSIONS];	/* what the other subframes repeat, or NULL */
+	int			only_repeats;			/* no new messages in this frame */
+} flex_tx_frame_t;
 
-			flex->frame_buffer_length = (int)len;
-			flex->frame_buffer_pos = 0;
-			flex->sync_buffer_length = 0; /* ERS has no sync portion */
-			flex->sync_buffer_pos = 0;
-			flex->ers_sent_cycles += chunk;
+/* The kinds of messages in the order in which they are put in a frame */
+enum flex_tx_pass {
+	FLEX_PASS_PRIORITY_PINNED = 0,
+	FLEX_PASS_PRIORITY,		/* without tone-only */
+	FLEX_PASS_PINNED,		/* group calls: they have a certain frame */
+	FLEX_PASS_NORMAL,
+	FLEX_PASS_TONE,
+	FLEX_PASS_NUM,
+};
 
-			LOGP_CHAN(DFLEX, LOGL_DEBUG,
-				  "Network mode: ERS chunk %d/%d cycles.\n",
-				  flex->ers_sent_cycles, flex->ers_total_cycles);
-			return 1;
-		}
+/* Remember which frame was generated last */
+static void flex_frame_generated(flex_t *flex, const flex_frame_time_t *ft)
+{
+	flex->sched_last_cycle = ft->cycle;
+	flex->sched_last_frame = ft->frame;
+	flex->sched_last_number = ft->number;
+}
 
-		/* ERS complete */
+/* The next part of the re-sync burst (ERS) before the first frame.  It has the pattern of both polarities.
+ * Returns 1 if there is one, 0 on error, -1 if the burst is complete. */
+static int flex_next_ers(flex_t *flex)
+{
+	/* First call: compute total ERS cycles */
+	if (flex->ers_sent_cycles == 0 && flex->ers_total_cycles == 0) {
+		if (flex->ers_cycles_override > 0)
+			flex->ers_total_cycles = flex->ers_cycles_override;
+		else
+			flex->ers_total_cycles = flex_scheduler_ers_cycles(flex_scheduler_pager_collapse(flex), 1600);
 		LOGP_CHAN(DFLEX, LOGL_INFO,
-			  "Network mode: ERS burst complete (%d cycles).\n",
-			  flex->ers_total_cycles);
-		flex->sched_ers_done = 1;
-
-		/* Transition to NET_FRAME */
-		if (flex->state == FLEX_STATE_NET_ERS)
-			flex_new_state(flex, FLEX_STATE_NET_FRAME);
+			  "Network mode: starting ERS burst (%d cycles, %.1f sec at 1600 baud).\n",
+			  flex->ers_total_cycles,
+			  flex->ers_total_cycles * 96.0 / 1600.0);
 	}
 
-	/* === Normal frame generation (ERS already sent) === */
+	if (flex->ers_sent_cycles < flex->ers_total_cycles) {
+		int remaining = flex->ers_total_cycles - flex->ers_sent_cycles;
+		int max_per_buf = (int)(sizeof(flex->frame_buffer) / 12);
+		int chunk = remaining < max_per_buf ? remaining : max_per_buf;
+		size_t len = flex_generate_ers(flex->frame_buffer, sizeof(flex->frame_buffer), chunk);
 
-	/* === Polarity selection (Req 1.3-1.6) ===
-	 *
-	 * Select which polarity to transmit this frame period.
-	 * Round-robin when both have messages, single when only one,
-	 * normal default when idle. */
-	{
-		int selected_pol;
-		int normal_has = flex->tx_pol[FLEX_POL_NORMAL].msg_count > 0;
-		int inverted_has = flex->tx_pol[FLEX_POL_INVERTED].msg_count > 0;
-		enum flex_fit fit[FLEX_TX_POLARITIES] = { FLEX_FIT_NONE };
-
-		/* Messages that can go in this frame, before those that cannot */
-		flex_scheduler_get_time(flex, &ft);
-		for (msg = flex->msg_list; msg; msg = msg->next) {
-			enum flex_fit f = flex_scheduler_fit(msg, &ft);
-
-			if (f > fit[pol_index(msg->polarity)])
-				fit[pol_index(msg->polarity)] = f;
-		}
-		if (fit[FLEX_POL_NORMAL] || fit[FLEX_POL_INVERTED]) {
-			normal_has = fit[FLEX_POL_NORMAL] && (fit[FLEX_POL_NORMAL] == FLEX_FIT_FRAME || fit[FLEX_POL_INVERTED] != FLEX_FIT_FRAME);
-			inverted_has = fit[FLEX_POL_INVERTED] && (fit[FLEX_POL_INVERTED] == FLEX_FIT_FRAME || fit[FLEX_POL_NORMAL] != FLEX_FIT_FRAME);
-		}
-
-		if (flex->fixed_polarity != 0.0) {
-			/* Fixed-polarity mode: always use the fixed polarity */
-			selected_pol = pol_index(flex->fixed_polarity);
-		} else if (normal_has && inverted_has) {
-			/* Both have messages: round-robin */
-			selected_pol = (flex->last_tx_polarity == FLEX_POL_NORMAL)
-				? FLEX_POL_INVERTED : FLEX_POL_NORMAL;
-		} else if (normal_has) {
-			selected_pol = FLEX_POL_NORMAL;
-		} else if (inverted_has) {
-			selected_pol = FLEX_POL_INVERTED;
-		} else {
-			/* Neither has messages: default to normal for idle */
-			selected_pol = FLEX_POL_NORMAL;
-		}
-
-		/* Apply polarity to DSP */
-		dsp_set_polarity(flex, (selected_pol == FLEX_POL_INVERTED) ? -1.0 : 1.0);
-		flex->last_tx_polarity = selected_pol;
-
-		LOGP_CHAN(DFLEX, LOGL_INFO,
-			  "Scheduler: polarity=%s (normal_q=%d inverted_q=%d fixed=%s)\n",
-			  (selected_pol == FLEX_POL_INVERTED) ? "inverted" : "normal",
-			  flex->tx_pol[FLEX_POL_NORMAL].msg_count,
-			  flex->tx_pol[FLEX_POL_INVERTED].msg_count,
-			  (flex->fixed_polarity != 0.0)
-			  ? ((flex->fixed_polarity < 0) ? "inverted" : "normal")
-			  : "none");
-	}
-
-	/* Refill scan queue if running low */
-	if (flex->scan_from < flex->scan_to)
-		flex_scan_or_loopback(flex);
-
-	/* Fragment any oversized messages in the queue before selection */
-	flex_fragment_queue(flex);
-
-	/* Periodic queue stats: count pending messages by speed group */
-	{
-		flex_msg_t *qm;
-		int q_total = 0, q1600 = 0, q3200_2 = 0, q3200_4 = 0, q6400 = 0;
-		for (qm = flex->msg_list; qm; qm = qm->next) {
-			q_total++;
-			if (qm->speed == 6400) q6400++;
-			else if (qm->speed == 3200 && qm->modulation_type == FLEX_MOD_4FSK) q3200_4++;
-			else if (qm->speed == 3200) q3200_2++;
-			else q1600++;
-		}
-		if (q_total > 0)
-			LOGP_CHAN(DFLEX, LOGL_INFO,
-				  "Scheduler: queue=%d (1600=%d 3200/2fsk=%d 3200/4fsk=%d 6400=%d)\n",
-				  q_total, q1600, q3200_2, q3200_4, q6400);
-	}
-
-	/* Get current wall-clock cycle/frame */
-	flex_scheduler_get_time(flex, &ft);
-
-	/* Tick temp group scheduler */
-	flex_tempgroup_tick(flex, ft.number);
-
-	/* === POCSAG mixing: check if this frame slot is designated for POCSAG === */
-	if (flex_scheduler_is_pocsag_slot(flex, ft.frame)) {
-		/* Generate POCSAG idle batch and switch DSP to 1200 baud.
-		 * POCSAG uses 512/1200/2400 baud 2-FSK. We use 1200 baud
-		 * as the standard rate for mixed-mode operation. */
-		len = flex_generate_pocsag_idle(flex->frame_buffer,
-						sizeof(flex->frame_buffer));
 		if (len == 0) {
 			LOGP_CHAN(DFLEX, LOGL_ERROR,
-				  "Network mode: failed to generate POCSAG idle batch.\n");
+				  "Network mode: failed to generate ERS chunk.\n");
 			return 0;
 		}
 
-		/* Switch DSP to POCSAG baud rate for this slot */
-		dsp_set_speed(flex, 1200, FLEX_MOD_2FSK);
-
 		flex->frame_buffer_length = (int)len;
 		flex->frame_buffer_pos = 0;
-		flex->sync_buffer_length = 0; /* POCSAG has no FLEX sync portion */
+		flex->sync_buffer_length = 0; /* ERS has no sync portion */
 		flex->sync_buffer_pos = 0;
-		flex->sched_last_cycle = ft.cycle;
-		flex->sched_last_frame = ft.frame;
-		flex->sched_last_number = ft.number;
+		flex->ers_sent_cycles += chunk;
 
 		LOGP_CHAN(DFLEX, LOGL_DEBUG,
-			  "Network mode: POCSAG idle slot C%u/F%u.\n",
-			  ft.cycle, ft.frame);
+			  "Network mode: ERS chunk %d/%d cycles.\n",
+			  flex->ers_sent_cycles, flex->ers_total_cycles);
 		return 1;
 	}
 
-	/* Set up frame parameters — no ERS (already streamed) */
-	flex_frame_params_default(&params);
-	params.cycle = ft.cycle;
-	params.frame = ft.frame;
+	LOGP_CHAN(DFLEX, LOGL_INFO,
+		  "Network mode: ERS burst complete (%d cycles).\n",
+		  flex->ers_total_cycles);
+	flex->sched_ers_done = 1;
+	if (flex->state == FLEX_STATE_NET_ERS)
+		flex_new_state(flex, FLEX_STATE_NET_FRAME);
+	return -1;
+}
+
+/* Select the polarity of the frame: the one with messages, in turns if both have some, normal if none has */
+static void flex_select_polarity(flex_t *flex)
+{
+	int normal_has = flex->tx_pol[FLEX_POL_NORMAL].msg_count > 0;
+	int inverted_has = flex->tx_pol[FLEX_POL_INVERTED].msg_count > 0;
+	enum flex_fit fit[FLEX_TX_POLARITIES] = { FLEX_FIT_NONE };
+	flex_frame_time_t ft;
+	flex_msg_t *msg;
+	int selected_pol;
+
+	/* Messages that can go in this frame, before those that cannot */
+	flex_scheduler_get_time(flex, &ft);
+	for (msg = flex->msg_list; msg; msg = msg->next) {
+		enum flex_fit f = flex_scheduler_fit(msg, &ft);
+
+		if (f > fit[pol_index(msg->polarity)])
+			fit[pol_index(msg->polarity)] = f;
+	}
+	if (fit[FLEX_POL_NORMAL] || fit[FLEX_POL_INVERTED]) {
+		normal_has = fit[FLEX_POL_NORMAL] && (fit[FLEX_POL_NORMAL] == FLEX_FIT_FRAME || fit[FLEX_POL_INVERTED] != FLEX_FIT_FRAME);
+		inverted_has = fit[FLEX_POL_INVERTED] && (fit[FLEX_POL_INVERTED] == FLEX_FIT_FRAME || fit[FLEX_POL_NORMAL] != FLEX_FIT_FRAME);
+	}
+
+	if (flex->fixed_polarity != 0.0)
+		selected_pol = pol_index(flex->fixed_polarity);
+	else if (normal_has && inverted_has)
+		selected_pol = (flex->last_tx_polarity == FLEX_POL_NORMAL) ? FLEX_POL_INVERTED : FLEX_POL_NORMAL;
+	else if (inverted_has)
+		selected_pol = FLEX_POL_INVERTED;
+	else
+		selected_pol = FLEX_POL_NORMAL;
+
+	dsp_set_polarity(flex, (selected_pol == FLEX_POL_INVERTED) ? -1.0 : 1.0);
+	flex->last_tx_polarity = selected_pol;
+
+	LOGP_CHAN(DFLEX, LOGL_INFO,
+		  "Scheduler: polarity=%s (normal_q=%d inverted_q=%d fixed=%s)\n",
+		  (selected_pol == FLEX_POL_INVERTED) ? "inverted" : "normal",
+		  flex->tx_pol[FLEX_POL_NORMAL].msg_count,
+		  flex->tx_pol[FLEX_POL_INVERTED].msg_count,
+		  (flex->fixed_polarity != 0.0)
+		  ? ((flex->fixed_polarity < 0) ? "inverted" : "normal")
+		  : "none");
+}
+
+/* Log the number of messages of each speed */
+static void flex_log_queue(flex_t *flex)
+{
+	int q_total = 0, q1600 = 0, q3200_2 = 0, q3200_4 = 0, q6400 = 0;
+	flex_msg_t *msg;
+
+	for (msg = flex->msg_list; msg; msg = msg->next) {
+		q_total++;
+		if (msg->speed == 6400) q6400++;
+		else if (msg->speed == 3200 && msg->modulation_type == FLEX_MOD_4FSK) q3200_4++;
+		else if (msg->speed == 3200) q3200_2++;
+		else q1600++;
+	}
+	if (q_total > 0)
+		LOGP_CHAN(DFLEX, LOGL_INFO,
+			  "Scheduler: queue=%d (1600=%d 3200/2fsk=%d 3200/4fsk=%d 6400=%d)\n",
+			  q_total, q1600, q3200_2, q3200_4, q6400);
+}
+
+/* A frame that is left to POCSAG: an idle batch at 1200 baud.  Returns 1, or 0 on error. */
+static int flex_next_pocsag_slot(flex_t *flex, const flex_frame_time_t *ft)
+{
+	size_t len = flex_generate_pocsag_idle(flex->frame_buffer, sizeof(flex->frame_buffer));
+
+	if (len == 0) {
+		LOGP_CHAN(DFLEX, LOGL_ERROR,
+			  "Network mode: failed to generate POCSAG idle batch.\n");
+		return 0;
+	}
+
+	dsp_set_speed(flex, 1200, FLEX_MOD_2FSK);
+	flex->frame_buffer_length = (int)len;
+	flex->frame_buffer_pos = 0;
+	flex->sync_buffer_length = 0; /* POCSAG has no FLEX sync portion */
+	flex->sync_buffer_pos = 0;
+	flex_frame_generated(flex, ft);
+
+	LOGP_CHAN(DFLEX, LOGL_DEBUG,
+		  "Network mode: POCSAG idle slot C%u/F%u.\n",
+		  ft->cycle, ft->frame);
+	return 1;
+}
+
+/* The parameters of the frame from the settings, without those of the block information words */
+static void flex_set_frame_params(flex_t *flex, flex_tx_frame_t *fr)
+{
+	flex_frame_params_t *params = &fr->params;
+
+	flex_frame_params_default(params);
+	params->cycle = fr->ft.cycle;
+	params->frame = fr->ft.frame;
 	LOGP_CHAN(DFLEX, LOGL_INFO,
 		  "TX: Encoding frame C%u/F%u (scheduler time)\n",
-		  ft.cycle, ft.frame);
-	/* FIW n flag: auto-set when ssid1 or ssid2 is configured. */
-	params.roaming = flex->roaming_active ? 1 : 0;
-	params.collapse = flex->collapse;
-	params.chan_setup_enabled = flex->chan_setup_enabled;
-	params.hack_nonstandard_decoders = flex->hack_nonstandard_decoders;
-	params.bitrate = flex_scheduler_select_speed(flex, &ft, &params.modulation_type);
+		  fr->ft.cycle, fr->ft.frame);
+	/* FIW n flag */
+	params->roaming = flex->roaming_active ? 1 : 0;
+	params->collapse = flex->collapse;
+	params->chan_setup_enabled = flex->chan_setup_enabled;
+	params->hack_nonstandard_decoders = flex->hack_nonstandard_decoders;
+	params->bitrate = flex_scheduler_select_speed(flex, &fr->ft, &params->modulation_type);
+}
 
-	/* Parameter change guard.
-	 * Tick the state machine and check if we're in cooldown
-	 * (force_idle = suppress message packing, send idle frames). */
-	{
-		uint32_t abs_frame = ft.cycle * 128 + ft.frame;
-		int force_idle = 0;
-		flex_scheduler_param_change_tick(flex, abs_frame, &force_idle);
-		if (force_idle)
-			goto send_idle;
-	}
-
-	/* Multiple transmission params (Spec Section 3.4.2) */
-	params.num_transmissions = flex->num_transmissions;
-	params.td_collapse = flex->td_collapse;
-	if (flex->num_transmissions > 1) {
-		params.subframe_index = flex_scheduler_subframe_index(
-			ft.frame, flex->num_transmissions,
-			flex->collapse, flex->td_collapse);
-	}
-
-	/* DSP speed is set by flex_setup_frame_buffers() or the phased
-	 * encoding path — always starts at 1600/2FSK for sync_buffer,
-	 * then switches to target speed for frame_buffer. */
-
-	/* BIW SSID1/SSID2 fields */
+/* The identity of the system in the block information words, from the settings */
+static void flex_set_ssid_params(const flex_t *flex, flex_frame_params_t *params)
+{
 	if (flex->biw_ssid1_enabled) {
-		params.biw_ssid1 = 1;
-		params.local_id = flex->ssid1_local_id;
-		params.coverage_id = flex->ssid1_coverage_id;
+		params->biw_ssid1 = 1;
+		params->local_id = flex->ssid1_local_id;
+		params->coverage_id = flex->ssid1_coverage_id;
 	}
 	if (flex->biw_ssid2_enabled) {
-		params.biw_ssid2 = 1;
-		params.country_code = flex->ssid2_country_code;
-		params.tmf = flex->ssid2_tmf;
+		params->biw_ssid2 = 1;
+		params->country_code = flex->ssid2_country_code;
+		params->tmf = flex->ssid2_tmf;
 	}
+}
 
-	/* BIW DateTime: the carousel controls which frames get DATE/TIME.
-	 * We set biw_datetime=1 so the frame encoder knows time values
-	 * are available.  The carousel decides per-frame which types to emit. */
-	if (flex->biw_datetime_enabled) {
-		params.biw_datetime = 1;
-	}
+/* The year in the block information word */
+static uint32_t flex_year_param(const flex_t *flex, int year)
+{
+	if (flex->biw_retro_time)
+		return (uint32_t)(flex_biw_equiv_year(year) - FLEX_BIW_DATE_YEAR_BASE);
+	return flex_biw_year_field(year);
+}
 
-	/* BIW SysInfo: timezone/DST values for the encoder. */
+/* The parameters of the transmissions and the block information words from the settings */
+static void flex_set_biw_params(flex_t *flex, flex_tx_frame_t *fr)
+{
+	flex_frame_params_t *params = &fr->params;
+
+	/* Multiple transmission (STD-43A 3.4.2) */
+	params->num_transmissions = flex->num_transmissions;
+	params->td_collapse = flex->td_collapse;
+
+	flex_set_ssid_params(flex, params);
+
+	/* The carousel selects the frames that have date and time */
+	if (flex->biw_datetime_enabled)
+		params->biw_datetime = 1;
+
 	if (flex->biw_sysinfo_enabled) {
-		params.biw_sysinfo = 1;
-		params.biw_tz_code = flex->biw_tz_code;
-		params.biw_dst = flex->biw_dst;
+		params->biw_sysinfo = 1;
+		params->biw_tz_code = flex->biw_tz_code;
+		params->biw_dst = flex->biw_dst;
 
-		/* Extended seconds (ext_sec, 3 bits, 0-7, 0.9375s steps).
-		 *
-		 * Standard mode: ext_sec is a configurable trim value (default 0).
-		 * Direct mode: ext_sec encodes the sub-7.5s remainder of the
-		 * current frame's position within the minute:
-		 *   frame_in_min = (cycle*128 + frame) % 32
-		 *   ext_sec = (frame_in_min % 4) * 2
-		 * This gives the pager sub-second precision without needing
-		 * to compute frame offsets. */
+		/* Extended seconds, 0-7 in steps of 0.9375 s: the time of the frame after the last multiple of 7.5 s in direct
+		 * mode, a setting in standard mode */
 		if (flex->biw_datetime_enabled) {
-			if (flex->biw_time_mode == 1) {
-				/* Direct mode: compute from frame position */
-				uint32_t abs_frame = ft.cycle * 128 + ft.frame;
-				uint32_t frame_in_min = abs_frame % 32;
-				params.biw_ext_seconds = (frame_in_min % 4) * 2;
-			} else {
-				/* Standard mode: use configured value */
-				params.biw_ext_seconds = (uint32_t)flex->biw_ext_sec;
-			}
-		}
-	}
-
-	/* === BIW carousel selection ===
-	 * Select which BIW2/3/4 words go in this frame.
-	 * The carousel tracks per-phase, per-polarity state.
-	 * Output goes directly into params.biw_selected[] — the frame
-	 * encoder emits exactly what the carousel chose. */
-	{
-		int selected_pol = flex->last_tx_polarity;
-		int phase_idx = 0; /* TODO: per-phase in multi-phase mode */
-		flex_biw_carousel_t *car = &flex->tx_pol[selected_pol].biw_carousel[phase_idx];
-		flex_biw_config_t biw_cfg;
-		int biw_types[BIW_MAX_EXTRA];
-		int biw_n = 0;
-		flex_biw_time_val_t biw_time_val;
-
-		memset(&biw_cfg, 0, sizeof(biw_cfg));
-		biw_cfg.ssid1_configured = flex->biw_ssid1_enabled;
-		biw_cfg.ssid2_configured = flex->biw_ssid2_enabled;
-		biw_cfg.biw_time_enabled = flex->biw_datetime_enabled;
-		biw_cfg.timezone_configured = flex->biw_sysinfo_enabled;
-		biw_cfg.chan_setup_enabled = flex->chan_setup_enabled;
-		biw_cfg.roaming_active = flex->roaming_active;
-		biw_cfg.has_sysmsg = 0; /* set later if sysmsg detected */
-		biw_cfg.time_mode = flex->biw_time_mode;
-
-		/* queue_has_messages: only count messages that will actually
-		 * be packed into THIS frame (matching speed, modulation,
-		 * polarity, and frame eligibility).  If only wrong-speed
-		 * messages are queued, the carousel should NOT suppress
-		 * DATE/TIME — otherwise the frame has neither time nor
-		 * messages, wasting airtime. */
-		{
-			flex_msg_t *qscan;
-			int eligible_count = 0;
-			for (qscan = flex->msg_list; qscan; qscan = qscan->next) {
-				if (pol_index(qscan->polarity) != selected_pol)
-					continue;
-				if (qscan->speed != params.bitrate ||
-				    qscan->modulation_type != params.modulation_type)
-					continue;
-				if (!frame_is_eligible(qscan->next_send_frame, ft.number))
-					continue;
-				eligible_count++;
-				break; /* only need to know if > 0 */
-			}
-			biw_cfg.queue_has_messages = (eligible_count > 0) ? 1 : 0;
-		}
-
-		flex_biw_carousel_select(car, &biw_cfg,
-					 ft.frame, ft.cycle,
-					 ft.cycle * 128 + ft.frame,
-					 biw_types, &biw_n, &biw_time_val);
-
-		/* Copy carousel output directly into params — single source of truth. */
-		params.biw_selected_n = biw_n;
-		for (int bi = 0; bi < biw_n; bi++)
-			params.biw_selected[bi] = biw_types[bi];
-		params.carousel_biw_count = 1 + biw_n;
-
-		/* If carousel selected any time-related BIW, fill time values. */
-		if (biw_time_val.valid) {
-			params.biw_hour = biw_time_val.hour;
-			params.biw_minute = biw_time_val.minute;
-			params.biw_second = biw_time_val.second;
-
-			int real_year = (int)biw_time_val.year;
-			if (flex->biw_retro_time)
-				params.biw_year = (uint32_t)(flex_biw_equiv_year(real_year) - FLEX_BIW_DATE_YEAR_BASE);
+			if (flex->biw_time_mode == 1)
+				params->biw_ext_seconds = ((fr->ft.cycle * 128 + fr->ft.frame) % 32 % 4) * 2;
 			else
-				params.biw_year = flex_biw_year_field(real_year);
-			params.biw_month = biw_time_val.month;
-			params.biw_day = biw_time_val.day;
+				params->biw_ext_seconds = (uint32_t)flex->biw_ext_sec;
 		}
-
-		/* Update carousel state after selection. */
-		flex_biw_carousel_update(car, biw_types, biw_n,
-					 ft.cycle * 128 + ft.frame);
-
-		LOGP(DFLEX, LOGL_INFO,
-		     "Scheduler: C%u/F%u BIW: carousel_n=%d ssid1=%d ssid2=%d capacity=%d\n",
-		     ft.cycle, ft.frame, biw_n,
-		     params.biw_ssid1, params.biw_ssid2,
-		     FLEX_WORDS_PER_FRAME - (1 + biw_n));
 	}
+}
 
-	/* FIW n=0 by default. Set by --roaming CLI flag. */
+/* Whether a message has the speed and modulation of the frame, and its time has come */
+static int flex_message_due(const flex_msg_t *msg, const flex_tx_frame_t *fr)
+{
+	return msg->speed == fr->params.bitrate && msg->modulation_type == fr->params.modulation_type &&
+	       frame_is_eligible(msg->next_send_frame, fr->ft.number);
+}
 
-	/* === Multi-message candidate collection ===
-	 * Collect multiple eligible messages into a candidate list,
-	 * ordered by priority class and deadline.
-	 *
-	 * Five-pass collection:
-	 *   Pass 0: Priority + pinned messages (priority=1, pinned=1)
-	 *   Pass 1: Priority messages (priority=1, not pinned, non-tone)
-	 *   Pass 2: Pinned-frame messages (pinned=1, not priority) — temp group
-	 *           SETUP/DELIVERY with hard frame deadlines
-	 *   Pass 3: Normal messages (non-tone, non-priority, non-pinned)
-	 *   Pass 4: Tone-only messages (if no system message content)
-	 *
-	 * Within each pass, messages are insertion-sorted by composite key:
-	 *   (is_fragment_continuation DESC, next_send_frame ASC)
-	 */
-	uint32_t current_abs = ft.number;
+/* Select the block information words 2-4 of the frame.  The carousel has a state for each polarity. */
+static void flex_select_biws(flex_t *flex, flex_tx_frame_t *fr)
+{
+	flex_frame_params_t *params = &fr->params;
+	uint32_t abs_frame = fr->ft.cycle * 128 + fr->ft.frame;
+	int phase_idx = 0; /* TODO: per-phase in multi-phase mode */
+	flex_biw_carousel_t *car = &flex->tx_pol[flex->last_tx_polarity].biw_carousel[phase_idx];
+	flex_biw_config_t biw_cfg;
+	int biw_types[BIW_MAX_EXTRA];
+	int biw_n = 0, i;
+	flex_biw_time_val_t biw_time_val;
+	flex_msg_t *msg;
 
-	/* Scan for in-flight fragment streams */
-	n_inflight = flex_scan_inflight(flex, inflight, FLEX_MAX_INFLIGHT);
+	memset(&biw_cfg, 0, sizeof(biw_cfg));
+	biw_cfg.ssid1_configured = flex->biw_ssid1_enabled;
+	biw_cfg.ssid2_configured = flex->biw_ssid2_enabled;
+	biw_cfg.biw_time_enabled = flex->biw_datetime_enabled;
+	biw_cfg.timezone_configured = flex->biw_sysinfo_enabled;
+	biw_cfg.chan_setup_enabled = flex->chan_setup_enabled;
+	biw_cfg.roaming_active = flex->roaming_active;
+	biw_cfg.has_sysmsg = (fr->sysmsg != NULL);
+	biw_cfg.time_mode = flex->biw_time_mode;
 
-	/* Early carry-on computation.
-	 *
-	 * Must be computed BEFORE the candidate collection loop so the
-	 * collapse filter can allow continuation fragments on non-collapse
-	 * frames within the carry-on window.
-	 *
-	 * Per the spec: the 1st fragment is transmitted matching the Pager
-	 * Collapse value.  The 2nd and subsequent fragments are generally
-	 * sent in Frames which have continuance with the Frame in which
-	 * the 1st fragment was transmitted.  The BIW1 carry-on field
-	 * (0-3) tells the pager how many additional frames beyond its
-	 * assigned collapse frame it should continue decoding.
-	 *
-	 * Per spec Rule ②: carry-on ≤ 2^m - 1 (collapse cycle - 1).
-	 * Per spec: "Carry On is not allowed for multiple transmission." */
-	if (flex->collapse > 0 && flex->num_transmissions <= 1 && n_inflight > 0) {
-		flex_msg_t *qm;
-		int max_remaining = 0;
-		int sel_pol = flex->last_tx_polarity;
-		for (qm = flex->msg_list; qm; qm = qm->next) {
-			if (pol_index(qm->polarity) != sel_pol)
-				continue;
-			if (qm->speed != params.bitrate ||
-			    qm->modulation_type != params.modulation_type)
-				continue;
-			if (qm->total_fragments > 1 &&
-			    qm->fragment_index < qm->total_fragments - 1) {
-				int rem = qm->total_fragments - 1 - qm->fragment_index;
-				if (rem > max_remaining)
-					max_remaining = rem;
-			}
-		}
-		if (max_remaining > 0) {
-			int alpha_max = (1 << flex->collapse) - 1;
-			if (max_remaining > alpha_max)
-				max_remaining = alpha_max;
-			params.carry_on = (max_remaining > 3) ? 3 : max_remaining;
+	/* Date and time give way to messages, but only to messages that can go in this frame */
+	for (msg = flex->msg_list; msg; msg = msg->next) {
+		if (pol_index(msg->polarity) == flex->last_tx_polarity && flex_message_due(msg, fr)) {
+			biw_cfg.queue_has_messages = 1;
+			break;
 		}
 	}
 
-	/* Compute available frame capacity */
+	flex_biw_carousel_select(car, &biw_cfg, fr->ft.frame, fr->ft.cycle, abs_frame, biw_types, &biw_n, &biw_time_val);
 
-	/* Pre-scan: detect system messages to set sysmsg_a_type
-	 * before BIW count computation.
-	 *
-	 * Also determines tone-only exclusion:
-	 * "Tone-Only Addresses cannot be transmitted in Frames
-	 * used for transmitting System Messages."  This applies
-	 * when the frame contains system message content — i.e.,
-	 * an Operator Messaging Address or Network Address with a
-	 * message body.  Timezone-only BIW (A=0100) does NOT
-	 * exclude tone-only since it carries data only in the
-	 * I-field, not in MF.
-	 *
-	 * sysmsg_a_type is set for methods (a) and (b) — both
-	 * require BIW101.  Method (c) skips BIW101. */
-	int has_sysmsg_content = 0;
-	{
-		flex_msg_t *scan;
-		for (scan = flex->msg_list; scan; scan = scan->next) {
-			enum flex_addr_type stype;
-			if (scan->speed != params.bitrate ||
-			    scan->modulation_type != params.modulation_type)
-				continue;
-			if (!frame_is_eligible(scan->next_send_frame, current_abs))
-				continue;
-			stype = flex_capcode_special_type(scan->capcode);
-			if (stype == FLEX_ADDR_OPER_MSG) {
-				uint32_t aw = (uint32_t)(scan->capcode
-					+ FLEX_SHORT_ADDR_OFFSET);
-				uint32_t lsb = aw & FLEX_OPER_MSG_LSB_MASK;
-				has_sysmsg_content = 1;
-				/* LSB 0-3 map directly to BIW101
-				 * A-type 0000-0011.
-				 * Only set for methods (a) and (b). */
-				if (lsb <= FLEX_BIW_SYSINFO_A_MSG_SSID &&
-				    params.sysmsg_a_type < 0 &&
-				    scan->sysmsg_method != 'c')
-					params.sysmsg_a_type = (int)lsb;
-				break;
-			}
-			if (stype == FLEX_ADDR_NETWORK) {
-				has_sysmsg_content = 1;
-				break;
-			}
-		}
+	params->biw_selected_n = biw_n;
+	for (i = 0; i < biw_n; i++)
+		params->biw_selected[i] = biw_types[i];
+	params->carousel_biw_count = 1 + biw_n;
+
+	if (biw_time_val.valid) {
+		params->biw_hour = biw_time_val.hour;
+		params->biw_minute = biw_time_val.minute;
+		params->biw_second = biw_time_val.second;
+		params->biw_year = flex_year_param(flex, (int)biw_time_val.year);
+		params->biw_month = biw_time_val.month;
+		params->biw_day = biw_time_val.day;
 	}
 
-	/* Compute phase count and per-phase capacities early — needed
-	 * for candidate collection directly into per-phase lists. */
-	int num_phases = flex_get_phase_count(params.bitrate, params.modulation_type);
-	int pcap[FLEX_MAX_PHASES];
-	flex_candidate_t phase_cands[FLEX_MAX_PHASES][FLEX_MAX_CANDIDATES];
-	int phase_n_cands[FLEX_MAX_PHASES];
-	int phase_est_used[FLEX_MAX_PHASES];
-	{
-		int p;
-		for (p = 0; p < num_phases; p++) {
-			pcap[p] = flex_phase_capacity(&params, p, num_phases);
-			phase_n_cands[p] = 0;
-			phase_est_used[p] = 0;
-		}
-	}
-
-	/* Co-packing:
-	 *
-	 * "Other paging messages to other pagers can also exist
-	 * within the same Frame that a fragmented message is being sent in."
-	 *
-	 * The five-pass collection inherently implements co-packing
-	 * of other-capcode messages alongside fragments. Fragment
-	 * continuations sort first within each priority class via
-	 * the composite sort key (is_continuation DESC, deadline ASC),
-	 * ensuring fragment addresses/vectors are placed before
-	 * other-capcode addresses in the encoded frame. The
-	 * frag_excluded() check prevents same-capcode conflicts
-	 * but allows different capcodes. Remaining
-	 * capacity after fragments is naturally filled with
-	 * other-capcode messages as phase_est_used accumulates
-	 * per phase.
-	 *
-	 * Per-frame independent co-packing is inherent in the
-	 * frame-at-a-time architecture: each frame cycle runs the
-	 * full collection fresh with phase_est_used starting at 0,
-	 * and unpacked messages remain in the queue for the next
-	 * frame. */
-
-		/* Five-pass collection */
-		int pass;
-		for (pass = 0; pass < 5; pass++) {
-			/* Build a temporary sorted list of eligible messages for this pass */
-			flex_msg_t *sorted[FLEX_MAX_CANDIDATES];
-			int n_sorted = 0;
-			flex_msg_t *candidate;
-
-			for (candidate = flex->msg_list; candidate; candidate = candidate->next) {
-				int is_tone, m_is_cont, pos;
-
-				/* Filter: polarity must match selected TX polarity.
-				 * Each frame is transmitted on one polarity — packing
-				 * a message for the wrong polarity means the target
-				 * pager won't decode it. */
-				if (pol_index(candidate->polarity) != flex->last_tx_polarity)
-					continue;
-
-				/* Filter: speed, modulation, eligibility */
-				if (candidate->speed != params.bitrate ||
-				    candidate->modulation_type != params.modulation_type)
-					continue;
-				if (!frame_is_eligible(candidate->next_send_frame, current_abs))
-					continue;
-
-				/* A fragment kept for its retransmission is sent again after the last one */
-				if (candidate->total_fragments > 1 && candidate->fragment_sent)
-					continue;
-
-				/* Fragment ordering: skip non-first fragments whose
-				 * preceding fragment hasn't been transmitted yet.
-				 * This prevents both fragments from being packed
-				 * into the same frame. */
-				if (candidate->total_fragments > 1 && candidate->fragment_index > 0) {
-					flex_msg_t *prev = NULL;
-					flex_msg_t *scan;
-					for (scan = flex->msg_list; scan; scan = scan->next) {
-						if (flex_same_fragmented_message(scan, candidate) &&
-						    scan->fragment_index == candidate->fragment_index - 1) {
-							prev = scan;
-							break;
-						}
-					}
-					if (prev && !prev->fragment_sent)
-						continue;
-				}
-
-				/* Debug: log fragment scheduling */
-				if (candidate->total_fragments > 1) {
-					LOGP(DFLEX, LOGL_INFO,
-					     "Scheduler: frag candidate cap=%" PRIu64 " idx=%d/%d next_send=%u current=%u eligible=YES\n",
-					     candidate->capcode, candidate->fragment_index,
-					     candidate->total_fragments, candidate->next_send_frame % 1920, current_abs % 1920);
-				}
-
-				/* Temp group DELIVERY gate: don't send the delivery
-				 * until all SETUPs for this slot have been transmitted
-				 * (removed from queue).  This guarantees SETUP→DELIVERY
-				 * ordering regardless of scheduler deferral. */
-				if (candidate->temp_delivery_slot >= 0) {
-					flex_msg_t *sq;
-					int setups_remaining = 0;
-					for (sq = flex->msg_list; sq; sq = sq->next) {
-						if (sq->pinned &&
-						    sq->temp_delivery_slot < 0 &&
-						    sq->msg_type == FLEX_MSG_TYPE_INSTRUCTION)
-							setups_remaining++;
-					}
-					if (setups_remaining > 0)
-						continue;
-				}
-
-				/* Collapse filter.
-				 *
-				 * Each capcode has an assigned collapse frame; the
-				 * pager only decodes frames matching its schedule.
-				 *
-				 * Exception 1: temp group DELIVERY uses a Temporary
-				 * Address pinned to a specific frame, not by capcode.
-				 *
-				 * Exception 2: continuation fragments of an
-				 * in-flight fragmented message are allowed on frames
-				 * adjacent to the collapse frame, up to carry-on
-				 * frames beyond it.  Per spec: "the 2nd and subsequent
-				 * fragments are generally sent in Frames which have
-				 * continuance with the Frame in which the 1st fragment
-				 * was transmitted."  The BIW1 carry-on field tells the
-				 * pager to keep decoding these extra frames.
-				 *
-				 * Without this exception, continuation fragments would
-				 * be blocked until the next collapse-aligned frame,
-				 * potentially exceeding the fragment interval limit
-				 * (32/128 frames). */
-				if (flex->collapse > 0 &&
-				    candidate->temp_delivery_slot < 0 &&
-				    !candidate->pinned) {
-					flex_capcode_sched_t sched;
-					uint32_t nf;
-					flex_scheduler_capcode_info(candidate->capcode, &sched);
-					nf = flex_scheduler_next_frame(ft.frame,
-								       sched.assigned_frame,
-								       flex->collapse);
-					if (nf != ft.frame) {
-						/* Not the assigned collapse frame.
-						 * Allow if this is a continuation fragment
-						 * of an in-flight stream AND we are within
-						 * carry-on range of the collapse frame. */
-						int is_continuation_frag = 0;
-						if (candidate->total_fragments > 1 &&
-						    candidate->fragment_index > 0) {
-							int k;
-							for (k = 0; k < n_inflight; k++) {
-								if (inflight[k].capcode == candidate->capcode &&
-								    candidate->total_fragments == inflight[k].total_fragments &&
-								    candidate->retrieval_num == inflight[k].retrieval_num &&
-								    candidate->fragment_index == inflight[k].last_sent_idx + 1) {
-									is_continuation_frag = 1;
-									break;
-								}
-							}
-						}
-						if (is_continuation_frag && params.carry_on > 0) {
-							/* Check if we're within carry-on range
-							 * of the most recent collapse frame.
-							 * The carry-on value (1-3) in BIW1
-							 * tells the pager to decode this many
-							 * extra frames beyond its assigned
-							 * collapse frame. */
-							uint32_t collapse_cycle = 1U << flex->collapse;
-							uint32_t target = sched.assigned_frame % collapse_cycle;
-							uint32_t cur_mod = ft.frame % collapse_cycle;
-							uint32_t dist;
-							/* Distance from most recent collapse frame */
-							if (cur_mod >= target)
-								dist = cur_mod - target;
-							else
-								dist = collapse_cycle - target + cur_mod;
-							if (dist > 0 && dist <= (uint32_t)params.carry_on) {
-								LOGP(DFLEX, LOGL_DEBUG,
-								     "Scheduler: allowing continuation frag cap=%" PRIu64
-								     " idx=%d on non-collapse frame %u (carry-on=%d, dist=%u)\n",
-								     candidate->capcode, candidate->fragment_index,
-								     ft.frame, params.carry_on, dist);
-							} else {
-								continue; /* outside carry-on range */
-							}
-						} else {
-							continue; /* not a continuation or no carry-on */
-						}
-					}
-				}
-
-				/* System message frame 0 preference.
-				 *
-				 * "A System Message must be initiated in Frame 0
-				 * when a BIW position is open for System Messaging.
-				 * If a BIW position in Frame 0 is not available,
-				 * the first Frame transmitted after Frame 0 which
-				 * has an available BIW position is to be used."
-				 *
-				 * Skip system messages (Operator Messaging and
-				 * Network addresses) in non-frame-0 frames, unless
-				 * the message has been waiting for more than one
-				 * full cycle (128 frames) — safety valve to prevent
-				 * starvation if frame 0 is perpetually full. */
-				{
-					enum flex_addr_type stype =
-						flex_capcode_special_type(candidate->capcode);
-					if ((stype == FLEX_ADDR_OPER_MSG ||
-					     stype == FLEX_ADDR_NETWORK) &&
-					    ft.frame != 0) {
-						/* a message without a delay has no frame of its own: since the hour began */
-						int32_t wait = candidate->next_send_frame ?
-							(int32_t)(current_abs - candidate->next_send_frame) :
-							(int32_t)(current_abs % 1920);
-						if (wait < 128)
-							continue; /* defer to frame 0 */
-						LOGP(DFLEX, LOGL_INFO,
-						     "Scheduler: sysmsg capcode=%" PRIu64
-						     " waited %d frames, allowing non-F0"
-						     " frame %u (starvation fallback)\n",
-						     candidate->capcode, wait,
-						     ft.frame);
-					}
-				}
-
-				/* Pass filter:
-				 *   Pass 0: Priority + pinned (both flags set)
-				 *   Pass 1: Priority only (priority=1, not pinned)
-				 *   Pass 2: Pinned only (pinned=1, not priority)
-				 *   Pass 3: Normal (not priority, not pinned, not tone)
-				 *   Pass 4: Tone-only */
-				is_tone = (candidate->msg_type == FLEX_MSG_TYPE_TONE);
-				{
-					int is_pinned = candidate->pinned;
-					int is_prio = candidate->priority;
-					if (pass == 0 && !(is_prio && is_pinned))
-						continue;
-					if (pass == 1 && !(is_prio && !is_pinned && !is_tone))
-						continue;
-					if (pass == 2 && !(is_pinned && !is_prio))
-						continue;
-					if (pass == 3 && (is_prio || is_pinned || is_tone))
-						continue;
-					if (pass == 4 && !is_tone)
-						continue;
-					if (pass == 4 && has_sysmsg_content)
-						continue;
-				}
-
-				/* Fragmentation address exclusion and interval check.
-				 *
-				 * Same capcode can't start new fragmented TX
-				 *   while one is in-flight.
-				 * Same capcode can't appear for unfragmented
-				 *   msg while in-flight.
-				 * Fragment interval must not exceed limit
-				 *   (32 frames single / 128 frames shared channel).
-				 *
-				 * The interval limit depends on channel sharing:
-				 *   - Single system: 32 frames (1 minute equivalent)
-				 *   - Shared / multiple TX / roaming: 128 frames
-				 *     (4 minutes equivalent) */
-				{
-					int frag_interval = (flex->num_transmissions > 1 ||
-							     flex->roaming_active ||
-							     flex->pocsag_mix_enabled)
-						? FLEX_FRAG_INTERVAL_SHARED
-						: FLEX_FRAG_INTERVAL_SINGLE;
-					int iw = 0;
-					if (frag_excluded(candidate, inflight, n_inflight,
-							  current_abs, frag_interval, &iw)) {
-						LOGP(DFLEX, LOGL_DEBUG,
-						     "Scheduler: skip cap=%" PRIu64 " frag_idx=%d"
-						     " -- frag address exclusion\n",
-						     candidate->capcode, candidate->fragment_index);
-						continue;
-					}
-					if (iw) {
-						LOGP(DFLEX, LOGL_NOTICE,
-						     "Scheduler: fragment interval WARNING:"
-						     " cap=%" PRIu64 " ret=%u approaching"
-						     " limit (%d frames)\n",
-						     candidate->capcode,
-						     candidate->retrieval_num,
-						     frag_interval);
-					}
-				}
-
-				if (n_sorted >= FLEX_MAX_CANDIDATES)
-					break;
-
-				/* Determine if this is a fragment continuation */
-				m_is_cont = 0;
-				{
-					int k;
-					for (k = 0; k < n_inflight; k++) {
-						if (inflight[k].capcode == candidate->capcode &&
-						    candidate->total_fragments == inflight[k].total_fragments &&
-						    candidate->retrieval_num == inflight[k].retrieval_num &&
-						    candidate->fragment_index == inflight[k].last_sent_idx + 1) {
-							m_is_cont = 1;
-							break;
-						}
-					}
-				}
-
-				/* Insertion sort by (is_continuation DESC, deadline ASC) */
-				pos = n_sorted;
-				while (pos > 0) {
-					flex_msg_t *s = sorted[pos - 1];
-					int s_is_cont = 0;
-					int k;
-					for (k = 0; k < n_inflight; k++) {
-						if (inflight[k].capcode == s->capcode &&
-						    s->total_fragments == inflight[k].total_fragments &&
-						    s->retrieval_num == inflight[k].retrieval_num &&
-						    s->fragment_index == inflight[k].last_sent_idx + 1) {
-							s_is_cont = 1;
-							break;
-						}
-					}
-					if (m_is_cont && !s_is_cont) {
-						pos--;
-						continue;
-					}
-					if (!m_is_cont && s_is_cont)
-						break;
-					if (candidate->next_send_frame < s->next_send_frame)
-						pos--;
-					else
-						break;
-				}
-				{
-					int k;
-					for (k = n_sorted; k > pos; k--)
-						sorted[k] = sorted[k - 1];
-				}
-				sorted[pos] = candidate;
-				n_sorted++;
-			}
-
-			/* Add sorted candidates directly to per-phase lists.
-			 * Each phase has its own capacity — no shared limit.
-			 *
-			 * Three additional checks applied here:
-			 *
-			 * (a) Address reuse limit: same capcode can
-			 *     appear at most FLEX_MAX_ADDR_REUSE_PER_FRAME
-			 *     times across ALL phases in one frame.
-			 *
-			 * (b) Soft RF phase preference: for messages with no
-			 *     fixed phase assignment (m->phase < 0), when the
-			 *     assigned phase is full, try to spill to an MSB
-			 *     (RF-robust) phase first before LSB phases.
-			 *     In 4-FSK modes, MSB phases have better noise
-			 *     margin than LSB phases (see flex_phase_is_msb).
-			 *
-			 * (c) Per-phase AF word tracking for Low Traffic Flags:
-			 *     accumulate address field words per phase so the
-			 *     FIW t-field can be computed after collection. */
-			{
-				int i;
-				/* Per-frame capcode usage counter.
-				 * Tracks how many times each capcode has been
-				 * packed into this frame across all phases.
-				 * Simple linear scan — adequate for typical
-				 * frame sizes (< 256 candidates). */
-				struct { uint64_t cap; int count; } cap_usage[FLEX_MAX_CANDIDATES];
-				int n_cap_usage = 0;
-
-				/* Per-phase priority address word counter.
-				 * BIW1 p field is 4 bits (0-15), so each phase can
-				 * hold at most FLEX_BIW1_PRIO_MASK words of priority
-				 * addresses.  A short priority address = 1 word,
-				 * a long priority address = 2 words. */
-				int phase_prio_words[FLEX_MAX_PHASES];
-				{
-					int pp;
-					for (pp = 0; pp < FLEX_MAX_PHASES; pp++)
-						phase_prio_words[pp] = 0;
-				}
-
-				for (i = 0; i < n_sorted; i++) {
-					flex_msg_t *m = sorted[i];
-					int is_long = (m->capcode >= FLEX_LONG_ADDR_MIN
-						       && m->temp_delivery_slot < 0);
-					int cost = flex_estimate_msg_cost(m);
-					int aw, vw, bw;
-					int phase_idx;
-					flex_capcode_sched_t sched;
-
-					if (cost < 0)
-						continue; /* invalid message */
-
-					/* --- address reuse check --- */
-					{
-						int cu;
-						int usage_count = 0;
-						for (cu = 0; cu < n_cap_usage; cu++) {
-							if (cap_usage[cu].cap == m->capcode) {
-								usage_count = cap_usage[cu].count;
-								break;
-							}
-						}
-						if (usage_count >= FLEX_MAX_ADDR_REUSE_PER_FRAME) {
-							LOGP(DFLEX, LOGL_DEBUG,
-							     "Scheduler: skip capcode=%" PRIu64
-							     " -- address reuse limit (%d/%d per frame)\n",
-							     m->capcode, usage_count,
-							     FLEX_MAX_ADDR_REUSE_PER_FRAME);
-							continue;
-						}
-					}
-
-					/* Determine target phase */
-					flex_scheduler_capcode_info(m->capcode, &sched);
-					phase_idx = (int)(sched.assigned_phase % (uint32_t)num_phases);
-					if (m->phase >= 0)
-						phase_idx = flex_map_phase(m->phase, num_phases);
-
-					/* Fragment phase tracking: continuation fragments
-					 * must follow the phase where the initial fragment
-					 * was actually transmitted.  This ensures the pager
-					 * (which is listening on that phase) can reassemble
-					 * the complete message.
-					 *
-					 * fragment_tx_phase is set by the scheduler after
-					 * the initial fragment is encoded and propagated
-					 * to all siblings in the same retrieval group. */
-					if (m->total_fragments > 1 &&
-					    m->fragment_index > 0 &&
-					    m->fragment_tx_phase >= 0) {
-						phase_idx = m->fragment_tx_phase % num_phases;
-					}
-
-					/* Single-phase mode: everything goes to phase 0 */
-					if (num_phases == 1)
-						phase_idx = 0;
-
-					/* Check capacity on the target phase.
-					 * If full and no explicit phase override, try
-					 * spillover with RF-robust phase preference.
-					 *
-					 * Spillover is BLOCKED for:
-					 *   - Explicit phase override (m->phase >= 0):
-					 *     Single Phase pager, must stay in assigned phase.
-					 *   - Single-phase mode (num_phases <= 1):
-					 *     nowhere to spill.
-					 *   - Temp group DELIVERY (temp_delivery_slot >= 0):
-					 *     pinned to specific frame, phase must match
-					 *     group members' expectations.
-					 *
-					 * Spillover is STRONGLY DISCOURAGED for:
-					 *   - Fragment continuations (total_fragments > 1,
-					 *     fragment_index > 0): pager expects all
-					 *     fragments on the same phase as the initial
-					 *     fragment.  Only spill as last resort to
-					 *     avoid starvation (fragment interval limit
-					 *     fragment interval limit would be violated otherwise).
-					 *   - Fragment initials (total_fragments > 1,
-					 *     fragment_index == 0): sets the phase for
-					 *     all subsequent fragments — should use the
-					 *     capcode's assigned phase if possible. */
-					if (phase_n_cands[phase_idx] >= FLEX_MAX_CANDIDATES ||
-					    phase_est_used[phase_idx] + cost > pcap[phase_idx]) {
-						/* Pinned messages: no spillover */
-						if (m->phase >= 0 || num_phases <= 1 ||
-						    m->temp_delivery_slot >= 0) {
-							LOGP(DFLEX, LOGL_DEBUG,
-							     "Scheduler: skip capcode=%" PRIu64
-							     " est=%d words (phase %d capacity=%d"
-							     " used=%d, %s)\n",
-							     m->capcode, cost, phase_idx,
-							     pcap[phase_idx],
-							     phase_est_used[phase_idx],
-							     m->temp_delivery_slot >= 0
-							     ? "temp delivery pinned"
-							     : m->phase >= 0
-							     ? "fixed phase" : "single-phase");
-							continue;
-						}
-
-						/* Fragments: must stay on the initial fragment's
-						 * assigned phase.  If fragment_tx_phase is set,
-						 * the phase is locked — no spillover allowed.
-						 * If fragment_tx_phase is not yet set (initial
-						 * fragment hasn't been sent), prefer the
-						 * capcode's assigned phase — skip and retry
-						 * on the next frame when the phase may have
-						 * capacity. */
-						if (m->total_fragments > 1) {
-							LOGP(DFLEX, LOGL_DEBUG,
-							     "Scheduler: skip fragment capcode=%" PRIu64
-							     " idx=%d/%d -- phase %d full,"
-							     " fragments locked to %s phase %d\n",
-							     m->capcode, m->fragment_index,
-							     m->total_fragments, phase_idx,
-							     m->fragment_tx_phase >= 0
-							     ? "initial TX" : "assigned",
-							     phase_idx);
-							continue;
-						}
-
-						/* Soft RF phase preference (empirical observation):
-						 * Try MSB (RF-robust) phases first, then LSB.
-						 * In 4-FSK modes, MSB phases carry the more
-						 * noise-resistant bit of each dibit symbol.
-						 * This is a non-enforced tie-breaker — lowest
-						 * priority after all other scheduling rules. */
-						int found = 0;
-						int try_p;
-
-						/* Pass 1: try MSB phases (excluding original) */
-						for (try_p = 0; try_p < num_phases; try_p++) {
-							if (try_p == phase_idx)
-								continue;
-							if (!flex_phase_is_msb(try_p, num_phases,
-									       params.modulation_type))
-								continue;
-							if (phase_n_cands[try_p] < FLEX_MAX_CANDIDATES &&
-							    phase_est_used[try_p] + cost <= pcap[try_p]) {
-								phase_idx = try_p;
-								found = 1;
-								break;
-							}
-						}
-						/* Pass 2: try LSB phases if no MSB available */
-						if (!found) {
-							for (try_p = 0; try_p < num_phases; try_p++) {
-								if (try_p == phase_idx)
-									continue;
-								if (flex_phase_is_msb(try_p, num_phases,
-										      params.modulation_type))
-									continue;
-								if (phase_n_cands[try_p] < FLEX_MAX_CANDIDATES &&
-								    phase_est_used[try_p] + cost <= pcap[try_p]) {
-									phase_idx = try_p;
-									found = 1;
-									break;
-								}
-							}
-						}
-						if (!found) {
-							LOGP(DFLEX, LOGL_DEBUG,
-							     "Scheduler: skip capcode=%" PRIu64
-							     " est=%d words (all phases full)\n",
-							     m->capcode, cost);
-							continue;
-						}
-						LOGP(DFLEX, LOGL_DEBUG,
-						     "Scheduler: capcode=%" PRIu64
-						     " spilled to phase %d (%s)\n",
-						     m->capcode, phase_idx,
-						     flex_phase_is_msb(phase_idx, num_phases,
-								      params.modulation_type)
-						     ? "MSB/robust" : "LSB");
-					}
-
-					aw = is_long ? 2 : 1;
-
-					/* System message method (a): no address
-					 * word in AF — the BIW101 serves as the implicit
-					 * address.  Override aw to 0 for accurate AF
-					 * word counting (used by Low Traffic Flags). */
-					if (m->sysmsg_method == 'a')
-						aw = 0;
-
-					if (m->msg_type == FLEX_MSG_TYPE_TONE) {
-						vw = 0;
-						bw = 0;
-					} else {
-						vw = is_long ? 2 : 1;
-						bw = cost - aw - vw;
-					}
-
-					/* Priority address word limit.
-					 * BIW1 p field is 4 bits (max 15 words per phase).
-					 * If this priority message would push the
-					 * per-phase priority word count over the limit,
-					 * try spillover to another phase (same logic as
-					 * capacity spillover — MSB phases first).
-					 * Only possible when no explicit phase override
-					 * and multiple phases are available.
-					 * If no phase has room, skip — stays in queue. */
-					if (m->priority && aw > 0 &&
-					    phase_prio_words[phase_idx] + aw > (int)FLEX_BIW1_PRIO_MASK) {
-						if (m->phase >= 0 || num_phases <= 1) {
-							LOGP(DFLEX, LOGL_NOTICE,
-							     "Scheduler: skip priority capcode=%" PRIu64
-							     " -- phase %d priority words full"
-							     " (%d+%d > %d), fixed phase\n",
-							     m->capcode, phase_idx,
-							     phase_prio_words[phase_idx], aw,
-							     (int)FLEX_BIW1_PRIO_MASK);
-							continue;
-						}
-						/* Try other phases: MSB first, then LSB */
-						int found_prio = 0;
-						int try_p;
-						for (try_p = 0; try_p < num_phases; try_p++) {
-							if (try_p == phase_idx)
-								continue;
-							if (phase_prio_words[try_p] + aw > (int)FLEX_BIW1_PRIO_MASK)
-								continue;
-							if (phase_n_cands[try_p] >= FLEX_MAX_CANDIDATES)
-								continue;
-							if (phase_est_used[try_p] + cost > pcap[try_p])
-								continue;
-							/* Prefer MSB phases */
-							if (!found_prio ||
-							    flex_phase_is_msb(try_p, num_phases,
-									      params.modulation_type)) {
-								phase_idx = try_p;
-								found_prio = 1;
-								if (flex_phase_is_msb(try_p, num_phases,
-										      params.modulation_type))
-									break; /* MSB found, stop */
-							}
-						}
-						if (!found_prio) {
-							LOGP(DFLEX, LOGL_NOTICE,
-							     "Scheduler: skip priority capcode=%" PRIu64
-							     " -- all phases priority-full\n",
-							     m->capcode);
-							continue;
-						}
-						LOGP(DFLEX, LOGL_DEBUG,
-						     "Scheduler: priority capcode=%" PRIu64
-						     " spilled to phase %d (prio words)\n",
-						     m->capcode, phase_idx);
-					}
-
-					phase_cands[phase_idx][phase_n_cands[phase_idx]].msg = m;
-					phase_cands[phase_idx][phase_n_cands[phase_idx]].est_words = cost;
-					phase_cands[phase_idx][phase_n_cands[phase_idx]].addr_words = aw;
-					phase_cands[phase_idx][phase_n_cands[phase_idx]].vec_words = vw;
-					phase_cands[phase_idx][phase_n_cands[phase_idx]].body_words = bw;
-					phase_cands[phase_idx][phase_n_cands[phase_idx]].is_long = is_long;
-					phase_n_cands[phase_idx]++;
-					phase_est_used[phase_idx] += cost;
-
-					/* Track priority address words per phase */
-					if (m->priority && aw > 0)
-						phase_prio_words[phase_idx] += aw;
-
-					/* Update per-frame capcode usage counter */
-					{
-						int cu;
-						int found_cap = 0;
-						for (cu = 0; cu < n_cap_usage; cu++) {
-							if (cap_usage[cu].cap == m->capcode) {
-								cap_usage[cu].count++;
-								found_cap = 1;
-								break;
-							}
-						}
-						if (!found_cap && n_cap_usage < FLEX_MAX_CANDIDATES) {
-							cap_usage[n_cap_usage].cap = m->capcode;
-							cap_usage[n_cap_usage].count = 1;
-							n_cap_usage++;
-						}
-					}
-				}
-			}
-		}
-
-	/* Log candidate collection results */
-	{
-		int p;
-		for (p = 0; p < num_phases; p++) {
-			if (phase_n_cands[p] > 0 || phase_est_used[p] > 0) {
-				LOGP(DFLEX, LOGL_INFO,
-				     "Scheduler: C%u/F%u phase %d: %d candidates, %d/%d words used\n",
-				     ft.cycle, ft.frame, p,
-				     phase_n_cands[p], phase_est_used[p], pcap[p]);
-			}
-		}
-	}
-
-	/* Set msg pointer: if any phase has candidates, enter encoding path */
-	{
-		int p;
-		msg = NULL;
-		for (p = 0; p < num_phases; p++) {
-			if (phase_n_cands[p] > 0) {
-				msg = phase_cands[p][0].msg;
-				break;
-			}
-		}
-	}
-
-	/* === Compute Low Traffic Flags for FIW t-field ===
-	 *
-	 * After candidate collection, compute per-phase address field
-	 * word counts.  The AF includes all address words (priority,
-	 * normal, tone-only) — each short address = 1 word, each long
-	 * address = 2 words.  Vectors and message body are NOT part of AF.
-	 *
-	 * The flags tell pagers whether the AF fits within block 0
-	 * (first FLEX_WORDS_PER_BLOCK words), allowing early battery-save.
-	 *
-	 * Only meaningful for single transmission (r=0 in FIW).
-	 * Suppressed when carry-on is active or collapse is changing. */
-	if (params.num_transmissions <= 1) {
-		int phase_af_words[FLEX_MAX_PHASES];
-		int biw_count_for_ltf;
-		int p, j;
-
-		for (p = 0; p < FLEX_MAX_PHASES; p++)
-			phase_af_words[p] = 0;
-
-		/* Sum address words per phase from packed candidates */
-		for (p = 0; p < num_phases; p++) {
-			for (j = 0; j < phase_n_cands[p]; j++)
-				phase_af_words[p] += phase_cands[p][j].addr_words;
-		}
-
-		/* Use the carousel BIW count if available, otherwise
-		 * fall back to the static computation */
-		biw_count_for_ltf = params.carousel_biw_count > 0
-			? params.carousel_biw_count
-			: flex_compute_biw_count(&params);
-
-		params.low_traffic_flags = flex_compute_low_traffic_flags(
-			phase_af_words, num_phases, biw_count_for_ltf,
-			params.carry_on,
-			flex->param_change_state != 0);
-
-		if (params.low_traffic_flags) {
-			LOGP_CHAN(DFLEX, LOGL_DEBUG,
-				  "Scheduler: Low Traffic Flags: A=%u B=%u C=%u D=%u"
-				  " (biw=%d, af=[%d,%d,%d,%d])\n",
-				  (params.low_traffic_flags >> 0) & 1,
-				  (params.low_traffic_flags >> 1) & 1,
-				  (params.low_traffic_flags >> 2) & 1,
-				  (params.low_traffic_flags >> 3) & 1,
-				  biw_count_for_ltf,
-				  phase_af_words[0], phase_af_words[1],
-				  phase_af_words[2], phase_af_words[3]);
-		}
-	}
-
-	/* Unified phase encoding for all modes (1, 2, or 4 phases).
-	 * Single-phase (1600/2FSK) is just num_phases=1. */
-	if (msg) {
-		flex_phase_data_t phases[FLEX_MAX_PHASES];
-		flex_frame_params_t phase_params;
-		uint8_t phase_buf[FLEX_BUFFER_SIZE];
-		int j, p, any_msg = 0;
-
-		memset(phases, 0, sizeof(phases));
-
-		/* Build per-phase params — same as frame params but force
-		 * single-phase output so we can extract the 88 data words */
-		phase_params = params;
-		phase_params.single_phase = 1;
-
-		/* Carry-on: propagate to phase_params.
-		 *
-		 * params.carry_on was already computed early (before candidate
-		 * collection) so the collapse filter could use it.  Copy to
-		 * phase_params for per-phase encoding. */
-		phase_params.carry_on = params.carry_on;
-
-		/* Encode each phase independently (Req 2.2, 2.3) */
-		for (p = 0; p < num_phases; p++) {
-			if (phase_n_cands[p] == 0) {
-				/* No candidates — leave word_count=0 so the
-				 * idle fill loop below generates a proper
-				 * BIW + idle frame for this phase. */
-				continue;
-			}
-
-			/* Per-phase SSID/BIW placement.
-			 * SSID1/SSID2/SysInfo/ChanSetup rotate across phases.
-			 * Must clear both the enable FLAGS and content fields
-			 * for non-SSID phases — otherwise the encoder emits
-			 * empty BIW words that consume capacity the scheduler
-			 * didn't account for (flex_phase_capacity clears flags,
-			 * encoder must match). */
-			{
-				int ssid_p = flex_ssid_phase(ft.frame, num_phases);
-				if (p == ssid_p) {
-					phase_params.biw_ssid1 = params.biw_ssid1;
-					phase_params.biw_ssid2 = params.biw_ssid2;
-					phase_params.local_id = params.local_id;
-					phase_params.coverage_id = params.coverage_id;
-					phase_params.country_code = params.country_code;
-					phase_params.tmf = params.tmf;
-					phase_params.biw_sysinfo = params.biw_sysinfo;
-					phase_params.sysmsg_a_type = params.sysmsg_a_type;
-					phase_params.chan_setup_enabled = params.chan_setup_enabled;
-					/* Copy carousel selection */
-					phase_params.biw_selected_n = params.biw_selected_n;
-					for (int bi = 0; bi < params.biw_selected_n; bi++)
-						phase_params.biw_selected[bi] = params.biw_selected[bi];
-				} else {
-					phase_params.biw_ssid1 = 0;
-					phase_params.biw_ssid2 = 0;
-					phase_params.local_id = 0;
-					phase_params.coverage_id = 0;
-					phase_params.country_code = 0;
-					phase_params.tmf = 0;
-					phase_params.biw_sysinfo = 0;
-					phase_params.sysmsg_a_type = -1;
-					phase_params.chan_setup_enabled = 0;
-					phase_params.biw_selected_n = 0;
-				}
-				phase_params.phase_index = p;
-			}
-
-			/* Build flex_frame_msg_t array for this phase.
-			 * Same field copying and R/N assignment as single-phase
-			 * (task 4.2, Req 8.1-8.3). */
-			{
-				flex_frame_msg_t phase_msgs[FLEX_MAX_CANDIDATES];
-				int phase_packed = 0;
-
-				for (j = 0; j < phase_n_cands[p]; j++) {
-					flex_msg_t *m = phase_cands[p][j].msg;
-					flex_frame_msg_t *fm = &phase_msgs[j];
-					memset(fm, 0, sizeof(*fm));
-
-					fm->capcode = m->capcode;
-					fm->msg_type = (m->msg_type == FLEX_MSG_TYPE_NUMBERED_SPECIAL)
-						? FLEX_FRAME_MSG_TYPE_NUMBERED_NUM
-						: (int)m->msg_type;
-					fm->message = m->data;
-					fm->message_length = m->data_length;
-					fm->speed = m->speed;
-					fm->polarity = m->polarity;
-					fm->priority = m->priority;
-					fm->is_temp_group = m->is_temp_group;
-					fm->temp_delivery_slot = m->temp_delivery_slot;
-					fm->source_id = m->source_id[0] ? m->source_id : NULL;
-					fm->short_msg_type = m->short_msg_type;
-					fm->short_msg_source = m->short_msg_source;
-					fm->short_msg_number = m->short_msg_number;
-					fm->short_msg_r = m->short_msg_r;
-					fm->blocking_length = m->blocking_length;
-					fm->hex_display_rtl = m->hex_display_rtl;
-					fm->hex_header_msg = m->hex_header_msg;
-					fm->hex_status_info = m->hex_status_info;
-					fm->mail_drop = m->mail_drop;
-					fm->fragment_index = m->fragment_index;
-					fm->total_fragments = m->total_fragments;
-					fm->precomputed_sig = m->precomputed_sig;
-					fm->secure_subtype = m->secure_subtype;
-					fm->secure_encoding = m->secure_encoding;
-					fm->numbered_s = m->numbered_s;
-
-					/* R/N flag assignment — independent per message */
-					{
-						int is_retransmission = (m->assigned_n >= 0);
-						if (!is_retransmission) {
-							uint32_t af = ft.cycle * 128 + ft.frame;
-							int r = flex_assign_number(flex, m, af);
-
-							fm->sequence_num = m->assigned_n;
-							LOGP(DFLEX, LOGL_INFO,
-							     "TX: capcode=%" PRIu64 "%s N=%d R=%d M=%d type=%s frags=%d retransmit=%d/%d C%u/F%u\n",
-							     m->capcode, flex_grp_tag(m->temp_delivery_slot),
-							     m->assigned_n,
-							     r,
-							     m->mail_drop,
-							     flex_msg_type_name(m->msg_type),
-							     m->total_fragments,
-							     m->retransmit_count, m->retransmit_max,
-							     ft.cycle, ft.frame);
-							fm->alpha_r_flag = r;
-							fm->hex_r_flag = r;
-							fm->numbered_r = r;
-							fm->sysmsg_method = m->sysmsg_method;
-							if (m->retransmit_max > 0) {
-								LOGP(DFLEX, LOGL_INFO,
-								     "TX_INITIAL: capcode=%" PRIu64 "%s type=%s N=%d retransmit_max=%d\n",
-								     m->capcode, flex_grp_tag(m->temp_delivery_slot),
-								     flex_msg_type_name(m->msg_type),
-								     m->assigned_n, m->retransmit_max);
-							}
-						} else if (m->fragment_index > 0) {
-							/* A fragment after the first: the number of the message, R is
-							 * only in the first fragment */
-							fm->sequence_num = m->assigned_n;
-							fm->alpha_r_flag = 0;
-							fm->hex_r_flag = 0;
-							fm->numbered_r = 0;
-							LOGP(DFLEX, LOGL_INFO,
-							     "TX: capcode=%" PRIu64 "%s N=%d fragment %d/%d type=%s C%u/F%u\n",
-							     m->capcode, flex_grp_tag(m->temp_delivery_slot),
-							     m->assigned_n, m->fragment_index + 1, m->total_fragments,
-							     flex_msg_type_name(m->msg_type),
-							     ft.cycle, ft.frame);
-						} else {
-							fm->sequence_num = m->assigned_n;
-							fm->alpha_r_flag = 0;
-							fm->hex_r_flag = 0;
-							fm->numbered_r = 0;
-							LOGP(DFLEX, LOGL_INFO,
-							     "TX: capcode=%" PRIu64 "%s N=%d R=0 (retransmit %d/%d) type=%s C%u/F%u\n",
-							     m->capcode, flex_grp_tag(m->temp_delivery_slot),
-							     m->assigned_n,
-							     m->retransmit_count, m->retransmit_max,
-							     flex_msg_type_name(m->msg_type),
-							     ft.cycle, ft.frame);
-						}
-					}
-
-					fm->numbered_msgnum = fm->sequence_num;
-				}
-
-				/* Encode this phase */
-				len = flex_encode_frame_multi(phase_msgs, phase_n_cands[p],
-							     &phase_params, phase_buf,
-							     sizeof(phase_buf),
-							     &phase_packed, &error);
-
-				if (error || len == 0) {
-					LOGP(DFLEX, LOGL_ERROR,
-					     "Scheduler: C%u/F%u phase %d encode FAILED error=%d len=%zu\n",
-					     ft.cycle, ft.frame, p, error, len);
-					/* Encoding failed for this phase — leave
-					 * word_count=0 so the idle fill loop below
-					 * generates a proper BIW + idle frame. */
-					error = 0; /* reset for next phase */
-					continue;
-				}
-
-				if (phase_packed < phase_n_cands[p]) {
-					LOGP(DFLEX, LOGL_NOTICE,
-					     "Scheduler: C%u/F%u phase %d encoder packed %d/%d (capacity overflow, %d words estimated)\n",
-					     ft.cycle, ft.frame, p,
-					     phase_packed, phase_n_cands[p],
-					     phase_est_used[p]);
-				}
-
-				/* Extract 88 data words from encoded output.
-				 * Layout: S1(14) + FIW(4) + S2(c_bytes) + data
-				 * S2 is 5 bytes × (bitrate/1600) to fill 25 ms. */
-				{
-					int w;
-					int s2_bytes = 5 * (params.bitrate / 1600);
-					uint8_t *dp = phase_buf + 14 + 4 + s2_bytes;
-					for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
-						phases[p].words[w] =
-							((uint32_t)dp[0] << 24) |
-							((uint32_t)dp[1] << 16) |
-							((uint32_t)dp[2] << 8) |
-							 (uint32_t)dp[3];
-						dp += 4;
-					}
-					phases[p].word_count = FLEX_WORDS_PER_FRAME;
-				}
-
-				any_msg = 1;
-
-				/* Record the TX phase for fragment tracking.
-				 * When an initial fragment (index 0) is transmitted,
-				 * record which phase it was placed on and propagate
-				 * to all sibling fragments in the same retrieval
-				 * group.  Continuation fragments use this to stay
-				 * on the same phase as the initial. */
-				for (j = 0; j < phase_packed; j++) {
-					flex_msg_t *pm = phase_cands[p][j].msg;
-					if (pm->total_fragments > 1 &&
-					    pm->fragment_index == 0 &&
-					    pm->fragment_tx_phase < 0) {
-						flex_msg_t *sib;
-						pm->fragment_tx_phase = p;
-						/* Propagate to all siblings */
-						for (sib = flex->msg_list; sib; sib = sib->next) {
-							if (sib == pm)
-								continue;
-							if (flex_same_fragmented_message(sib, pm))
-								sib->fragment_tx_phase = p;
-						}
-						LOGP(DFLEX, LOGL_DEBUG,
-						     "Scheduler: initial fragment cap=%" PRIu64
-						     " ret=%u assigned to phase %d\n",
-						     pm->capcode, pm->retrieval_num, p);
-					}
-				}
-
-				/* Post-transmit for packed messages in this phase (Req 2.3).
-				 * Iterate by array index — safe even if flex_post_transmit()
-				 * destroys/unlinks messages from msg_list. */
-				for (j = 0; j < phase_packed; j++) {
-					flex_post_transmit(flex, phase_cands[p][j].msg, current_abs);
-				}
-
-				LOGP_CHAN(DFLEX, LOGL_INFO,
-					  "Network mode: phase %d packed %d/%d msgs.\n",
-					  p, phase_packed, phase_n_cands[p]);
-			}
-		}
-
-		if (any_msg) {
-			/* Fill empty phases with proper idle frames.
-			 * Each phase needs its own BIW1 so the receiver
-			 * can decode it independently (§3.4.1).
-			 * Use flex_encode_frame_multi with msg_count=0
-			 * to produce BIW + idle fill + block interleaving. */
-			for (p = 0; p < num_phases; p++) {
-				if (phases[p].word_count == 0) {
-					flex_frame_params_t idle_params = params;
-					uint8_t idle_tmp[FLEX_BUFFER_SIZE + 32];
-					size_t idle_len;
-					int idle_err = 0;
-					int s2_bytes = 5 * (params.bitrate / 1600);
-					size_t sync_oh = 14 + 4 + (size_t)s2_bytes;
-
-					idle_params.phase_index = p;
-					idle_params.single_phase = 1;
-					idle_len = flex_encode_frame_multi(NULL, 0,
-						&idle_params, idle_tmp,
-						sizeof(idle_tmp), NULL, &idle_err);
-					if (idle_len > 0 && !idle_err) {
-						uint8_t *dp = idle_tmp + sync_oh;
-						int w;
-						for (w = 0; w < FLEX_WORDS_PER_FRAME; w++) {
-							phases[p].words[w] =
-								((uint32_t)dp[0] << 24) |
-								((uint32_t)dp[1] << 16) |
-								((uint32_t)dp[2] << 8) |
-								 (uint32_t)dp[3];
-							dp += 4;
-						}
-					}
-					phases[p].word_count = FLEX_WORDS_PER_FRAME;
-				}
-			}
-
-			/* Encode sync → sync_buffer, data → frame_buffer.
-			 * flex_encode_frame_phased produces S1+FIW+S2+DATA
-			 * in one buffer, but we need the split for DSP.
-			 * Use a temp buffer, then split. */
-			{
-				uint8_t phased_buf[FLEX_BUFFER_SIZE];
-				size_t phased_len;
-
-				phased_len = flex_encode_frame_phased(phases, num_phases,
-								      &params, phased_buf,
-								      sizeof(phased_buf),
-								      &error);
-				if (error || phased_len == 0) {
-					LOGP_CHAN(DFLEX, LOGL_NOTICE,
-						  "Network mode: failed to encode phased frame (error=%d), sending idle.\n", error);
-					goto send_idle;
-				}
-
-				/* Hard frame size check.
-				 * A FLEX frame is a fixed number of bits — if the
-				 * output size is wrong, the pager loses sync.
-				 * Expected: S1(14) + FIW(4) + S2 + DATA
-				 *   S2: (2*bs2_bits + 32 + 7) / 8
-				 *     bs2_bits: 4 (1600), 24 (3200), 64 (6400)
-				 *   DATA: 88 words × 4 bytes × num_phases */
-				{
-					int bs2_bits = (params.bitrate == 6400) ? 64
-						     : (params.bitrate == 3200) ? 24 : 4;
-					size_t s2_expect = (size_t)(2 * bs2_bits + 32 + 7) / 8;
-					size_t data_expect = (size_t)(FLEX_WORDS_PER_FRAME * num_phases * 4);
-					size_t total_expect = 14 + 4 + s2_expect + data_expect;
-					if (phased_len != total_expect) {
-						LOGP_CHAN(DFLEX, LOGL_ERROR,
-							  "FATAL: frame size mismatch! got=%zu expected=%zu "
-							  "(speed=%d phases=%d s2=%zu data=%zu) — SYNC LOSS\n",
-							  phased_len, total_expect,
-							  params.bitrate, num_phases,
-							  s2_expect, data_expect);
-						goto send_idle;
-					}
-				}
-
-				/* Split: first 18 bytes = sync, rest = data */
-				memcpy(flex->sync_buffer, phased_buf, 18);
-				flex->sync_buffer_length = 18;
-				flex->sync_buffer_pos = 0;
-
-				flex->frame_buffer_length = (int)(phased_len - 18);
-				memcpy(flex->frame_buffer, phased_buf + 18,
-				       flex->frame_buffer_length);
-				flex->frame_buffer_pos = 0;
-			}
-
-			flex->sched_last_cycle = ft.cycle;
-			flex->sched_last_frame = ft.frame;
-			flex->sched_last_number = ft.number;
-
-			/* Set target speed for data portion, start DSP at 1600/2FSK */
-			flex->frame_target_speed = params.bitrate;
-			flex->frame_target_mod_type = params.modulation_type;
-			dsp_set_speed(flex, 1600, FLEX_MOD_2FSK);
-
-			LOGP_CHAN(DFLEX, LOGL_INFO,
-				  "Network mode: encoded %d-phase frame C%u/F%u speed=%d/%s polarity=%s collapse=%d roaming=%d num_tx=%d sf=%d/%d.\n",
-				  num_phases, ft.cycle, ft.frame, params.bitrate,
-				  (params.modulation_type == FLEX_MOD_4FSK) ? "4fsk" : "2fsk",
-				  (flex->fsk_mod.polarity < 0) ? "inverted" : "normal",
-				  params.collapse, params.roaming,
-				  params.num_transmissions,
-				  params.subframe_index, params.num_transmissions);
+	flex_biw_carousel_update(car, biw_types, biw_n, abs_frame);
+
+	LOGP(DFLEX, LOGL_INFO,
+	     "Scheduler: C%u/F%u BIW: carousel_n=%d ssid1=%d ssid2=%d capacity=%d\n",
+	     fr->ft.cycle, fr->ft.frame, biw_n,
+	     params->biw_ssid1, params->biw_ssid2,
+	     FLEX_WORDS_PER_FRAME - (1 + biw_n));
+}
+
+/* Whether a message to an Operator Messaging or Network Address can go in the frame.  Tone-only addresses cannot be sent in
+ * frames with system messages. */
+static int flex_system_message_due(const flex_t *flex, const flex_tx_frame_t *fr)
+{
+	const flex_msg_t *msg;
+
+	for (msg = flex->msg_list; msg; msg = msg->next) {
+		enum flex_addr_type type = flex_capcode_special_type(msg->capcode);
+
+		if (flex_message_due(msg, fr) && (type == FLEX_ADDR_OPER_MSG || type == FLEX_ADDR_NETWORK))
 			return 1;
-		}
-		/* No eligible messages found — fall through to idle */
-		goto send_idle;
+	}
+	return 0;
+}
+
+/* Whether a message is the next fragment of a split message under way */
+static int flex_is_next_fragment(const flex_msg_t *msg, const flex_tx_frame_t *fr)
+{
+	int k;
+
+	for (k = 0; k < fr->n_inflight; k++) {
+		if (fr->inflight[k].capcode == msg->capcode &&
+		    msg->total_fragments == fr->inflight[k].total_fragments &&
+		    msg->retrieval_num == fr->inflight[k].retrieval_num &&
+		    msg->fragment_index == fr->inflight[k].last_sent_idx + 1)
+			return 1;
+	}
+	return 0;
+}
+
+/* Whether the fragment before this one is still to be sent */
+static int flex_fragment_waits(const flex_t *flex, const flex_msg_t *msg)
+{
+	const flex_msg_t *prev;
+
+	if (msg->total_fragments <= 1 || msg->fragment_index == 0)
+		return 0;
+	for (prev = flex->msg_list; prev; prev = prev->next) {
+		if (flex_same_fragmented_message(prev, msg) && prev->fragment_index == msg->fragment_index - 1)
+			return !prev->fragment_sent;
+	}
+	return 0;
+}
+
+/* Whether instructions that set up a group are still to be sent */
+static int flex_group_setup_waits(const flex_t *flex)
+{
+	const flex_msg_t *msg;
+
+	for (msg = flex->msg_list; msg; msg = msg->next) {
+		if (msg->pinned && msg->temp_delivery_slot < 0 && msg->msg_type == FLEX_MSG_TYPE_INSTRUCTION)
+			return 1;
+	}
+	return 0;
+}
+
+/* Whether the pager receives this frame.  The frames of a collapse cycle are those of the capcode; a group call has the frame
+ * that its setup named.  The next fragment of a message under way goes in any frame after the one before, the pager receives
+ * until the last one (STD-43A 4.2.1 (1)), but not with multiple transmission (4.2.2 (1)). */
+static int flex_pager_receives(const flex_t *flex, const flex_tx_frame_t *fr, const flex_msg_t *msg)
+{
+	flex_capcode_sched_t sched;
+
+	if (flex->collapse <= 0 || msg->temp_delivery_slot >= 0 || flex_scheduler_is_system(msg) || msg->pinned)
+		return 1;
+	flex_scheduler_capcode_info(msg->capcode, &sched);
+	if (flex_scheduler_next_frame(fr->ft.frame, sched.assigned_frame, flex_scheduler_pager_collapse(flex)) == fr->ft.frame)
+		return 1;
+	return flex->num_transmissions <= 1 && flex_scheduler_is_continuation(msg) && flex_is_next_fragment(msg, fr);
+}
+
+/* Whether a message to a Network Address waits for frame 0, where a system message begins.  After a cycle of 128 frames it goes
+ * in any frame. */
+static int flex_waits_for_frame_0(const flex_tx_frame_t *fr, const flex_msg_t *msg)
+{
+	int32_t wait;
+
+	if (flex_capcode_special_type(msg->capcode) != FLEX_ADDR_NETWORK || fr->ft.frame == 0)
+		return 0;
+	/* a message without a delay has no frame of its own: since the hour began */
+	wait = msg->next_send_frame ? (int32_t)(fr->ft.number - msg->next_send_frame) : (int32_t)(fr->ft.number % 1920);
+	if (wait < 128)
+		return 1;
+	LOGP(DFLEX, LOGL_INFO,
+	     "Scheduler: sysmsg capcode=%" PRIu64
+	     " waited %d frames, allowing non-F0"
+	     " frame %u (starvation fallback)\n",
+	     msg->capcode, wait,
+	     fr->ft.frame);
+	return 0;
+}
+
+/* Whether a message belongs to a pass */
+static int flex_in_pass(const flex_tx_frame_t *fr, const flex_msg_t *msg, enum flex_tx_pass pass)
+{
+	int is_tone = (msg->msg_type == FLEX_MSG_TYPE_TONE);
+
+	switch (pass) {
+	case FLEX_PASS_PRIORITY_PINNED:
+		return msg->priority && msg->pinned;
+	case FLEX_PASS_PRIORITY:
+		return msg->priority && !msg->pinned && !is_tone;
+	case FLEX_PASS_PINNED:
+		return msg->pinned && !msg->priority;
+	case FLEX_PASS_NORMAL:
+		return !msg->priority && !msg->pinned && !is_tone;
+	default:
+		return is_tone && !msg->pinned && !fr->has_sysmsg_content;
+	}
+}
+
+/* Whether the rules for split messages keep a message out of the frame.  The fragments of a message are sent within 32 frames,
+ * or 128 on a shared channel, with multiple transmission or roaming. */
+static int flex_excluded_by_fragments(const flex_t *flex, const flex_tx_frame_t *fr, const flex_msg_t *msg)
+{
+	int frag_interval = (flex->num_transmissions > 1 || flex->roaming_active || flex->pocsag_mix_enabled)
+		? FLEX_FRAG_INTERVAL_SHARED : FLEX_FRAG_INTERVAL_SINGLE;
+	int warning = 0;
+
+	if (frag_excluded(msg, fr->inflight, fr->n_inflight, fr->ft.number, frag_interval, &warning)) {
+		LOGP(DFLEX, LOGL_DEBUG,
+		     "Scheduler: skip cap=%" PRIu64 " frag_idx=%d"
+		     " -- frag address exclusion\n",
+		     msg->capcode, msg->fragment_index);
+		return 1;
+	}
+	if (warning) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Scheduler: fragment interval WARNING:"
+		     " cap=%" PRIu64 " ret=%u approaching"
+		     " limit (%d frames)\n",
+		     msg->capcode,
+		     msg->retrieval_num,
+		     frag_interval);
+	}
+	return 0;
+}
+
+/* Whether a message can go in the frame, in this pass */
+static int flex_is_candidate(const flex_t *flex, const flex_tx_frame_t *fr, const flex_msg_t *msg, enum flex_tx_pass pass)
+{
+	if (pol_index(msg->polarity) != flex->last_tx_polarity || !flex_message_due(msg, fr))
+		return 0;
+
+	/* A fragment kept for its retransmission is sent again after the last one */
+	if (msg->total_fragments > 1 && msg->fragment_sent)
+		return 0;
+	if (flex_fragment_waits(flex, msg))
+		return 0;
+	if (msg->total_fragments > 1) {
+		LOGP(DFLEX, LOGL_INFO,
+		     "Scheduler: frag candidate cap=%" PRIu64 " idx=%d/%d next_send=%u current=%u eligible=YES\n",
+		     msg->capcode, msg->fragment_index,
+		     msg->total_fragments, msg->next_send_frame % 1920, fr->ft.number % 1920);
 	}
 
-send_idle:
-	/* No messages — send proper idle frame.
-	 *
-	 * Pass msg_count=0 to flex_encode_frame_multi so it produces a
-	 * BIW-only frame: BIW1 with voffset==aoffset (no addresses,
-	 * vectors, or messages), remaining words filled with idle pattern
-	 * (alternating all-1s / all-0s codewords per Table 3.4.1-1).
-	 *
-	 * The collapse value in BIW1 is preserved from params so pagers
-	 * can maintain their decode schedule even during idle periods. */
-	flex_setup_frame_buffers(flex, &params, NULL, 0,
-				&msgs_packed, &error);
+	/* A group call follows the instructions that set up the group */
+	if (msg->temp_delivery_slot >= 0 && flex_group_setup_waits(flex))
+		return 0;
+	if (!flex_pager_receives(flex, fr, msg))
+		return 0;
+	/* BIW 101 announces one system message */
+	if (msg != fr->sysmsg && flex_is_announced(msg))
+		return 0;
+	return !flex_waits_for_frame_0(fr, msg) && flex_in_pass(fr, msg, pass) && !flex_excluded_by_fragments(flex, fr, msg);
+}
 
+/* Collect the messages of a pass: the next fragments of split messages first, then in the order of their time.
+ * Returns the number of messages. */
+static int flex_collect_pass(flex_t *flex, const flex_tx_frame_t *fr, enum flex_tx_pass pass, flex_msg_t **sorted)
+{
+	flex_msg_t *msg;
+	int n_sorted = 0, pos, is_next;
+
+	for (msg = flex->msg_list; msg; msg = msg->next) {
+		if (!flex_is_candidate(flex, fr, msg, pass))
+			continue;
+		if (n_sorted >= FLEX_MAX_CANDIDATES)
+			break;
+
+		is_next = flex_is_next_fragment(msg, fr);
+		for (pos = n_sorted; pos > 0; pos--) {
+			int before_is_next = flex_is_next_fragment(sorted[pos - 1], fr);
+
+			if (is_next < before_is_next)
+				break;
+			if (is_next == before_is_next && msg->next_send_frame >= sorted[pos - 1]->next_send_frame)
+				break;
+			sorted[pos] = sorted[pos - 1];
+		}
+		sorted[pos] = msg;
+		n_sorted++;
+	}
+	return n_sorted;
+}
+
+/* Whether a phase has room for a message */
+static int flex_phase_has_room(const flex_tx_phase_t *phase, int cost)
+{
+	return phase->n_cands < FLEX_MAX_CANDIDATES && phase->used + cost <= phase->capacity;
+}
+
+/* Another phase with room for a message and its priority address words, or -1.  In 4-FSK modes the phases of the MSB of the
+ * symbols are taken first, they stand more noise. */
+static int flex_spill_phase(const flex_tx_frame_t *fr, int from, int cost, int prio_words)
+{
+	int msb, p;
+
+	for (msb = 1; msb >= 0; msb--) {
+		for (p = 0; p < fr->num_phases; p++) {
+			if (p == from || !!flex_phase_is_msb(p, fr->num_phases, fr->params.modulation_type) != msb)
+				continue;
+			if (prio_words && fr->phase[p].prio_words + prio_words > (int)FLEX_BIW1_PRIO_MASK)
+				continue;
+			if (flex_phase_has_room(&fr->phase[p], cost))
+				return p;
+		}
+	}
+	return -1;
+}
+
+/* The phase of a message as long as there is room in it */
+static int flex_message_phase(const flex_tx_frame_t *fr, const flex_msg_t *msg)
+{
+	flex_capcode_sched_t sched;
+
+	/* The system message is in the phase of its BIW 101 */
+	if (msg == fr->sysmsg)
+		return flex_ssid_phase(fr->ft.frame, fr->num_phases);
+	if (fr->num_phases == 1)
+		return 0;
+	/* The pager receives all fragments in the phase of the first */
+	if (msg->total_fragments > 1 && msg->fragment_index > 0 && msg->fragment_tx_phase >= 0)
+		return msg->fragment_tx_phase % fr->num_phases;
+	if (msg->phase >= 0)
+		return flex_map_phase(msg->phase, fr->num_phases);
+	flex_scheduler_capcode_info(msg->capcode, &sched);
+	return (int)(sched.assigned_phase % (uint32_t)fr->num_phases);
+}
+
+/* The phase with room for a message, or -1.  Messages with a fixed phase, group calls and split messages stay in their phase. */
+static int flex_find_room(const flex_tx_frame_t *fr, const flex_msg_t *msg, int cost)
+{
+	int phase_idx = flex_message_phase(fr, msg);
+	const flex_tx_phase_t *phase = &fr->phase[phase_idx];
+
+	if (flex_phase_has_room(phase, cost))
+		return phase_idx;
+
+	if (msg->phase >= 0 || fr->num_phases <= 1 || msg == fr->sysmsg || msg->temp_delivery_slot >= 0) {
+		LOGP(DFLEX, LOGL_DEBUG,
+		     "Scheduler: skip capcode=%" PRIu64
+		     " est=%d words (phase %d capacity=%d"
+		     " used=%d, %s)\n",
+		     msg->capcode, cost, phase_idx,
+		     phase->capacity,
+		     phase->used,
+		     msg->temp_delivery_slot >= 0
+		     ? "temp delivery pinned"
+		     : msg->phase >= 0
+		     ? "fixed phase" : "single-phase");
+		return -1;
+	}
+	if (msg->total_fragments > 1) {
+		LOGP(DFLEX, LOGL_DEBUG,
+		     "Scheduler: skip fragment capcode=%" PRIu64
+		     " idx=%d/%d -- phase %d full,"
+		     " fragments locked to %s phase %d\n",
+		     msg->capcode, msg->fragment_index,
+		     msg->total_fragments, phase_idx,
+		     msg->fragment_tx_phase >= 0
+		     ? "initial TX" : "assigned",
+		     phase_idx);
+		return -1;
+	}
+
+	phase_idx = flex_spill_phase(fr, phase_idx, cost, 0);
+	if (phase_idx < 0) {
+		LOGP(DFLEX, LOGL_DEBUG,
+		     "Scheduler: skip capcode=%" PRIu64
+		     " est=%d words (all phases full)\n",
+		     msg->capcode, cost);
+		return -1;
+	}
+	LOGP(DFLEX, LOGL_DEBUG,
+	     "Scheduler: capcode=%" PRIu64
+	     " spilled to phase %d (%s)\n",
+	     msg->capcode, phase_idx,
+	     flex_phase_is_msb(phase_idx, fr->num_phases, fr->params.modulation_type)
+	     ? "MSB/robust" : "LSB");
+	return phase_idx;
+}
+
+/* The phase that also has room for the address words of a priority message, or -1.  BIW1 counts up to 15 of them. */
+static int flex_find_priority_room(const flex_tx_frame_t *fr, const flex_msg_t *msg, int phase_idx, int cost, int addr_words)
+{
+	if (fr->phase[phase_idx].prio_words + addr_words <= (int)FLEX_BIW1_PRIO_MASK)
+		return phase_idx;
+
+	if (msg->phase >= 0 || fr->num_phases <= 1 || msg == fr->sysmsg) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Scheduler: skip priority capcode=%" PRIu64
+		     " -- phase %d priority words full"
+		     " (%d+%d > %d), fixed phase\n",
+		     msg->capcode, phase_idx,
+		     fr->phase[phase_idx].prio_words, addr_words,
+		     (int)FLEX_BIW1_PRIO_MASK);
+		return -1;
+	}
+	phase_idx = flex_spill_phase(fr, phase_idx, cost, addr_words);
+	if (phase_idx < 0) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Scheduler: skip priority capcode=%" PRIu64
+		     " -- all phases priority-full\n",
+		     msg->capcode);
+		return -1;
+	}
+	LOGP(DFLEX, LOGL_DEBUG,
+	     "Scheduler: priority capcode=%" PRIu64
+	     " spilled to phase %d (prio words)\n",
+	     msg->capcode, phase_idx);
+	return phase_idx;
+}
+
+/* The use of an address in the frame, or NULL if it is not used yet */
+static flex_addr_usage_t *flex_find_usage(flex_tx_frame_t *fr, uint64_t capcode)
+{
+	int i;
+
+	for (i = 0; i < fr->n_usage; i++) {
+		if (fr->usage[i].cap == capcode)
+			return &fr->usage[i];
+	}
+	return NULL;
+}
+
+/* The message as the encoder takes it */
+static void flex_fill_frame_msg(const flex_msg_t *m, flex_frame_msg_t *fm)
+{
+	memset(fm, 0, sizeof(*fm));
+	fm->capcode = m->capcode;
+	fm->msg_type = (m->msg_type == FLEX_MSG_TYPE_NUMBERED_SPECIAL)
+		? FLEX_FRAME_MSG_TYPE_NUMBERED_NUM
+		: (int)m->msg_type;
+	fm->message = m->data;
+	fm->message_length = m->data_length;
+	fm->speed = m->speed;
+	fm->polarity = m->polarity;
+	fm->priority = m->priority;
+	fm->is_temp_group = m->is_temp_group;
+	fm->temp_delivery_slot = m->temp_delivery_slot;
+	fm->source_id = m->source_id[0] ? m->source_id : NULL;
+	fm->short_msg_type = m->short_msg_type;
+	fm->short_msg_source = m->short_msg_source;
+	fm->short_msg_number = m->short_msg_number;
+	fm->short_msg_r = m->short_msg_r;
+	fm->blocking_length = m->blocking_length;
+	fm->hex_display_rtl = m->hex_display_rtl;
+	fm->hex_header_msg = m->hex_header_msg;
+	fm->hex_status_info = m->hex_status_info;
+	fm->mail_drop = m->mail_drop;
+	fm->fragment_index = m->fragment_index;
+	fm->total_fragments = m->total_fragments;
+	fm->precomputed_sig = m->precomputed_sig;
+	fm->secure_subtype = m->secure_subtype;
+	fm->secure_encoding = m->secure_encoding;
+	fm->numbered_s = m->numbered_s;
+	fm->sysmsg_method = m->sysmsg_method;
+}
+
+/* Words that a message takes in a frame: address, vector and body.  The first word of the body of a long address is in its second
+ * vector word.  Returns -1 if the message cannot be sent. */
+static int flex_estimate_msg_cost(const flex_msg_t *msg)
+{
+	int addr_words = (msg->capcode >= FLEX_LONG_ADDR_MIN && msg->temp_delivery_slot < 0) ? 2 : 1;
+	flex_frame_msg_t fm;
+	int body;
+
+	if (msg->msg_type == FLEX_MSG_TYPE_TONE)
+		return addr_words;
+	flex_fill_frame_msg(msg, &fm);
+	body = flex_body_length(&fm);
+	if (body < 0)
+		return -1;
+	if (addr_words == 2 && body > 0)
+		body--;
+	return addr_words * 2 + body;
+}
+
+/* Put a message in the frame, if there is room for it */
+static void flex_place_message(flex_tx_frame_t *fr, flex_msg_t *msg)
+{
+	int is_long = (msg->capcode >= FLEX_LONG_ADDR_MIN && msg->temp_delivery_slot < 0);
+	int cost = flex_estimate_msg_cost(msg), addr_words = is_long ? 2 : 1, prio_words = 0, phase_idx;
+	flex_addr_usage_t *usage;
+	flex_tx_phase_t *phase;
+	flex_candidate_t *cand;
+
+	if (cost < 0)
+		return; /* invalid message */
+
+	usage = flex_find_usage(fr, msg->capcode);
+	if (!flex_address_free(msg, usage, fr->inflight, fr->n_inflight)) {
+		LOGP(DFLEX, LOGL_DEBUG,
+		     "Scheduler: skip capcode=%" PRIu64
+		     " -- address reuse limit (%d/%d per frame)\n",
+		     msg->capcode, usage ? usage->count : 0,
+		     FLEX_MAX_ADDR_REUSE_PER_FRAME);
+		return;
+	}
+
+	/* BIW 101 is the address of a system message of method (a) */
+	if (msg->sysmsg_method == 'a')
+		addr_words = 0;
+	/* Tone-only addresses are at the end of the address field, not among the priority addresses */
+	if (msg->priority && msg->msg_type != FLEX_MSG_TYPE_TONE)
+		prio_words = addr_words;
+
+	phase_idx = flex_find_room(fr, msg, cost);
+	if (phase_idx >= 0 && prio_words > 0)
+		phase_idx = flex_find_priority_room(fr, msg, phase_idx, cost, prio_words);
+	if (phase_idx < 0)
+		return;
+
+	phase = &fr->phase[phase_idx];
+	cand = &phase->cands[phase->n_cands++];
+	cand->msg = msg;
+	cand->est_words = cost;
+	cand->addr_words = addr_words;
+	cand->vec_words = 0;
+	cand->body_words = 0;
+	if (msg->msg_type != FLEX_MSG_TYPE_TONE) {
+		cand->vec_words = is_long ? 2 : 1;
+		cand->body_words = cost - cand->addr_words - cand->vec_words;
+	}
+	cand->is_long = is_long;
+	phase->used += cost;
+	phase->prio_words += prio_words;
+
+	if (!usage && fr->n_usage < FLEX_MAX_CANDIDATES) {
+		usage = &fr->usage[fr->n_usage++];
+		usage->cap = msg->capcode;
+		usage->count = 0;
+		usage->fragments = 0;
+	}
+	if (usage) {
+		usage->count++;
+		usage->fragments += (msg->total_fragments > 1);
+	}
+}
+
+/* The announced system message found no room: leave out its BIW 101 */
+static void flex_check_sysmsg_placed(flex_tx_frame_t *fr)
+{
+	const flex_tx_phase_t *phase = &fr->phase[flex_ssid_phase(fr->ft.frame, fr->num_phases)];
+	int i;
+
+	if (!fr->sysmsg)
+		return;
+	for (i = 0; i < phase->n_cands; i++) {
+		if (phase->cands[i].msg == fr->sysmsg)
+			return;
+	}
+	flex_drop_sysmsg(&fr->params);
+	fr->params.carousel_biw_count = 1 + fr->params.biw_selected_n;
+}
+
+/* Choose the messages of the frame.  Returns the number of messages. */
+static int flex_choose_messages(flex_t *flex, flex_tx_frame_t *fr)
+{
+	flex_msg_t *sorted[FLEX_MAX_CANDIDATES];
+	int pass, i, p, n, total = 0;
+
+	fr->has_sysmsg_content = flex_system_message_due(flex, fr);
+	fr->num_phases = flex_get_phase_count(fr->params.bitrate, fr->params.modulation_type);
+	fr->n_usage = 0;
+	for (p = 0; p < fr->num_phases; p++) {
+		fr->phase[p].capacity = flex_phase_capacity(&fr->params, p, fr->num_phases);
+		fr->phase[p].n_cands = 0;
+		fr->phase[p].used = 0;
+		fr->phase[p].prio_words = 0;
+	}
+
+	for (pass = 0; pass < FLEX_PASS_NUM; pass++) {
+		n = flex_collect_pass(flex, fr, pass, sorted);
+		for (i = 0; i < n; i++)
+			flex_place_message(fr, sorted[i]);
+	}
+	flex_check_sysmsg_placed(fr);
+
+	for (p = 0; p < fr->num_phases; p++) {
+		total += fr->phase[p].n_cands;
+		if (fr->phase[p].n_cands > 0)
+			LOGP(DFLEX, LOGL_INFO,
+			     "Scheduler: C%u/F%u phase %d: %d candidates, %d/%d words used\n",
+			     fr->ft.cycle, fr->ft.frame, p,
+			     fr->phase[p].n_cands, fr->phase[p].used, fr->phase[p].capacity);
+	}
+	return total;
+}
+
+/* The low traffic flags of the FIW: whether the addresses of a phase end in block 0, so that pagers can stop receiving there.
+ * With multiple transmission the FIW has the number of transmissions instead. */
+static void flex_set_low_traffic(flex_t *flex, flex_tx_frame_t *fr)
+{
+	int phase_af_words[FLEX_MAX_PHASES] = { 0 };
+	int biw_count, p, j;
+
+	if (fr->params.num_transmissions > 1)
+		return;
+	for (p = 0; p < fr->num_phases; p++) {
+		for (j = 0; j < fr->phase[p].n_cands; j++)
+			phase_af_words[p] += fr->phase[p].cands[j].addr_words;
+	}
+	biw_count = fr->params.carousel_biw_count > 0 ? fr->params.carousel_biw_count : flex_compute_biw_count(&fr->params);
+	fr->params.low_traffic_flags = flex_compute_low_traffic_flags(phase_af_words, fr->num_phases, biw_count,
+								      fr->params.carry_on, flex->param_change_state != 0);
+	if (fr->params.low_traffic_flags) {
+		LOGP_CHAN(DFLEX, LOGL_DEBUG,
+			  "Scheduler: Low Traffic Flags: A=%u B=%u C=%u D=%u"
+			  " (biw=%d, af=[%d,%d,%d,%d])\n",
+			  (fr->params.low_traffic_flags >> 0) & 1,
+			  (fr->params.low_traffic_flags >> 1) & 1,
+			  (fr->params.low_traffic_flags >> 2) & 1,
+			  (fr->params.low_traffic_flags >> 3) & 1,
+			  biw_count,
+			  phase_af_words[0], phase_af_words[1],
+			  phase_af_words[2], phase_af_words[3]);
+	}
+}
+
+/* Give a message its number (N) at its first transmission, and set the retrieval flag (R) in the first fragment of it */
+static void flex_number_frame_msg(flex_t *flex, const flex_frame_time_t *ft, flex_msg_t *m, flex_frame_msg_t *fm)
+{
+	int r = 0;
+
+	if (m->assigned_n < 0) {
+		r = flex_assign_number(flex, m, ft->cycle * 128 + ft->frame);
+		LOGP(DFLEX, LOGL_INFO,
+		     "TX: capcode=%" PRIu64 "%s N=%d R=%d M=%d type=%s frags=%d retransmit=%d/%d C%u/F%u\n",
+		     m->capcode, flex_grp_tag(m->temp_delivery_slot),
+		     m->assigned_n,
+		     r,
+		     m->mail_drop,
+		     flex_msg_type_name(m->msg_type),
+		     m->total_fragments,
+		     m->retransmit_count, m->retransmit_max,
+		     ft->cycle, ft->frame);
+		if (m->retransmit_max > 0) {
+			LOGP(DFLEX, LOGL_INFO,
+			     "TX_INITIAL: capcode=%" PRIu64 "%s type=%s N=%d retransmit_max=%d\n",
+			     m->capcode, flex_grp_tag(m->temp_delivery_slot),
+			     flex_msg_type_name(m->msg_type),
+			     m->assigned_n, m->retransmit_max);
+		}
+	} else if (m->fragment_index > 0) {
+		LOGP(DFLEX, LOGL_INFO,
+		     "TX: capcode=%" PRIu64 "%s N=%d fragment %d/%d type=%s C%u/F%u\n",
+		     m->capcode, flex_grp_tag(m->temp_delivery_slot),
+		     m->assigned_n, m->fragment_index + 1, m->total_fragments,
+		     flex_msg_type_name(m->msg_type),
+		     ft->cycle, ft->frame);
+	} else {
+		LOGP(DFLEX, LOGL_INFO,
+		     "TX: capcode=%" PRIu64 "%s N=%d R=0 (retransmit %d/%d) type=%s C%u/F%u\n",
+		     m->capcode, flex_grp_tag(m->temp_delivery_slot),
+		     m->assigned_n,
+		     m->retransmit_count, m->retransmit_max,
+		     flex_msg_type_name(m->msg_type),
+		     ft->cycle, ft->frame);
+	}
+	fm->sequence_num = m->assigned_n;
+	fm->numbered_msgnum = m->assigned_n;
+	fm->alpha_r_flag = r;
+	fm->hex_r_flag = r;
+	fm->numbered_r = r;
+}
+
+/* The parameters to encode one phase.  Only one phase of a frame has the block information words after the first, as
+ * flex_phase_capacity() counts them. */
+static flex_frame_params_t flex_phase_params(const flex_tx_frame_t *fr, int p)
+{
+	flex_frame_params_t params = fr->params;
+
+	params.single_phase = 1;
+	params.phase_index = p;
+	if (p != flex_ssid_phase(fr->ft.frame, fr->num_phases)) {
+		params.biw_ssid1 = 0;
+		params.biw_ssid2 = 0;
+		params.local_id = 0;
+		params.coverage_id = 0;
+		params.country_code = 0;
+		params.tmf = 0;
+		params.biw_sysinfo = 0;
+		params.sysmsg_a_type = -1;
+		params.chan_setup_enabled = 0;
+		params.biw_selected_n = 0;
+	}
+	return params;
+}
+
+/* Bytes of the second sync: 25 ms at the speed of the frame */
+static int flex_sync2_bytes(int bitrate)
+{
+	return 5 * (bitrate / 1600);
+}
+
+/* Take the words of a phase from an encoded frame: they follow S1 (14 bytes), FIW (4) and S2 */
+static void flex_take_words(flex_phase_data_t *phase, const uint8_t *frame, int bitrate)
+{
+	const uint8_t *dp = frame + 14 + 4 + flex_sync2_bytes(bitrate);
+	int w;
+
+	for (w = 0; w < FLEX_WORDS_PER_FRAME; w++, dp += 4)
+		phase->words[w] = ((uint32_t)dp[0] << 24) | ((uint32_t)dp[1] << 16) | ((uint32_t)dp[2] << 8) | (uint32_t)dp[3];
+}
+
+/* The fragments after the first one are sent in its phase */
+static void flex_keep_fragment_phase(flex_t *flex, flex_msg_t *first, int p)
+{
+	flex_msg_t *msg;
+
+	if (first->total_fragments <= 1 || first->fragment_index != 0 || first->fragment_tx_phase >= 0)
+		return;
+	for (msg = flex->msg_list; msg; msg = msg->next) {
+		if (msg == first || flex_same_fragmented_message(msg, first))
+			msg->fragment_tx_phase = p;
+	}
+	LOGP(DFLEX, LOGL_DEBUG,
+	     "Scheduler: initial fragment cap=%" PRIu64
+	     " ret=%u assigned to phase %d\n",
+	     first->capcode, first->retrieval_num, p);
+}
+
+/* The subframes of a phase that are repeated, and where the first one is kept */
+static void flex_set_repeats(const flex_tx_frame_t *fr, int p, flex_frame_params_t *params)
+{
+	int i;
+
+	params->first_subframe = fr->subframe ? fr->subframe->words[p] : NULL;
+	for (i = 1; i < FLEX_MAX_TRANSMISSIONS; i++)
+		params->repeats[i] = fr->repeats[i] ? fr->repeats[i]->words[p] : NULL;
+}
+
+/* Encode the messages of a phase.  Returns 1, or 0 if there are none or on error: the phase is idle then. */
+static int flex_encode_phase(flex_t *flex, flex_tx_frame_t *fr, int p, flex_phase_data_t *words)
+{
+	const flex_tx_phase_t *phase = &fr->phase[p];
+	flex_frame_params_t params = flex_phase_params(fr, p);
+	flex_frame_msg_t msgs[FLEX_MAX_CANDIDATES];
+	uint8_t buf[FLEX_BUFFER_SIZE];
+	int packed = 0, error = 0, j;
+	size_t len;
+
+	if (phase->n_cands == 0)
+		return 0;
+	flex_set_repeats(fr, p, &params);
+	for (j = 0; j < phase->n_cands; j++) {
+		flex_fill_frame_msg(phase->cands[j].msg, &msgs[j]);
+		flex_number_frame_msg(flex, &fr->ft, phase->cands[j].msg, &msgs[j]);
+	}
+
+	len = flex_encode_frame_multi(msgs, phase->n_cands, &params, buf, sizeof(buf), &packed, &error);
+	if (error || len == 0) {
+		LOGP(DFLEX, LOGL_ERROR,
+		     "Scheduler: C%u/F%u phase %d encode FAILED error=%d len=%zu\n",
+		     fr->ft.cycle, fr->ft.frame, p, error, len);
+		return 0;
+	}
+	if (packed < phase->n_cands) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Scheduler: C%u/F%u phase %d encoder packed %d/%d (capacity overflow, %d words estimated)\n",
+		     fr->ft.cycle, fr->ft.frame, p,
+		     packed, phase->n_cands,
+		     phase->used);
+	}
+	flex_take_words(words, buf, fr->params.bitrate);
+	words->word_count = FLEX_WORDS_PER_FRAME;
+	if (fr->subframe && packed > 0) {
+		flex->tx_repeat_until = fr->ft.number + (uint32_t)(flex->num_transmissions - 1) *
+					flex_scheduler_repeat_interval(flex->collapse, flex->td_collapse);
+	}
+
+	for (j = 0; j < packed; j++)
+		flex_keep_fragment_phase(flex, phase->cands[j].msg, p);
+	/* this deletes messages that are complete */
+	for (j = 0; j < packed; j++)
+		flex_post_transmit(flex, phase->cands[j].msg, fr->ft.number);
+
+	LOGP_CHAN(DFLEX, LOGL_INFO,
+		  "Network mode: phase %d packed %d/%d msgs.\n",
+		  p, packed, phase->n_cands);
+	return 1;
+}
+
+/* Fill a phase without messages.  It has block information words of its own, each phase is received alone. */
+static void flex_encode_idle_phase(const flex_tx_frame_t *fr, int p, flex_phase_data_t *words)
+{
+	flex_frame_params_t params = fr->params;
+	uint8_t buf[FLEX_BUFFER_SIZE + 32];
+	int error = 0;
+	size_t len;
+
+	params.phase_index = p;
+	params.single_phase = 1;
+	flex_set_repeats(fr, p, &params);
+	flex_drop_sysmsg(&params);
+	len = flex_encode_frame_multi(NULL, 0, &params, buf, sizeof(buf), NULL, &error);
+	if (len > 0 && !error)
+		flex_take_words(words, buf, fr->params.bitrate);
+	words->word_count = FLEX_WORDS_PER_FRAME;
+}
+
+/* Join the phases to a frame and put it in the buffers: S1 and FIW, always sent at 1600 baud, in the sync buffer, S2 and the
+ * data in the frame buffer.  Returns 1, or 0 on error. */
+static int flex_join_phases(flex_t *flex, const flex_tx_frame_t *fr, flex_phase_data_t *phases)
+{
+	const flex_frame_params_t *params = &fr->params;
+	uint8_t buf[FLEX_BUFFER_SIZE];
+	size_t s2_expect, data_expect, total_expect, len;
+	int error = 0, bs2_bits;
+
+	len = flex_encode_frame_phased(phases, fr->num_phases, params, buf, sizeof(buf), &error);
+	if (error || len == 0) {
+		LOGP_CHAN(DFLEX, LOGL_NOTICE,
+			  "Network mode: failed to encode phased frame (error=%d), sending idle.\n", error);
+		return 0;
+	}
+
+	/* Pagers lose the sync if the size is wrong: S1 (14 bytes), FIW (4), S2 (two bit syncs and 32 bits) and 88 words of 4
+	 * bytes for each phase */
+	bs2_bits = (params->bitrate == 6400) ? 64 : (params->bitrate == 3200) ? 24 : 4;
+	s2_expect = (size_t)(2 * bs2_bits + 32 + 7) / 8;
+	data_expect = (size_t)(FLEX_WORDS_PER_FRAME * fr->num_phases * 4);
+	total_expect = 14 + 4 + s2_expect + data_expect;
+	if (len != total_expect) {
+		LOGP_CHAN(DFLEX, LOGL_ERROR,
+			  "FATAL: frame size mismatch! got=%zu expected=%zu "
+			  "(speed=%d phases=%d s2=%zu data=%zu) — SYNC LOSS\n",
+			  len, total_expect,
+			  params->bitrate, fr->num_phases,
+			  s2_expect, data_expect);
+		return 0;
+	}
+
+	memcpy(flex->sync_buffer, buf, 18);
+	flex->sync_buffer_length = 18;
+	flex->sync_buffer_pos = 0;
+	flex->frame_buffer_length = (int)(len - 18);
+	memcpy(flex->frame_buffer, buf + 18, flex->frame_buffer_length);
+	flex->frame_buffer_pos = 0;
+	return 1;
+}
+
+/* Put the phases in the buffers to be sent.  Returns 1, or 0 on error. */
+static int flex_send_phases(flex_t *flex, const flex_tx_frame_t *fr, flex_phase_data_t *phases)
+{
+	if (!flex_join_phases(flex, fr, phases))
+		return 0;
+	flex_frame_generated(flex, &fr->ft);
+
+	/* The data follows the sync at its own speed */
+	flex->frame_target_speed = fr->params.bitrate;
+	flex->frame_target_mod_type = fr->params.modulation_type;
+	dsp_set_speed(flex, 1600, FLEX_MOD_2FSK);
+	return 1;
+}
+
+/* Encode the frame with its messages.  Returns 1, or 0 if no phase could be encoded. */
+static int flex_encode_messages(flex_t *flex, flex_tx_frame_t *fr)
+{
+	const flex_frame_params_t *params = &fr->params;
+	flex_phase_data_t phases[FLEX_MAX_PHASES];
+	int p, encoded = 0;
+
+	memset(phases, 0, sizeof(phases));
+	for (p = 0; p < fr->num_phases; p++)
+		encoded |= flex_encode_phase(flex, fr, p, &phases[p]);
+	if (!encoded)
+		return 0;
+	for (p = 0; p < fr->num_phases; p++) {
+		if (phases[p].word_count == 0)
+			flex_encode_idle_phase(fr, p, &phases[p]);
+	}
+	if (!flex_send_phases(flex, fr, phases))
+		return 0;
+
+	LOGP_CHAN(DFLEX, LOGL_INFO,
+		  "Network mode: encoded %d-phase frame C%u/F%u speed=%d/%s polarity=%s collapse=%d roaming=%d num_tx=%d.\n",
+		  fr->num_phases, fr->ft.cycle, fr->ft.frame, params->bitrate,
+		  (params->modulation_type == FLEX_MOD_4FSK) ? "4fsk" : "2fsk",
+		  (flex->fsk_mod.polarity < 0) ? "inverted" : "normal",
+		  params->collapse, params->roaming,
+		  params->num_transmissions);
+	return 1;
+}
+
+/* A frame that only repeats subframes of earlier frames.  Returns 1, or 0 on error. */
+static int flex_encode_repeats(flex_t *flex, flex_tx_frame_t *fr)
+{
+	flex_phase_data_t phases[FLEX_MAX_PHASES];
+	int p;
+
+	fr->num_phases = flex_get_phase_count(fr->params.bitrate, fr->params.modulation_type);
+	memset(phases, 0, sizeof(phases));
+	for (p = 0; p < fr->num_phases; p++)
+		flex_encode_idle_phase(fr, p, &phases[p]);
+	if (!flex_send_phases(flex, fr, phases))
+		return 0;
+	LOGP_CHAN(DFLEX, LOGL_DEBUG, "Network mode: frame C%u/F%u without new messages.\n", fr->ft.cycle, fr->ft.frame);
+	return 1;
+}
+
+/* A frame without messages: block information words and the idle pattern.  Returns 1, or 0 on error. */
+static int flex_encode_idle(flex_t *flex, flex_tx_frame_t *fr)
+{
+	int msgs_packed = 0, error = 0;
+
+	if (fr->subframe)
+		return flex_encode_repeats(flex, fr);
+	flex_setup_frame_buffers(flex, &fr->params, NULL, 0, &msgs_packed, &error);
 	if (error || flex->frame_buffer_length == 0) {
 		LOGP_CHAN(DFLEX, LOGL_ERROR, "Network mode: failed to encode idle frame (error=%d).\n", error);
 		return 0;
 	}
-
-	flex->sched_last_cycle = ft.cycle;
-	flex->sched_last_frame = ft.frame;
-	flex->sched_last_number = ft.number;
-
+	flex_frame_generated(flex, &fr->ft);
 	LOGP_CHAN(DFLEX, LOGL_DEBUG, "Network mode: idle frame C%u/F%u.\n",
-		  ft.cycle, ft.frame);
-
+		  fr->ft.cycle, fr->ft.frame);
 	return 1;
 }
 
-/*
- * Get next frame for transmission.
- *
- * Called by DSP layer when it needs a new frame to modulate.
- * Encodes the head message into frame_buffer, destroys it after encoding,
- * and manages state transitions.
- *
- * Returns 1 if a frame is ready in frame_buffer, 0 if no frame to send.
- */
+/* Find the subframes that this frame repeats: the first one of the frames 1, 2 and 3 repeat intervals before (STD-43A 3.4.2).
+ * Returns 0, or -ENOMEM. */
+static int flex_find_repeats(flex_t *flex, flex_tx_frame_t *fr)
+{
+	uint32_t interval = flex_scheduler_repeat_interval(flex->collapse, flex->td_collapse);
+	const flex_tx_subframe_t *sf;
+	int i;
+
+	if (fr->params.num_transmissions <= 1)
+		return 0;
+	if (!flex->tx_subframes)
+		flex->tx_subframes = calloc(FLEX_TX_SUBFRAMES, sizeof(*flex->tx_subframes));
+	if (!flex->tx_subframes)
+		return -ENOMEM;
+
+	for (i = 1; i < fr->params.num_transmissions; i++) {
+		sf = &flex->tx_subframes[(fr->ft.number - i * interval) % FLEX_TX_SUBFRAMES];
+		if (sf->used && sf->number == fr->ft.number - i * interval)
+			fr->repeats[i] = sf;
+	}
+
+	fr->subframe = &flex->tx_subframes[fr->ft.number % FLEX_TX_SUBFRAMES];
+	fr->subframe->used = 1;
+	fr->subframe->number = fr->ft.number;
+	return 0;
+}
+
+/* Whether messages are still to be repeated after the last frame */
+int flex_repeats_pending(const flex_t *flex)
+{
+	return flex->num_transmissions > 1 && (int32_t)(flex->tx_repeat_until - flex->sched_last_number) > 0;
+}
+
+/* Generate the next frame in network mode: first the re-sync burst, then frames without a gap, with messages or idle.
+ * Returns 1, or 0 on error. */
+static int flex_get_next_frame_network(flex_t *flex)
+{
+	flex_tx_frame_t fr;
+	int rc, force_idle = 0;
+
+	memset(&fr, 0, sizeof(fr));
+	/* The re-sync burst waits for the last repeat, until then there are no new messages */
+	fr.only_repeats = !flex->sched_ers_done && flex_repeats_pending(flex);
+	if (!flex->sched_ers_done && !fr.only_repeats) {
+		rc = flex_next_ers(flex);
+		if (rc >= 0)
+			return rc;
+	}
+
+	flex_select_polarity(flex);
+
+	/* Refill scan queue if running low */
+	if (flex->scan_from < flex->scan_to)
+		flex_scan_or_loopback(flex);
+	flex_fragment_queue(flex);
+	flex_log_queue(flex);
+
+	flex_scheduler_get_time(flex, &fr.ft);
+	flex_tempgroup_tick(flex, fr.ft.number);
+
+	if (flex_scheduler_is_pocsag_slot(flex, fr.ft.frame))
+		return flex_next_pocsag_slot(flex, &fr.ft);
+
+	flex_set_frame_params(flex, &fr);
+	/* Idle frames for a while when parameters change */
+	flex_scheduler_param_change_tick(flex, fr.ft.cycle * 128 + fr.ft.frame, &force_idle);
+	if (force_idle)
+		return flex_encode_idle(flex, &fr);
+	flex_set_biw_params(flex, &fr);
+	if (flex_find_repeats(flex, &fr) < 0) {
+		LOGP_CHAN(DFLEX, LOGL_ERROR, "No memory!\n");
+		return 0;
+	}
+	if (fr.only_repeats) {
+		flex_select_biws(flex, &fr);
+		return flex_encode_idle(flex, &fr);
+	}
+
+	fr.n_inflight = flex_scan_inflight(flex, fr.inflight, FLEX_MAX_INFLIGHT);
+	fr.sysmsg = flex_pick_sysmsg(flex, &fr.params, &fr.ft, fr.inflight, fr.n_inflight);
+	if (fr.sysmsg)
+		fr.params.sysmsg_a_type = (fr.sysmsg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK;
+	flex_select_biws(flex, &fr);
+
+	rc = flex_choose_messages(flex, &fr);
+	flex_set_low_traffic(flex, &fr);
+	if (rc && flex_encode_messages(flex, &fr))
+		return 1;
+	return flex_encode_idle(flex, &fr);
+}
+
+/* Print the state of the scheduler and the queue */
 void flex_dump_scheduler(flex_t *flex)
 {
 	flex_msg_t *m;
@@ -3952,17 +3139,180 @@ void flex_dump_scheduler(flex_t *flex)
 	fprintf(stderr, "=========================================\n\n");
 }
 
-int flex_get_next_frame(flex_t *flex)
+/* The re-sync burst (ERS) before the first message.  It has the pattern of both polarities.  Returns 1, or 0 on error. */
+static int flex_oneshot_ers(flex_t *flex)
 {
-	flex_msg_t *msg;
-	int error = 0;
+	int ers_cycles;
 	size_t len;
 
+	if (flex->ers_total_cycles > 0)
+		ers_cycles = flex->ers_total_cycles;
+	else if (flex->ers_cycles_override > 0)
+		ers_cycles = flex->ers_cycles_override;
+	else
+		ers_cycles = flex_scheduler_ers_cycles(flex_scheduler_pager_collapse(flex), 1600);
+
+	len = flex_generate_ers(flex->frame_buffer, FLEX_BUFFER_SIZE, ers_cycles);
+	if (len == 0) {
+		LOGP_CHAN(DFLEX, LOGL_ERROR,
+			  "Failed to generate ERS burst.\n");
+		flex_new_state(flex, FLEX_STATE_MESSAGE);
+		return 0;
+	}
+
+	flex->frame_buffer_length = (int)len;
+	flex->frame_buffer_pos = 0;
+	flex->sync_buffer_length = 0; /* ERS has no sync portion */
+	flex->sync_buffer_pos = 0;
+	dsp_set_speed(flex, 1600, FLEX_MOD_2FSK);
+
+	LOGP_CHAN(DFLEX, LOGL_INFO,
+		  "ERS burst: %d cycles (%d bytes, %.1f sec at 1600 baud).\n",
+		  ers_cycles, (int)len,
+		  (double)ers_cycles * 96.0 / 1600.0);
+
+	flex->ers_total_cycles = 0;
+	flex->ers_sent_cycles = 0;
+	flex_new_state(flex, FLEX_STATE_MESSAGE);
+	flex->idle_count = 0;
+	return 1;
+}
+
+/* Date and time of the block information words, from the clock */
+static void flex_set_time_params(const flex_t *flex, flex_frame_params_t *params)
+{
+	struct timespec now;
+	time_t seconds;
+	struct tm tm;
+
+	get_realtime(&now);
+	seconds = now.tv_sec + flex->biw_time_offset;
+	localtime_r(&seconds, &tm);
+	params->biw_datetime = 1;
+	params->biw_year = flex_year_param(flex, tm.tm_year + 1900);
+	params->biw_month = (uint32_t)(tm.tm_mon + 1);
+	params->biw_day = (uint32_t)tm.tm_mday;
+	params->biw_hour = (uint32_t)tm.tm_hour;
+	params->biw_minute = (uint32_t)tm.tm_min;
+	params->biw_second = (uint32_t)(tm.tm_sec / 7.5); /* steps of 7.5 s */
+	if (params->biw_second > 7) /* leap second */
+		params->biw_second = 7;
+}
+
+/* The parameters of the frame for a message: always cycle 0 and frame 0, with the first three of the block information words
+ * that are set */
+static void flex_set_oneshot_params(const flex_t *flex, const flex_msg_t *msg, flex_frame_params_t *params)
+{
+	int types[6], n = 0, i;
+
+	flex_frame_params_default(params);
+	params->cycle = 0;
+	params->frame = 0;
+	params->bitrate = msg->speed;
+	params->modulation_type = msg->modulation_type;
+	params->chan_setup_enabled = flex->chan_setup_enabled;
+	params->hack_nonstandard_decoders = flex->hack_nonstandard_decoders;
+	params->collapse = flex->collapse;
+	params->roaming = flex->roaming_active ? 1 : 0;
+	flex_set_ssid_params(flex, params);
+	if (flex->biw_datetime_enabled)
+		flex_set_time_params(flex, params);
+	if (flex->biw_sysinfo_enabled) {
+		params->biw_sysinfo = 1;
+		params->biw_tz_code = flex->biw_tz_code;
+		params->biw_dst = flex->biw_dst;
+	}
+	if (flex_is_announced(msg))
+		params->sysmsg_a_type = (msg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK;
+
+	if (flex->biw_ssid1_enabled)
+		types[n++] = BIW_SSID1;
+	if (flex->biw_ssid2_enabled)
+		types[n++] = BIW_SSID2;
+	if (params->sysmsg_a_type >= 0)
+		types[n++] = BIW_SYSINFO_MSG;
+	if (flex->biw_datetime_enabled) {
+		types[n++] = BIW_DATE;
+		types[n++] = BIW_TIME;
+	}
+	if (flex->biw_sysinfo_enabled && params->sysmsg_a_type < 0)
+		types[n++] = BIW_SYSINFO_TZ;
+	if (n > BIW_MAX_EXTRA)
+		n = BIW_MAX_EXTRA;
+	for (i = 0; i < n; i++)
+		params->biw_selected[i] = types[i];
+	params->biw_selected_n = n;
+	params->carousel_biw_count = 1 + n;
+}
+
+/* The next frame of the first message: it is sent and repeated in its polarity, then the same in the other one.
+ * Returns 1, or 0 if there is no message or on error. */
+static int flex_oneshot_message(flex_t *flex)
+{
+	flex_msg_t *msg = flex->msg_list;
+	flex_frame_msg_t frame_msg;
+	flex_frame_params_t params;
+	int pass = flex->idle_count;
+	int is_retransmit = (pass == 1 || pass == 3);
+	int msgs_packed = 0, error = 0, r;
+	double polarity;
+
+	if (!msg)
+		return 0;
+
+	polarity = msg->polarity;
+	if (pass >= 2)
+		polarity = (msg->polarity < 0) ? 1.0 : -1.0;
+	dsp_set_polarity(flex, polarity);
+
+	flex_fill_frame_msg(msg, &frame_msg);
+	frame_msg.polarity = polarity;
+	frame_msg.phase = msg->phase;
+	/* All passes have the number of the first one; R is 0 in a repetition */
+	if (msg->assigned_n < 0)
+		msg->assigned_r = flex_assign_number(flex, msg, 0);
+	r = is_retransmit ? 0 : msg->assigned_r;
+	frame_msg.sequence_num = msg->assigned_n;
+	frame_msg.numbered_msgnum = msg->assigned_n;
+	frame_msg.alpha_r_flag = r;
+	frame_msg.hex_r_flag = r;
+	frame_msg.numbered_r = r;
+
+	flex_set_oneshot_params(flex, msg, &params);
+	flex_setup_frame_buffers(flex, &params, &frame_msg, 1, &msgs_packed, &error);
+	if (error || flex->frame_buffer_length == 0) {
+		LOGP_CHAN(DFLEX, LOGL_NOTICE,
+			  "Failed to encode FLEX frame (error=%d).\n", error);
+		flex_msg_destroy(msg);
+		return 0;
+	}
+
+	LOGP_CHAN(DFLEX, LOGL_INFO,
+		  "One-shot: C0/F0 pass=%d polarity=%s R=%d capcode=%" PRIu64
+		  " type=%d speed=%d len=%d.\n",
+		  pass,
+		  (polarity < 0) ? "inverted" : "normal",
+		  is_retransmit ? 0 : 1,
+		  msg->capcode, (int)msg->msg_type,
+		  msg->speed, msg->data_length);
+
+	if (pass >= 3) {
+		pages_sent(&msg->page);
+		flex_msg_destroy(msg);
+		flex->idle_count = 0;
+	} else {
+		flex->idle_count = pass + 1;
+	}
+	return 1;
+}
+
+/* Generate the next frame for the transmitter.  Returns 1 if there is one in the buffers, 0 if there is nothing to send. */
+int flex_get_next_frame(flex_t *flex)
+{
 	/* no frame if not transmitting */
 	if (!flex->tx)
 		return 0;
 
-	/* Network mode: dispatch to continuous frame generator */
 	if (flex->network_mode)
 		return flex_get_next_frame_network(flex);
 
@@ -3971,244 +3321,22 @@ int flex_get_next_frame(flex_t *flex)
 		return 0;
 
 	case FLEX_STATE_ERS:
-		/* Emit ERS (Emergency Re-Synchronization) burst.
-		 * ERS forces pagers to re-acquire timing.  Duration is
-		 * pre-computed by flex_trigger_ers() from collapse value.
-		 *
-		 * Polarity is irrelevant: each ERS cycle contains both
-		 * Ar and Ar_inv, so pagers of either polarity will detect
-		 * the re-sync pattern. */
-		{
-			int ers_cycles;
-
-			/* flex_trigger_ers() pre-computes ers_total_cycles;
-			 * for legacy startup paths, fall back to override
-			 * or calculate from collapse. */
-			if (flex->ers_total_cycles > 0)
-				ers_cycles = flex->ers_total_cycles;
-			else if (flex->ers_cycles_override > 0)
-				ers_cycles = flex->ers_cycles_override;
-			else
-				ers_cycles = flex_scheduler_ers_cycles(
-					flex->collapse, 1600);
-
-			len = flex_generate_ers(flex->frame_buffer,
-						FLEX_BUFFER_SIZE,
-						ers_cycles);
-			if (len == 0) {
-				LOGP_CHAN(DFLEX, LOGL_ERROR,
-					  "Failed to generate ERS burst.\n");
-				flex_new_state(flex, FLEX_STATE_MESSAGE);
-				return flex_get_next_frame(flex);
-			}
-
-			flex->frame_buffer_length = (int)len;
-			flex->frame_buffer_pos = 0;
-			flex->sync_buffer_length = 0; /* ERS has no sync portion */
-			flex->sync_buffer_pos = 0;
-			dsp_set_speed(flex, 1600, FLEX_MOD_2FSK);
-
-			LOGP_CHAN(DFLEX, LOGL_INFO,
-				  "ERS burst: %d cycles (%d bytes, %.1f sec at 1600 baud).\n",
-				  ers_cycles, (int)len,
-				  (double)ers_cycles * 96.0 / 1600.0);
-
-			/* Reset ERS state and move to message transmission */
-			flex->ers_total_cycles = 0;
-			flex->ers_sent_cycles = 0;
-			flex_new_state(flex, FLEX_STATE_MESSAGE);
-			flex->idle_count = 0;
+		if (flex_oneshot_ers(flex))
 			return 1;
-		}
-
+		return flex_get_next_frame(flex);
 
 	case FLEX_STATE_MESSAGE:
 		/* Refill scan queue if running low */
 		if (flex->scan_from < flex->scan_to)
 			flex_scan_or_loopback(flex);
-
-		/* Fragment any oversized messages before selection */
 		flex_fragment_queue(flex);
-
-		msg = flex->msg_list;
-		if (msg) {
-			flex_frame_msg_t frame_msg;
-			flex_frame_params_t params;
-			int msgs_packed = 0;
-			double polarity;
-			/* One-shot mode: transmit 4 frames total:
-			 *   0 = default polarity, R=1 (new message)
-			 *   1 = default polarity, R=0 (retransmission, same N)
-			 *   2 = inverted polarity, R=1
-			 *   3 = inverted polarity, R=0
-			 * idle_count tracks which pass (0-3). */
-			int pass = flex->idle_count;
-			int is_retransmit = (pass == 1 || pass == 3);
-			int is_inverted = (pass >= 2);
-
-			if (is_inverted) {
-				polarity = (msg->polarity < 0) ? 1.0 : -1.0;
-			} else {
-				polarity = msg->polarity;
-			}
-			dsp_set_polarity(flex, polarity);
-
-			/* Build frame message descriptor */
-			memset(&frame_msg, 0, sizeof(frame_msg));
-			frame_msg.capcode = msg->capcode;
-			frame_msg.msg_type = (msg->msg_type == FLEX_MSG_TYPE_NUMBERED_SPECIAL)
-				? FLEX_FRAME_MSG_TYPE_NUMBERED_NUM
-				: (int)msg->msg_type;
-			frame_msg.message = msg->data;
-			frame_msg.message_length = msg->data_length;
-			frame_msg.speed = msg->speed;
-			frame_msg.polarity = polarity;
-			frame_msg.priority = msg->priority;
-			frame_msg.is_temp_group = msg->is_temp_group;
-			frame_msg.temp_delivery_slot = msg->temp_delivery_slot;
-			/* The number of the message (and its R) at the first pass; the
-			 * other passes are copies with the same number */
-			if (msg->assigned_n < 0)
-				msg->assigned_r = flex_assign_number(flex, msg, 0);
-			frame_msg.sequence_num = msg->assigned_n;
-			frame_msg.phase = msg->phase;
-			frame_msg.blocking_length = msg->blocking_length;
-			frame_msg.hex_display_rtl = msg->hex_display_rtl;
-			frame_msg.hex_header_msg = msg->hex_header_msg;
-			frame_msg.hex_status_info = msg->hex_status_info;
-			frame_msg.mail_drop = msg->mail_drop;
-			frame_msg.fragment_index = msg->fragment_index;
-			frame_msg.total_fragments = msg->total_fragments;
-			frame_msg.short_msg_type = msg->short_msg_type;
-			frame_msg.short_msg_source = msg->short_msg_source;
-			frame_msg.short_msg_number = msg->short_msg_number;
-			frame_msg.short_msg_r = msg->short_msg_r;
-			frame_msg.numbered_s = msg->numbered_s;
-			frame_msg.numbered_msgnum = msg->assigned_n;
-			/* R flag: R of the first transmission, R=0 for the retransmit pass */
-			frame_msg.alpha_r_flag = is_retransmit ? 0 : msg->assigned_r;
-			frame_msg.hex_r_flag = is_retransmit ? 0 : msg->assigned_r;
-			frame_msg.numbered_r = is_retransmit ? 0 : msg->assigned_r;
-			frame_msg.sysmsg_method = msg->sysmsg_method;
-			frame_msg.precomputed_sig = msg->precomputed_sig;
-
-			/* Frame params: always cycle=0, frame=0.
-			 * Include BIW fields when configured. */
-			flex_frame_params_default(&params);
-			params.cycle = 0;
-			params.frame = 0;
-			params.bitrate = msg->speed;
-			params.modulation_type = msg->modulation_type;
-			params.chan_setup_enabled = flex->chan_setup_enabled;
-			params.hack_nonstandard_decoders = flex->hack_nonstandard_decoders;
-			params.collapse = flex->collapse;
-			params.roaming = flex->roaming_active ? 1 : 0;
-			if (flex->biw_ssid1_enabled) {
-				params.biw_ssid1 = 1;
-				params.local_id = flex->ssid1_local_id;
-				params.coverage_id = flex->ssid1_coverage_id;
-			}
-			if (flex->biw_ssid2_enabled) {
-				params.biw_ssid2 = 1;
-				params.country_code = flex->ssid2_country_code;
-				params.tmf = flex->ssid2_tmf;
-			}
-			if (flex->biw_datetime_enabled) {
-				params.biw_datetime = 1;
-				/* Use wall clock (the sample clock in batch) + offset */
-				struct timespec now_ts;
-				get_realtime(&now_ts);
-				time_t base_time = now_ts.tv_sec + flex->biw_time_offset;
-				struct tm tm_val;
-				localtime_r(&base_time, &tm_val);
-				int real_year = tm_val.tm_year + 1900;
-				if (flex->biw_retro_time)
-					params.biw_year = (uint32_t)(flex_biw_equiv_year(real_year) - FLEX_BIW_DATE_YEAR_BASE);
-				else
-					params.biw_year = flex_biw_year_field(real_year);
-				params.biw_month = (uint32_t)(tm_val.tm_mon + 1);
-				params.biw_day = (uint32_t)tm_val.tm_mday;
-				params.biw_hour = (uint32_t)tm_val.tm_hour;
-				params.biw_minute = (uint32_t)tm_val.tm_min;
-				uint32_t sec_step = (uint32_t)(tm_val.tm_sec / 7.5);
-				params.biw_second = (sec_step > 7) ? 7 : sec_step;
-			}
-			if (flex->biw_sysinfo_enabled) {
-				params.biw_sysinfo = 1;
-				params.biw_tz_code = flex->biw_tz_code;
-				params.biw_dst = flex->biw_dst;
-			}
-			/* Single-shot: build biw_selected[] directly.
-			 * Emit all configured types that fit (max 3). */
-			{
-				int n = 0;
-				if (flex->biw_ssid1_enabled && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_SSID1;
-				if (flex->biw_ssid2_enabled && params.frame <= 3 && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_SSID2;
-				if (flex->biw_datetime_enabled && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_DATE;
-				if (flex->biw_datetime_enabled && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_TIME;
-				if (flex->biw_sysinfo_enabled && n < BIW_MAX_EXTRA)
-					params.biw_selected[n++] = BIW_SYSINFO_TZ;
-				params.biw_selected_n = n;
-				params.carousel_biw_count = 1 + n;
-			}
-
-			/* Set sysmsg_a_type for methods (a)/(b).
-			 * Detect operator messaging address with LSB 0-3
-			 * and method != 'c' to emit BIW101. */
-			{
-				enum flex_addr_type stype =
-					flex_capcode_special_type(msg->capcode);
-				if (stype == FLEX_ADDR_OPER_MSG) {
-					uint32_t aw = (uint32_t)(msg->capcode
-						+ FLEX_SHORT_ADDR_OFFSET);
-					uint32_t lsb = aw & FLEX_OPER_MSG_LSB_MASK;
-					if (lsb <= FLEX_BIW_SYSINFO_A_MSG_SSID &&
-					    msg->sysmsg_method != 'c')
-						params.sysmsg_a_type = (int)lsb;
-				}
-			}
-
-			flex_setup_frame_buffers(flex, &params, &frame_msg, 1,
-						&msgs_packed, &error);
-
-			if (error || flex->frame_buffer_length == 0) {
-				LOGP_CHAN(DFLEX, LOGL_NOTICE,
-					  "Failed to encode FLEX frame (error=%d).\n", error);
-				flex_msg_destroy(msg);
-				goto oneshot_done;
-			}
-
-			LOGP_CHAN(DFLEX, LOGL_INFO,
-				  "One-shot: C0/F0 pass=%d polarity=%s R=%d capcode=%" PRIu64
-				  " type=%d speed=%d len=%d.\n",
-				  pass,
-				  (polarity < 0) ? "inverted" : "normal",
-				  is_retransmit ? 0 : 1,
-				  msg->capcode, (int)msg->msg_type,
-				  msg->speed, msg->data_length);
-
-			if (pass >= 3) {
-				/* All 4 passes done — destroy message */
-				pages_sent(&msg->page);
-				flex_msg_destroy(msg);
-				flex->idle_count = 0;
-			} else {
-				flex->idle_count = pass + 1;
-			}
+		if (flex_oneshot_message(flex))
 			return 1;
-		}
 
-oneshot_done:
 		LOGP_CHAN(DFLEX, LOGL_INFO, "One-shot: transmission complete.\n");
 		flex_new_state(flex, FLEX_STATE_IDLE);
-		/* Delayed quit (--oneshot, --wav-test): let RX finish decoding
-		 * the last frame.  quit_after_time is checked in myhandler()
-		 * every loop iteration (~1ms).  Set it to now + 250ms.
-		 * Otherwise the transmitter waits for the next message. */
+		/* Quit 250 ms later (--oneshot, --wav-test), so that the receiver decodes the last frame.  Otherwise the
+		 * transmitter waits for the next message. */
 		if (flex->quit_after_tx) {
 			extern double quit_after_time;
 			extern double get_time(void);
@@ -4218,8 +3346,6 @@ oneshot_done:
 
 	case FLEX_STATE_NET_ERS:
 	case FLEX_STATE_NET_FRAME:
-		/* Network mode states are handled by flex_get_next_frame_network()
-		 * above; reaching here means network_mode is off but state is wrong. */
 		LOGP_CHAN(DFLEX, LOGL_ERROR, "Network state %s in one-shot mode, resetting to IDLE.\n",
 			  flex_state_name[flex->state]);
 		flex_new_state(flex, FLEX_STATE_IDLE);
@@ -4324,6 +3450,7 @@ void flex_destroy(sender_t *sender)
 
 	while (flex->msg_list)
 		flex_msg_destroy(flex->msg_list);
+	free(flex->tx_subframes);
 	dsp_cleanup_sender(flex);
 	sender_destroy(&flex->sender);
 	free(flex);

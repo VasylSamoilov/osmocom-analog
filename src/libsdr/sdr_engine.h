@@ -137,6 +137,7 @@ struct sdr_engine {
 	int		rx_chain, tx_chain;	/* channels on the chain registered (SDR_ENGINE_MAX_CHAIN) */
 	pfb_t		bank_rx, bank_tx;
 	int		max_block;		/* most SDR samples per feed / produce */
+	volatile int	rx_more;		/* an IQ file read fast has samples to come: readers wait for whole blocks */
 	/* registry: groups[] is changed under 'lock' only; each device thread
 	 * keeps its own list of adopted groups */
 	pthread_mutex_t	lock;

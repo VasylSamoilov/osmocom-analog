@@ -99,6 +99,25 @@ int main(void)
 	check_group("1234567 1234569", "hex", "xyz", 0, 0);
 	check_sysmsg(1.0);
 	check_sysmsg(-1.0);
+	/* only short and long addresses can be tone-only */
+	flex.msg_list = flex.msg_list_tail = NULL;
+	fifo_process_line("sysmsg,tone,,", 13);
+	fails += !!flex.msg_list;
+	printf("%s  a tone system message is refused\n", flex.msg_list ? "FAIL" : "ok  ");
+	/* the transmitter is locked to one speed */
+	flex.fixed_speed = 6400;
+	flex.fixed_mod_type = FLEX_MOD_4FSK;
+	check_sysmsg(1.0);
+	fails += !(flex.msg_list && flex.msg_list->speed == 6400 && flex.msg_list->modulation_type == FLEX_MOD_4FSK);
+	printf("%s  at the speed of the transmitter\n", (flex.msg_list && flex.msg_list->speed == 6400) ? "ok  " : "FAIL");
+
+	/* a group call at another speed or polarity than the locked one */
+	check_group("1234567 1234569", "alpha", "x", 3, -1);
+	flex.fixed_polarity = -1.0;
+	check_group("1234567 1234569", "alpha", "x", 0, -1);
+	flex.fixed_polarity = 0.0;
+	flex.fixed_speed = 3200;
+	check_group("1234567 1234569", "alpha", "x", 0, -1);
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

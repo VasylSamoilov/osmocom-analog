@@ -42,6 +42,7 @@ void fsk_nrz_mod_restart(fsk_nrz_mod_t *mod);
 void fsk_nrz_mod_silence(fsk_nrz_mod_t *mod);
 int fsk_nrz_mod_symbol(fsk_nrz_mod_t *mod, int level, sample_t *spl);
 int fsk_nrz_mod_bits(fsk_nrz_mod_t *mod, uint32_t word, int nbits, sample_t *spl);
+int fsk_nrz_mod_guard_samples(fsk_nrz_mod_t *mod);
 int fsk_nrz_mod_guard(fsk_nrz_mod_t *mod, sample_t *spl, int max);
 int fsk_nrz_mod_max_samples(double samplerate, double symbol_rate, int symbols);
 

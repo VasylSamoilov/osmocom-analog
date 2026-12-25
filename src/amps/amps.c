@@ -1576,9 +1576,217 @@ static double st_length(amps_t *amps, transaction_t *trans)
 	return (amps->st_length > 0.0) ? amps->st_length : get_time() - trans->st_start_time;
 }
 
+/* a flash in the call: the mobile is asked for its called address (Send Called-Address) after a second */
+static void flash_detected(transaction_t *trans, double duration)
+{
+	amps_t *amps = trans->amps;
+
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Hook-Flash Detected (duration %.4f s) ***\n", duration);
+	/* what the flash does depends on its called address (flash_action()) */
+	trans->flash_pending = 1;
+	/* Start timer to auto-send Order 8 after ~1 second
+	 * This gives user time to dial digits on the mobile
+	 */
+	trans->flash_time = get_time();
+	osmo_timer_setup(&trans->flash_timer, flash_timer_callback, trans);
+	if (flash_test.on) {
+		/* TEST ONLY: the next delay of the list */
+		double d = (flash_test.next < flash_test.num) ? flash_test.delay[flash_test.next] : -1.0;
+
+		flash_test.flash_end = get_time();
+		flash_test.flashes++;
+		if (flash_test.next < flash_test.num)
+			flash_test.next++;
+		if (d < 0.0) {
+			osmo_timer_del(&trans->flash_timer);
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): no Order 8 (entry %d of %d)\n",
+				flash_test.flashes, duration, flash_test.next, flash_test.num);
+			/* no called address will come: the phone does not confirm the
+			 * flash, it does nothing (flash_answer_timeout()) */
+			trans->flash_pending = 0;
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Flash not confirmed by the phone (no Send Called-Address): no action\n");
+		} else {
+			osmo_timer_schedule(&trans->flash_timer, (int)d, (int)((d - (int)d) * 1e6));
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): Order 8 in %.3f s (entry %d of %d)\n",
+				flash_test.flashes, duration, d, flash_test.next, flash_test.num);
+		}
+	} else {
+		osmo_timer_schedule(&trans->flash_timer, 1, 0);  /* 1 second delay */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash timer started - will send Order 8 in 1 second\n");
+	}
+}
+
+/* the signaling tone in the conversation: its length tells a flash from a release */
+static void st_in_call(amps_t *amps, transaction_t *trans, int tone)
+{
+	if (tone) {
+		/* ST detected during active call.
+		 * TIA/EIA-553-A 3.6.4: the (SAT,ST)=(0,1) status shall always
+		 * be treated as (0,0) -- an ST with no SAT behind it is not a
+		 * valid signaling event (interference, or a mobile that has
+		 * drifted off channel), so do not start flash/release timing
+		 * unless SAT is present. */
+		if (trans->sat_detected && trans->st_start_time == 0.0) {
+			/* Start timing the ST duration */
+			LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling Tone detected in active call - starting timer\n");
+			trans->st_start_time = get_time();
+			/* Schedule timer for Release condition (1.8s) */
+			osmo_timer_schedule(&trans->timer, ST_RELEASE_TIME);
+		}
+	} else {
+		/* ST Lost during active call */
+		if (trans->st_start_time != 0.0) {
+			double duration = st_length(amps, trans);
+
+			LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling Tone duration: %.4f s\n", duration);
+
+			trans->st_start_time = 0.0;
+			osmo_timer_del(&trans->timer);
+
+			if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX && !trans->sat_detected) {
+				/* SAT before (at the start) and after: a flash of the phone on its channel */
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of a flash's length (%.4f s), no SAT at its end: not a flash, ignored\n", duration);
+			} else if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX) {
+				flash_detected(trans, duration);
+			} else if (duration >= ST_RELEASE_MIN) {
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST Duration (%.4f s) > Flash Max - Interpreting as Release ***\n", duration);
+				mobile_released(amps, trans);
+				return;
+			} else if (duration > ST_FLASH_MAX) {
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of %.4f s: neither a flash (%.2f-%.2f s) nor a release (from %.2f s), ignored\n",
+					duration, ST_FLASH_MIN, ST_FLASH_MAX, ST_RELEASE_MIN);
+			} else {
+				LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST Pulse too short (%.4f s) - ignored\n", duration);
+			}
+			/* the call goes on: an order that waited for the ST to end goes */
+			fvc_order_release_hold(amps, trans);
+		}
+	}
+}
+
+/* the signaling tone while the Release order is sent: a long one confirms it */
+static void st_in_release(amps_t *amps, transaction_t *trans, int tone)
+{
+	/* The mobile confirms the Release order with ST held for 1.8 s, while ringing after 500 ms
+	 * without ST; the base station turns off the transmitter after that (TIA/EIA-553-A 3.6.4.3,
+	 * 3.6.4.4, p.100, p.102). So the end of a long ST is the confirmation; the end of the ringing
+	 * ST and short ST pulses are not. RELEASE_TIMER ends it, if the confirmation is not seen. */
+	if (tone) {
+		if (trans->st_start_time == 0.0)
+			trans->st_start_time = get_time();
+		return;
+	}
+	if (trans->st_start_time == 0.0 || st_length(amps, trans) < ST_RELEASE_CONFIRM_MIN) {
+		trans->st_start_time = 0.0;
+		return;
+	}
+	LOGP_CHAN(DAMPS, LOGL_INFO, "Release confirmed by the mobile (ST %.1f s), turning off.\n", st_length(amps, trans));
+	trans->st_start_time = 0.0;
+	osmo_timer_del(&trans->timer);
+	if (trans->callref)
+		call_up_release(trans->callref, CAUSE_NORMAL);
+	destroy_transaction(trans);
+	amps_go_idle(amps);
+}
+
+/* the mobile confirmed the handoff: its transaction moves to the new voice channel, this one is free */
+static void st_handoff_confirmed(amps_t *amps, transaction_t *trans)
+{
+	sender_t *sender;
+	amps_t *target_vc = NULL;
+	int new_channel = trans->handoff_channel;
+	int old_channel = atoi(amps->sender.kanal);
+
+	osmo_timer_del(&trans->timer);
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 3: ST confirmed, moving to channel %d\n", new_channel);
+	amps_control_confirmed(trans->min1, trans->min2, "handoff", "%d", new_channel);
+
+	/* Find the target voice channel (it's already BUSY, so search by number) */
+	for (sender = sender_head; sender; sender = sender->next) {
+		if (atoi(sender->kanal) == new_channel) {
+			target_vc = (amps_t *) sender;
+			break;
+		}
+	}
+
+	if (!target_vc) {
+		LOGP_CHAN(DAMPS, LOGL_ERROR, "Handoff FAILED: channel %d not found\n", new_channel);
+		/* Return to call state on current channel */
+		trans->chan = 0;
+		trans->handoff_channel = 0;
+		trans->handoff_scc = -1;
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return;
+	}
+
+	LOGP_CHAN(DAMPS, LOGL_INFO, "    Freeing old channel %d\n", old_channel);
+
+	/* Move transaction to new channel BEFORE making old channel idle
+	 * This prevents the transaction from being destroyed when old channel goes idle
+	 */
+	unlink_transaction(trans);
+	link_transaction(trans, target_vc);
+
+	/* Now make old channel idle (transaction is already moved) */
+	amps_go_idle(amps);
+
+	LOGP(DAMPS, LOGL_INFO, "(chan %d) Handoff Step 4: Call active on new channel\n", new_channel);
+	/* Target channel is already BUSY (prepared during handoff initiation) */
+
+	/* Clear handoff fields */
+	trans->chan = 0;
+	trans->handoff_channel = 0;
+	trans->handoff_scc = -1;
+
+	/* Reset SAT detection state for new channel */
+	trans->sat_detected = 0;
+
+	/* Return to call state on new channel */
+	trans_new_state(trans, TRANS_CALL);
+	amps_set_dsp_mode(target_vc, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+
+	LOGP(DAMPS, LOGL_NOTICE, "(chan %d) <<< Handoff COMPLETE: %d -> %d\n", new_channel, old_channel, new_channel);
+}
+
+/* the signaling tone while the mobile rings; cut = the order that is cut short by its answer */
+static void st_in_answer_wait(amps_t *amps, transaction_t *trans, int tone, enum amps_trans_state cut)
+{
+	if (!tone) {
+		/* Per TIA/EIA-553-A: Answer is indicated by (SAT=1, ST=0) transition.
+		 * Only interpret ST loss as answer if SAT is present.
+		 * This prevents false answer detection from signal glitches or
+		 * non-compliant phones that briefly drop ST during alerting. */
+		if (trans->sat_detected) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST LOST during MT_ANSWER_WAIT with SAT present - phone answered (callref=%d) ***\n",
+				trans->callref);
+			osmo_timer_del(&trans->timer);
+			if (trans->maintenance) {
+				/* the call is up: the Maintenance order's waiting ends */
+				LOGP_CHAN(DAMPS, LOGL_INFO, "Answered after the Maintenance order: back to the call\n");
+				trans->maintenance = 0;
+			} else if (trans->recall)
+				recall_answered(amps, trans);
+			else
+				call_up_answer(trans->callref, amps_min2number(trans->min1, trans->min2));
+			trans_new_state(trans, TRANS_CALL);
+			fvc_order_resume(amps, trans, cut);
+		} else {
+			/* ST lost but SAT not detected - likely signal issue or non-compliant phone.
+			 * Keep waiting for answer. The ANSWER_TO timer will handle timeout. */
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST lost during MT_ANSWER_WAIT but SAT not detected - ignoring (callref=%d)\n",
+				trans->callref);
+		}
+	} else {
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "ST still present during MT_ANSWER_WAIT - phone still ringing (callref=%d)\n", trans->callref);
+	}
+}
+
 void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 {
 	transaction_t *trans = amps->trans_list;
+	enum amps_trans_state cut;
+
 	if (trans == NULL) {
 		/* the end of a release tone after we released on its timer */
 		if (tone)
@@ -1597,109 +1805,16 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 
 	/* during an FVC order the tone means what it means in the task the order interrupted; a change
 	 * of the task (answer, alert confirmed) cuts the order short, it goes again in the new task */
-	enum amps_trans_state cut = fvc_order_of(trans->state);
+	cut = fvc_order_of(trans->state);
 
 	switch (trans_task_state(trans)) {
 	case TRANS_CALL_MO_ASSIGN_CONFIRM: // should not happen
 	case TRANS_CALL:
-		if (tone) {
-			/* ST detected during active call.
-			 * TIA/EIA-553-A 3.6.4: the (SAT,ST)=(0,1) status shall always
-			 * be treated as (0,0) -- an ST with no SAT behind it is not a
-			 * valid signaling event (interference, or a mobile that has
-			 * drifted off channel), so do not start flash/release timing
-			 * unless SAT is present. */
-			if (trans->sat_detected && trans->st_start_time == 0.0) {
-				/* Start timing the ST duration */
-				LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling Tone detected in active call - starting timer\n");
-				trans->st_start_time = get_time();
-				/* Schedule timer for Release condition (1.8s) */
-				osmo_timer_schedule(&trans->timer, ST_RELEASE_TIME);
-			}
-		} else {
-			/* ST Lost during active call */
-			if (trans->st_start_time != 0.0) {
-				double duration = st_length(amps, trans);
-
-				LOGP_CHAN(DAMPS, LOGL_DEBUG, "Signaling Tone duration: %.4f s\n", duration);
-				
-				trans->st_start_time = 0.0;
-				osmo_timer_del(&trans->timer);
-				
-				if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX && !trans->sat_detected) {
-					/* SAT before (at the start) and after: a flash of the phone on its channel */
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of a flash's length (%.4f s), no SAT at its end: not a flash, ignored\n", duration);
-				} else if (duration >= ST_FLASH_MIN && duration <= ST_FLASH_MAX) {
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Hook-Flash Detected (duration %.4f s) ***\n", duration);
-					/* what the flash does depends on its called address (flash_action()) */
-					trans->flash_pending = 1;
-					/* Start timer to auto-send Order 8 after ~1 second
-					 * This gives user time to dial digits on the mobile
-					 */
-					trans->flash_time = get_time();
-					osmo_timer_setup(&trans->flash_timer, flash_timer_callback, trans);
-					if (flash_test.on) {
-						/* TEST ONLY: the next delay of the list */
-						double d = (flash_test.next < flash_test.num) ? flash_test.delay[flash_test.next] : -1.0;
-
-						flash_test.flash_end = get_time();
-						flash_test.flashes++;
-						if (flash_test.next < flash_test.num)
-							flash_test.next++;
-						if (d < 0.0) {
-							osmo_timer_del(&trans->flash_timer);
-							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): no Order 8 (entry %d of %d)\n",
-								flash_test.flashes, duration, flash_test.next, flash_test.num);
-							/* no called address will come: the phone does not confirm the
-							 * flash, it does nothing (flash_answer_timeout()) */
-							trans->flash_pending = 0;
-							LOGP_CHAN(DAMPS, LOGL_NOTICE, "Flash not confirmed by the phone (no Send Called-Address): no action\n");
-						} else {
-							osmo_timer_schedule(&trans->flash_timer, (int)d, (int)((d - (int)d) * 1e6));
-							LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST flash #%d end (ST %.3f s): Order 8 in %.3f s (entry %d of %d)\n",
-								flash_test.flashes, duration, d, flash_test.next, flash_test.num);
-						}
-					} else {
-						osmo_timer_schedule(&trans->flash_timer, 1, 0);  /* 1 second delay */
-						LOGP_CHAN(DAMPS, LOGL_INFO, "Flash timer started - will send Order 8 in 1 second\n");
-					}
-				} else if (duration >= ST_RELEASE_MIN) {
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST Duration (%.4f s) > Flash Max - Interpreting as Release ***\n", duration);
-					mobile_released(amps, trans);
-					break;
-				} else if (duration > ST_FLASH_MAX) {
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST of %.4f s: neither a flash (%.2f-%.2f s) nor a release (from %.2f s), ignored\n",
-						duration, ST_FLASH_MIN, ST_FLASH_MAX, ST_RELEASE_MIN);
-				} else {
-					LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST Pulse too short (%.4f s) - ignored\n", duration);
-				}
-				/* the call goes on: an order that waited for the ST to end goes */
-				fvc_order_release_hold(amps, trans);
-			}
-		}
+		st_in_call(amps, trans, tone);
 		break;
 	case TRANS_CALL_RELEASE:
 	case TRANS_CALL_RELEASE_SEND:
-		/* The mobile confirms the Release order with ST held for 1.8 s, while ringing after 500 ms
-		 * without ST; the base station turns off the transmitter after that (TIA/EIA-553-A 3.6.4.3,
-		 * 3.6.4.4, p.100, p.102). So the end of a long ST is the confirmation; the end of the ringing
-		 * ST and short ST pulses are not. RELEASE_TIMER ends it, if the confirmation is not seen. */
-		if (tone) {
-			if (trans->st_start_time == 0.0)
-				trans->st_start_time = get_time();
-			break;
-		}
-		if (trans->st_start_time == 0.0 || st_length(amps, trans) < ST_RELEASE_CONFIRM_MIN) {
-			trans->st_start_time = 0.0;
-			break;
-		}
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Release confirmed by the mobile (ST %.1f s), turning off.\n", st_length(amps, trans));
-		trans->st_start_time = 0.0;
-		osmo_timer_del(&trans->timer);
-		if (trans->callref)
-			call_up_release(trans->callref, CAUSE_NORMAL);
-		destroy_transaction(trans);
-		amps_go_idle(amps);
+		st_in_release(amps, trans, tone);
 		break;
 	case TRANS_CALL_MT_ASSIGN_CONFIRM: // should not happen
 	case TRANS_CALL_MT_ALERT: // should not happen
@@ -1760,7 +1875,7 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 		 * - Mobile turns on ST for 500ms to confirm
 		 * - Mobile then enters "Waiting for Answer Task" with 65-second timer
 		 * - Mobile continues sending SAT
-		 * 
+		 *
 		 * After ST confirmation, we send Release to cleanly terminate.
 		 * This completes the silent page test successfully.
 		 */
@@ -1784,100 +1899,16 @@ void amps_rx_signaling_tone(amps_t *amps, int tone, double quality)
 		 * Per TIA/EIA-553-A Section 2.6.4.4:
 		 * - Mobile turns on ST for 50ms to confirm handoff
 		 * - Mobile then turns off transmitter and tunes to new channel
-		 * 
+		 *
 		 * After ST confirmation, we move the transaction to the new channel.
 		 * Note: Target channel was already prepared (made BUSY, transmitting SAT)
 		 * when the handoff command was issued.
 		 */
-		if (tone) {
-			sender_t *sender;
-			amps_t *target_vc = NULL;
-			int new_channel = trans->handoff_channel;
-			int old_channel = atoi(amps->sender.kanal);
-			
-			osmo_timer_del(&trans->timer);
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 3: ST confirmed, moving to channel %d\n", new_channel);
-			amps_control_confirmed(trans->min1, trans->min2, "handoff", "%d", new_channel);
-			
-			/* Find the target voice channel (it's already BUSY, so search by number) */
-			for (sender = sender_head; sender; sender = sender->next) {
-				if (atoi(sender->kanal) == new_channel) {
-					target_vc = (amps_t *) sender;
-					break;
-				}
-			}
-			
-			if (!target_vc) {
-				LOGP_CHAN(DAMPS, LOGL_ERROR, "Handoff FAILED: channel %d not found\n", new_channel);
-				/* Return to call state on current channel */
-				trans->chan = 0;
-				trans->handoff_channel = 0;
-				trans->handoff_scc = -1;
-				trans_new_state(trans, TRANS_CALL);
-				amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-				return;
-			}
-			
-			LOGP_CHAN(DAMPS, LOGL_INFO, "    Freeing old channel %d\n", old_channel);
-			
-			/* Move transaction to new channel BEFORE making old channel idle
-			 * This prevents the transaction from being destroyed when old channel goes idle
-			 */
-			unlink_transaction(trans);
-			link_transaction(trans, target_vc);
-			
-			/* Now make old channel idle (transaction is already moved) */
-			amps_go_idle(amps);
-			
-			LOGP(DAMPS, LOGL_INFO, "(chan %d) Handoff Step 4: Call active on new channel\n", new_channel);
-			/* Target channel is already BUSY (prepared during handoff initiation) */
-			
-			/* Clear handoff fields */
-			trans->chan = 0;
-			trans->handoff_channel = 0;
-			trans->handoff_scc = -1;
-			
-			/* Reset SAT detection state for new channel */
-			trans->sat_detected = 0;
-			
-			/* Return to call state on new channel */
-			trans_new_state(trans, TRANS_CALL);
-			amps_set_dsp_mode(target_vc, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-			
-			LOGP(DAMPS, LOGL_NOTICE, "(chan %d) <<< Handoff COMPLETE: %d -> %d\n", new_channel, old_channel, new_channel);
-		}
+		if (tone)
+			st_handoff_confirmed(amps, trans);
 		break;
 	case TRANS_CALL_MT_ANSWER_WAIT:
-		if (!tone) {
-			/* Per TIA/EIA-553-A: Answer is indicated by (SAT=1, ST=0) transition.
-			 * Only interpret ST loss as answer if SAT is present.
-			 * This prevents false answer detection from signal glitches or
-			 * non-compliant phones that briefly drop ST during alerting. */
-			if (trans->sat_detected) {
-				LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST LOST during MT_ANSWER_WAIT with SAT present - phone answered (callref=%d) ***\n", 
-					trans->callref);
-				osmo_timer_del(&trans->timer);
-				if (!trans->sat_detected)
-					osmo_timer_schedule(&trans->timer, SAT_TO1);
-				if (trans->maintenance) {
-					/* the call is up: the Maintenance order's waiting ends */
-					LOGP_CHAN(DAMPS, LOGL_INFO, "Answered after the Maintenance order: back to the call\n");
-					trans->maintenance = 0;
-				} else if (trans->recall)
-					recall_answered(amps, trans);
-				else
-					call_up_answer(trans->callref, amps_min2number(trans->min1, trans->min2));
-				trans_new_state(trans, TRANS_CALL);
-				fvc_order_resume(amps, trans, cut);
-			} else {
-				/* ST lost but SAT not detected - likely signal issue or non-compliant phone.
-				 * Keep waiting for answer. The ANSWER_TO timer will handle timeout. */
-				LOGP_CHAN(DAMPS, LOGL_NOTICE, "ST lost during MT_ANSWER_WAIT but SAT not detected - ignoring (callref=%d)\n",
-					trans->callref);
-			}
-		} else {
-			LOGP_CHAN(DAMPS, LOGL_DEBUG, "ST still present during MT_ANSWER_WAIT - phone still ringing (callref=%d)\n", trans->callref);
-		}
+		st_in_answer_wait(amps, trans, tone, cut);
 		break;
 	default:
 		LOGP_CHAN(DAMPS, LOGL_ERROR, "Signaling Tone without active call, please fix!\n");
@@ -2161,12 +2192,215 @@ void amps_rx_sat_mismatch(amps_t *amps, enum sat_state expected, enum sat_state 
 }
 
 
+/* the called address of a mobile in the conversation, its reply to Send Called-Address */
+static void recc_called_address(amps_t *amps, const char *dialing)
+{
+	transaction_t *trans = amps->trans_list;
+
+	if (flash_test.on)
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST called address '%s' (%.3f s after the last flash end)\n", dialing ? dialing : "", flash_test_since());
+	if (trans && trans_task_state(trans) == TRANS_CALL) {
+		/* the reply to Send Called-Address: the 5 s timer of the reply ends (with SAT
+		 * the timeout only logs, the call goes on) */
+		if (trans->state == TRANS_CALL && trans->o8_end != 0.0)
+			osmo_timer_del(&trans->timer);
+		called_address_rx(amps, trans, dialing);
+		return;
+	}
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, "Called address '%s' not acted on: the phone is not in the conversation (%s)\n",
+		dialing ? dialing : "", trans ? trans_short_state_name(trans->state) : "no transaction");
+}
+
+/* Act on the mobile's SDCC echo (TIA/EIA-553-A 3.6.3.1, p.80):
+ * the mobile retransmits the DCC/SDCC1/SDCC2 it received. A non-zero
+ * SDCC1/SDCC2 combination means the mobile supports SDCC; a zero
+ * combination means SDCC unused or unsupported. If this base is
+ * broadcasting a non-zero SDCC but the mobile echoes a DIFFERENT
+ * combination, the mobile is locked to a different base transmitter
+ * (color-code mismatch): it is logged. */
+static void recc_log_sdcc(amps_t *amps, uint8_t sdcc1, uint8_t sdcc2)
+{
+	int base_sdcc = (amps->si.filler.sdcc1 << 2) | amps->si.filler.sdcc2;
+	int ms_sdcc = (sdcc1 << 2) | sdcc2;
+	int ms_supports_sdcc = (ms_sdcc != 0);
+
+	if (base_sdcc != 0 || ms_sdcc != 0) {
+		LOGP_CHAN(DAMPS, LOGL_INFO, "SDCC: mobile echo SDCC1=%d SDCC2=%d -> %s; base broadcasts SDCC1=%d SDCC2=%d\n",
+			sdcc1, sdcc2, ms_supports_sdcc ? "SDCC-capable" : "no SDCC",
+			amps->si.filler.sdcc1, amps->si.filler.sdcc2);
+		if (base_sdcc != 0 && ms_sdcc != 0 && ms_sdcc != base_sdcc)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "SDCC mismatch: mobile echoed a different color-code combination than this base transmits -- the mobile may be reading another base station.\n");
+	}
+}
+
+/* a registration or a power down: it is acknowledged and the subscriber noted */
+static void recc_register(amps_t *amps, const char *callerid, uint8_t scm, uint8_t mpci, uint32_t esn, uint32_t min1, uint16_t min2, uint8_t msg_type, uint8_t ordq, uint8_t order)
+{
+	const char *carrier = NULL, *country = NULL, *national_number = NULL;
+	transaction_t *trans;
+	char ids[64];
+
+	if (amps_mpci_is_dualmode(mpci))
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, " -> Dual-mode (digital-capable) mobile; this base is analog-only, serving on analog.\n");
+	numbering(callerid, &carrier, &country, &national_number);
+	if (carrier)
+		LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home carrier: %s\n", carrier);
+	if (country)
+		LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home country: %s\n", country);
+	if (national_number)
+		LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home number: %s\n", national_number);
+	trans = create_transaction(amps, TRANS_REGISTER_ACK, min1, min2, esn, msg_type, ordq, order, 0);
+	if (!trans) {
+		LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
+		return;
+	}
+	console_inscription(callerid);
+	snprintf(ids, sizeof(ids), "esn=%s scm=%d mpci=%d", esn_to_string(esn), scm, mpci);
+	subscriber_heard(callerid, msg_type ? SUBSCRIBER_DEREGISTERED : SUBSCRIBER_REGISTERED,
+		msg_type ? "power down" : (ordq & 2) ? "autonomous" : "ordered", ids, amps->sender.kanal);
+}
+
+/* debug log: the transaction found for a mobile, or all of the channel if none */
+static void recc_log_search(amps_t *amps, transaction_t *trans)
+{
+	transaction_t *t_iter = amps->trans_list;
+	int count = 0;
+
+	/* DEBUG: Log search result */
+	if (trans) {
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Found transaction, state=%d MIN1=%u MIN2=%u\n",
+			trans->state, trans->min1, trans->min2);
+	} else {
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Transaction NOT found! Listing all transactions on this channel:\n");
+		while (t_iter) {
+			LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG:   Trans #%d: state=%d MIN1=%u MIN2=%u\n",
+				count++, t_iter->state, t_iter->min1, t_iter->min2);
+			t_iter = t_iter->next;
+		}
+		if (count == 0) {
+			LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG:   (no transactions on this channel)\n");
+		}
+	}
+}
+
+/* the access is refused with a release: of the mobile's transaction, or of a new one */
+static void recc_reject(amps_t *amps, transaction_t *trans, uint32_t min1, uint16_t min2, uint32_t esn)
+{
+	if (!trans) {
+		trans = create_transaction(amps, TRANS_CALL_REJECT, min1, min2, esn, 0, 0, 3, 0);
+		if (!trans) {
+			LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
+			return;
+		}
+	} else {
+		trans_new_state(trans, TRANS_CALL_REJECT);
+		trans->chan = 0;
+		trans->msg_type = 0;
+		trans->ordq = 0;
+		trans->order = 3;
+	}
+}
+
+/* an origination (with dialled digits) or the reply to a page */
+static void recc_access(amps_t *amps, const char *callerid, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t esn, uint32_t min1, uint16_t min2, const char *dialing)
+{
+	transaction_t *trans;
+	char esn_text[16];
+	amps_t *vc;
+
+	/* Check T field to distinguish Origination vs Paging Reply */
+	if (t == 1 && dialing) {
+		/* Mobile Origination (MO call) - T=1 with dialed digits */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Call %s -> %s (ESN = %s, %s, %s)\n", callerid, dialing, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
+	} else if (t == 0) {
+		/* Paging Reply (MT call) - T=0 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Paging reply %s (ESN = %s, %s, %s)\n", callerid, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
+	} else {
+		/* Unexpected: T=1 but no dialing digits */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "ORDER=0 with T=%d %s (ESN = %s, %s, %s)\n", t, dialing ? "with digits" : "without digits", esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
+	}
+	if (amps_mpci_is_dualmode(mpci))
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, " -> Dual-mode (digital-capable) mobile; this base is analog-only, serving on analog.\n");
+
+	/* DEBUG: Log transaction search details */
+	LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Searching for transaction with MIN1=%u MIN2=%u\n", min1, min2);
+
+	trans = search_transaction_number(amps, min1, min2);
+
+	recc_log_search(amps, trans);
+
+	/* For paging replies (T=0), transaction must exist */
+	if (t == 0 && !trans && !dialing) {
+		LOGP(DAMPS, LOGL_NOTICE, "Paging reply, but call is already gone, rejecting call\n");
+		recc_reject(amps, trans, min1, min2, esn);
+		return;
+	}
+	if (trans && dialing)
+		LOGP(DAMPS, LOGL_NOTICE, "There is already a transaction for this phone. Cloning?\n");
+
+	/* For MO calls (new transaction), use delayed channel assignment */
+	if (!trans && dialing) {
+		/* Delayed channel assignment - wait for network PROCEEDING before assigning voice channel.
+		 * This allows us to send Reorder/Intercept on FOCC if call fails early.
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "MO call to '%s' - waiting for network PROCEEDING\n", dialing);
+		trans = create_transaction(amps, TRANS_CALL_MO_WAIT_PROCEED, min1, min2, esn, 0, 0, 0, 0);
+		if (!trans) {
+			LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
+			return;
+		}
+		strncpy(trans->dialing, dialing, sizeof(trans->dialing) - 1);
+
+		/* Setup call to network immediately */
+		sprintf(esn_text, "%u", esn);
+		LOGP(DAMPS, LOGL_INFO, "Setup call to network (waiting for PROCEEDING).\n");
+		trans->callref = call_up_setup(callerid, dialing, OSMO_CC_NETWORK_AMPS_ESN, esn_text);
+
+		/* Start timeout timer (per TIA/EIA-553-A, max 5 seconds) */
+		osmo_timer_schedule(&trans->timer, network_timeout, 0);
+	} else if (!trans) {
+		/* Paging reply or other - need voice channel */
+		vc = search_free_vc();
+		if (!vc) {
+			LOGP(DAMPS, LOGL_NOTICE, "No free channel, rejecting call\n");
+			recc_reject(amps, trans, min1, min2, esn);
+			return;
+		}
+		/* This shouldn't happen - paging reply without transaction */
+		LOGP(DAMPS, LOGL_ERROR, "Unexpected: no transaction for non-MO call\n");
+		return;
+	} else {
+		/* Existing transaction - paging reply or silent page reply */
+		/* Need to find a voice channel for these */
+		vc = search_free_vc();
+		if (!vc) {
+			LOGP(DAMPS, LOGL_NOTICE, "No free channel for paging reply, rejecting\n");
+			recc_reject(amps, trans, min1, min2, esn);
+			return;
+		}
+		/* Check if this is a silent page reply */
+		if (trans->state == TRANS_SILENT_PAGE_REPLY) {
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: page reply received, assigning voice channel\n");
+			trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN);
+			trans->chan = atoi(vc->sender.kanal);
+		} else {
+			trans_new_state(trans, TRANS_CALL_MT_ASSIGN);
+			trans->chan = atoi(vc->sender.kanal);
+		}
+	}
+	/* if we support DTX and also the phone does, we set DTX state of transaction */
+	if (amps->si.word2.dtx) {
+		if ((scm & 4)) {
+			LOGP(DAMPS, LOGL_INFO, " -> Use DTX for this call\n");
+			trans->dtx = 1;
+		} else
+			LOGP(DAMPS, LOGL_INFO, " -> Requested DTX, but not supported by phone\n");
+	}
+}
+
 void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t esn, uint32_t min1, uint16_t min2, uint8_t msg_type, uint8_t ordq, uint8_t order, const char *dialing, uint8_t mspc, uint8_t mscap, uint8_t sdcc1, uint8_t sdcc2)
 {
-	amps_t *vc;
-	transaction_t *trans;
 	const char *callerid = amps_min2number(min1, min2);
-	const char *carrier = NULL, *country = NULL, *national_number = NULL;
 
 	/* Special handling for RVC Called Address response (Order 8 response)
 	 * This is received on voice channel (STATE_BUSY) when we requested digits.
@@ -2175,19 +2409,7 @@ void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t e
 	 * so the response is handled asynchronously here.
 	 */
 	if (amps->state == STATE_BUSY && t == 0) {
-		trans = amps->trans_list;
-		if (flash_test.on)
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST called address '%s' (%.3f s after the last flash end)\n", dialing ? dialing : "", flash_test_since());
-		if (trans && trans_task_state(trans) == TRANS_CALL) {
-			/* the reply to Send Called-Address: the 5 s timer of the reply ends (with SAT
-			 * the timeout only logs, the call goes on) */
-			if (trans->state == TRANS_CALL && trans->o8_end != 0.0)
-				osmo_timer_del(&trans->timer);
-			called_address_rx(amps, trans, dialing);
-			return;
-		}
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Called address '%s' not acted on: the phone is not in the conversation (%s)\n",
-			dialing ? dialing : "", trans ? trans_short_state_name(trans->state) : "no transaction");
+		recc_called_address(amps, dialing);
 		return;
 	}
 
@@ -2204,26 +2426,7 @@ void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t e
 			mspc, ie_mspc(mspc), mscap, ie_mscap(mscap));
 	}
 
-	/* Act on the mobile's SDCC echo (TIA/EIA-553-A 3.6.3.1, p.80):
-	 * the mobile retransmits the DCC/SDCC1/SDCC2 it received. A non-zero
-	 * SDCC1/SDCC2 combination means the mobile supports SDCC; a zero
-	 * combination means SDCC unused or unsupported. If this base is
-	 * broadcasting a non-zero SDCC but the mobile echoes a DIFFERENT
-	 * combination, the mobile is locked to a different base transmitter
-	 * (color-code mismatch) -- surface it rather than silently proceeding. */
-	{
-		int base_sdcc = (amps->si.filler.sdcc1 << 2) | amps->si.filler.sdcc2;
-		int ms_sdcc = (sdcc1 << 2) | sdcc2;
-		int ms_supports_sdcc = (ms_sdcc != 0);
-
-		if (base_sdcc != 0 || ms_sdcc != 0) {
-			LOGP_CHAN(DAMPS, LOGL_INFO, "SDCC: mobile echo SDCC1=%d SDCC2=%d -> %s; base broadcasts SDCC1=%d SDCC2=%d\n",
-				sdcc1, sdcc2, ms_supports_sdcc ? "SDCC-capable" : "no SDCC",
-				amps->si.filler.sdcc1, amps->si.filler.sdcc2);
-			if (base_sdcc != 0 && ms_sdcc != 0 && ms_sdcc != base_sdcc)
-				LOGP_CHAN(DAMPS, LOGL_NOTICE, "SDCC mismatch: mobile echoed a different color-code combination than this base transmits -- the mobile may be reading another base station.\n");
-		}
-	}
+	recc_log_sdcc(amps, sdcc1, sdcc2);
 
 	/* Authentication (TIA/EIA-553-A 2.3.12) -- SCAFFOLD / DECODE-ONLY.
 	 * We cannot implement authentication properly (no CAVE), so by default
@@ -2265,32 +2468,10 @@ void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t e
 		const char *human_readable = (ordq & 2) ? "Phone registering on its own (power-up, timer, location change)" : "Network requested the phone to register";
 		const char *human_reachable = (ordq & 1) ? " Phone wants to receive incoming calls (normal)" : "Phone registers but doesn't want to be reachable (privacy)";
 		reg_type = auto_type;
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Registration (%s, %s, ORDQ=%d) %s (ESN = %s, %s, %s)%s\n", 
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Registration (%s, %s, ORDQ=%d) %s (ESN = %s, %s, %s)%s\n",
 			reg_type, whereabouts, ordq, callerid, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci), (mspc || mscap) ? " +PCI" : "");
 		LOGP_CHAN(DAMPS, LOGL_INFO, " -> %s, %s\n", human_readable, human_reachable);
-_register:
-		if (amps_mpci_is_dualmode(mpci))
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, " -> Dual-mode (digital-capable) mobile; this base is analog-only, serving on analog.\n");
-		numbering(callerid, &carrier, &country, &national_number);
-		if (carrier)
-			LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home carrier: %s\n", carrier);
-		if (country)
-			LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home country: %s\n", country);
-		if (national_number)
-			LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home number: %s\n", national_number);
-		trans = create_transaction(amps, TRANS_REGISTER_ACK, min1, min2, esn, msg_type, ordq, order, 0);
-		if (!trans) {
-			LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
-			return;
-		}
-		console_inscription(callerid);
-		{
-			char ids[64];
-
-			snprintf(ids, sizeof(ids), "esn=%s scm=%d mpci=%d", esn_to_string(esn), scm, mpci);
-			subscriber_heard(callerid, msg_type ? SUBSCRIBER_DEREGISTERED : SUBSCRIBER_REGISTERED,
-				msg_type ? "power down" : (ordq & 2) ? "autonomous" : "ordered", ids, amps->sender.kanal);
-		}
+		recc_register(amps, callerid, scm, mpci, esn, min1, min2, msg_type, ordq, order);
 	} else
 	if (order == 13 && ordq == 3 && msg_type == 1) {
 		/* Per TIA/EIA-553-A Table 3.7.1-1:
@@ -2300,130 +2481,10 @@ _register:
 		 */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Registration (Power-Down, Autonomous, ORDQ=3, MSG_TYPE=1) %s (ESN = %s, %s, %s)\n", callerid, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
 		LOGP_CHAN(DAMPS, LOGL_INFO, " -> phone shutting down, no longer reachable\n");
-		goto _register;
+		recc_register(amps, callerid, scm, mpci, esn, min1, min2, msg_type, ordq, order);
 	} else
 	if (order == 0 && ordq == 0 && msg_type == 0) {
-		/* Check T field to distinguish Origination vs Paging Reply */
-		if (t == 1 && dialing) {
-			/* Mobile Origination (MO call) - T=1 with dialed digits */
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Call %s -> %s (ESN = %s, %s, %s)\n", callerid, dialing, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
-		} else if (t == 0) {
-			/* Paging Reply (MT call) - T=0 */
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Paging reply %s (ESN = %s, %s, %s)\n", callerid, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
-		} else {
-			/* Unexpected: T=1 but no dialing digits */
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "ORDER=0 with T=%d %s (ESN = %s, %s, %s)\n", t, dialing ? "with digits" : "without digits", esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
-		}
-		if (amps_mpci_is_dualmode(mpci))
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, " -> Dual-mode (digital-capable) mobile; this base is analog-only, serving on analog.\n");
-		
-		/* DEBUG: Log transaction search details */
-		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Searching for transaction with MIN1=%u MIN2=%u\n", min1, min2);
-		
-		trans = search_transaction_number(amps, min1, min2);
-		
-		/* DEBUG: Log search result */
-		if (trans) {
-			LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Found transaction, state=%d MIN1=%u MIN2=%u\n", 
-				trans->state, trans->min1, trans->min2);
-		} else {
-			LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Transaction NOT found! Listing all transactions on this channel:\n");
-			transaction_t *t_iter = amps->trans_list;
-			int count = 0;
-			while (t_iter) {
-				LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG:   Trans #%d: state=%d MIN1=%u MIN2=%u\n", 
-					count++, t_iter->state, t_iter->min1, t_iter->min2);
-				t_iter = t_iter->next;
-			}
-			if (count == 0) {
-				LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG:   (no transactions on this channel)\n");
-			}
-		}
-		
-		/* For paging replies (T=0), transaction must exist */
-		if (t == 0 && !trans && !dialing) {
-			LOGP(DAMPS, LOGL_NOTICE, "Paging reply, but call is already gone, rejecting call\n");
-			goto reject;
-		}
-		if (trans && dialing)
-			LOGP(DAMPS, LOGL_NOTICE, "There is already a transaction for this phone. Cloning?\n");
-		
-		/* For MO calls (new transaction), use delayed channel assignment */
-		if (!trans && dialing) {
-			/* Delayed channel assignment - wait for network PROCEEDING before assigning voice channel.
-			 * This allows us to send Reorder/Intercept on FOCC if call fails early.
-			 */
-			LOGP_CHAN(DAMPS, LOGL_INFO, "MO call to '%s' - waiting for network PROCEEDING\n", dialing);
-			trans = create_transaction(amps, TRANS_CALL_MO_WAIT_PROCEED, min1, min2, esn, 0, 0, 0, 0);
-			if (!trans) {
-				LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
-				return;
-			}
-			strncpy(trans->dialing, dialing, sizeof(trans->dialing) - 1);
-			
-			/* Setup call to network immediately */
-			char esn_text[16];
-			sprintf(esn_text, "%u", esn);
-			LOGP(DAMPS, LOGL_INFO, "Setup call to network (waiting for PROCEEDING).\n");
-			trans->callref = call_up_setup(callerid, dialing, OSMO_CC_NETWORK_AMPS_ESN, esn_text);
-			
-			/* Start timeout timer (per TIA/EIA-553-A, max 5 seconds) */
-			osmo_timer_schedule(&trans->timer, network_timeout, 0);
-		} else if (!trans) {
-			/* Paging reply or other - need voice channel */
-			vc = search_free_vc();
-			if (!vc) {
-				LOGP(DAMPS, LOGL_NOTICE, "No free channel, rejecting call\n");
-reject:
-				if (!trans) {
-					trans = create_transaction(amps, TRANS_CALL_REJECT, min1, min2, esn, 0, 0, 3, 0);
-					if (!trans) {
-						LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
-						return;
-					}
-				} else {
-					trans_new_state(trans, TRANS_CALL_REJECT);
-					trans->chan = 0;
-					trans->msg_type = 0;
-					trans->ordq = 0;
-					trans->order = 3;
-				}
-				return;
-			}
-			/* This shouldn't happen - paging reply without transaction */
-			LOGP(DAMPS, LOGL_ERROR, "Unexpected: no transaction for non-MO call\n");
-			return;
-		} else {
-			/* Existing transaction - paging reply or silent page reply */
-			/* Need to find a voice channel for these */
-			vc = search_free_vc();
-			if (!vc) {
-				LOGP(DAMPS, LOGL_NOTICE, "No free channel for paging reply, rejecting\n");
-				trans_new_state(trans, TRANS_CALL_REJECT);
-				trans->chan = 0;
-				trans->msg_type = 0;
-				trans->ordq = 0;
-				trans->order = 3;
-				return;
-			}
-			/* Check if this is a silent page reply */
-			if (trans->state == TRANS_SILENT_PAGE_REPLY) {
-				LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: page reply received, assigning voice channel\n");
-				trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN);
-				trans->chan = atoi(vc->sender.kanal);
-			} else {
-				trans_new_state(trans, TRANS_CALL_MT_ASSIGN);
-				trans->chan = atoi(vc->sender.kanal);
-			}
-		}
-		/* if we support DTX and also the phone does, we set DTX state of transaction */
-		if (amps->si.word2.dtx) {
-			if ((scm & 4)) {
-				LOGP(DAMPS, LOGL_INFO, " -> Use DTX for this call\n");
-				trans->dtx = 1;
-			} else
-				LOGP(DAMPS, LOGL_INFO, " -> Requested DTX, but not supported by phone\n");
-		}
+		recc_access(amps, callerid, t, scm, mpci, esn, min1, min2, dialing);
 	} else
 	if (order == 7 && ordq == 0 && msg_type == 0) {
 		/* Audit Order Confirmation - mobile confirms it's still present */
@@ -5191,6 +5252,125 @@ int amps_directed_retry(const char *number, int *channels, int num_channels, int
 	return 0;
 }
 
+/* the channels offered by a Directed Retry */
+struct rescan_list {
+	int system_a;	/* serving-system status enabled (System A) */
+	int firstcha;	/* FIRSTCHA of the serving system */
+	int exclude;	/* channel that is not offered */
+	int chan[6];	/* channel numbers */
+	int chanpos[6];	/* their positions (CHANPOS, 1..127) */
+	int num;
+};
+
+static int rescan_listed(const struct rescan_list *list, int chan)
+{
+	int i;
+
+	for (i = 0; i < list->num; i++) {
+		if (list->chan[i] == chan)
+			return 1;
+	}
+	return 0;
+}
+
+/* add a channel, if it is not the excluded one and its position can be coded; returns 1 if added */
+static int rescan_add(struct rescan_list *list, int chan, const char *kind)
+{
+	int pos;
+
+	if (chan == list->exclude) {
+		LOGP(DAMPS, LOGL_NOTICE, "  Channel %d (%s) - SKIPPED (excluded)\n", chan, kind);
+		return 0;
+	}
+	pos = list->system_a ? (list->firstcha + 1 - chan) : (chan - list->firstcha + 1);
+	if (pos < 1 || pos > 127)
+		return 0;
+	list->chan[list->num] = chan;
+	list->chanpos[list->num] = pos;
+	LOGP(DAMPS, LOGL_NOTICE, "  [%d] Channel %d (%s) -> CHANPOS %d\n", list->num + 1, chan, kind, pos);
+	list->num++;
+	return 1;
+}
+
+/* the system of the control channel sets FIRSTCHA, the direction of CHANPOS and the range of the
+ * dedicated control channels; returns 0, or -1 if the channel is in neither system */
+static int rescan_system(amps_t *cc_amps, struct rescan_list *list, int *cc_start, int *cc_end)
+{
+	int first_cc_chan = atoi(cc_amps->sender.kanal);
+	const char *band = amps_channel2band(first_cc_chan);
+
+	/* FIRSTCHA and the CHANPOS direction (553-A: control channel boundaries PDF p.55 [39];
+	 * directed retry's channels p.67 [51]):
+	 * the serving-system status is enabled on System A, disabled on System B (it is the system,
+	 * not the serial number bit S). FIRSTCHA: the first dedicated control channel, A 333 (834.990 MHz) / B 334
+	 * (835.020 MHz), with CPA = 0 moved past the N paging channels (A: - N, B: + N). The
+	 * phone's channel: A FIRSTCHA + 1 - CHANPOS, B FIRSTCHA - 1 + CHANPOS. */
+	if (band[0] == 'A') {
+		*cc_start = 313;
+		*cc_end = 333;
+		list->system_a = 1;
+		list->firstcha = 333 - ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
+		LOGP(DAMPS, LOGL_NOTICE, "System A (serving-system status enabled), FIRSTCHA=%d (CPA %d, N %d)\n",
+			list->firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
+	} else if (band[0] == 'B') {
+		*cc_start = 334;
+		*cc_end = 354;
+		list->system_a = 0;
+		list->firstcha = 334 + ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
+		LOGP(DAMPS, LOGL_NOTICE, "System B (serving-system status disabled), FIRSTCHA=%d (CPA %d, N %d)\n",
+			list->firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
+	} else {
+		LOGP(DAMPS, LOGL_ERROR, "Rescan: unknown band '%s' for channel %d\n", band, first_cc_chan);
+		return -1;
+	}
+	return 0;
+}
+
+/* priority 1 and 2: the configured control channels, then the combined ones */
+static void rescan_add_configured(struct rescan_list *list)
+{
+	sender_t *sender;
+	amps_t *amps;
+	int chan, added_combined = 0;
+
+	LOGP(DAMPS, LOGL_NOTICE, "Priority 1: Configured CC channels:\n");
+	for (sender = sender_head; sender && list->num < 6; sender = sender->next) {
+		amps = (amps_t *) sender;
+		if (amps->chan_type == CHAN_TYPE_CC)
+			rescan_add(list, atoi(amps->sender.kanal), "CC");
+	}
+	if (list->num == 0)
+		LOGP(DAMPS, LOGL_NOTICE, "  (none configured)\n");
+
+	LOGP(DAMPS, LOGL_NOTICE, "Priority 2: Configured combined CC+PC channels:\n");
+	for (sender = sender_head; sender && list->num < 6; sender = sender->next) {
+		amps = (amps_t *) sender;
+		if (amps->chan_type != CHAN_TYPE_CC_PC && amps->chan_type != CHAN_TYPE_CC_PC_VC)
+			continue;
+		chan = atoi(amps->sender.kanal);
+		if (rescan_listed(list, chan))
+			continue;
+		added_combined += rescan_add(list, chan, amps->chan_type == CHAN_TYPE_CC_PC ? "CC+PC" : "CC+PC+VC");
+	}
+	if (added_combined == 0)
+		LOGP(DAMPS, LOGL_NOTICE, "  (none configured)\n");
+}
+
+/* priority 3: the free places are filled from the range of the dedicated control channels */
+static void rescan_add_dedicated(struct rescan_list *list, int cc_start, int cc_end)
+{
+	int chan, added_dedicated = 0;
+
+	LOGP(DAMPS, LOGL_NOTICE, "Priority 3: Dedicated CC range (%d-%d):\n", cc_start, cc_end);
+	for (chan = cc_start; chan <= cc_end && list->num < 6; chan++) {
+		if (rescan_listed(list, chan))
+			continue;
+		added_dedicated += rescan_add(list, chan, "dedicated CC");
+	}
+	if (added_dedicated == 0)
+		LOGP(DAMPS, LOGL_NOTICE, "  (none added - slots full or out of range)\n");
+}
+
 /*
  * Send Rescan Order - Directed Retry with automatic CHANPOS calculation
  *
@@ -5220,15 +5400,10 @@ int amps_rescan(const char *number)
 	transaction_t *trans = NULL;
 	uint32_t min1;
 	uint16_t min2;
-	int s_bit = 0;  /* serving-system status: enabled = System A (553-A PDF p.55 [39]) */
-	int firstcha = 0;
-	int chanpos[6];
-	int added_channels[6];  /* Track which channels we've added */
-	int num_channels = 0;
-	int i, pos, chan;
-	const char *band;
+	struct rescan_list list;
 	int cc_start, cc_end;
-	int current_channel = 0;  /* Channel to exclude (either from transaction or sending CC) */
+
+	memset(&list, 0, sizeof(list));
 
 	/* Convert number to MIN to find the mobile's current channel */
 	if (amps_number2min(number, &min1, &min2) < 0) {
@@ -5241,7 +5416,7 @@ int amps_rescan(const char *number)
 		amps = (amps_t *) sender;
 		trans = search_transaction_number(amps, min1, min2);
 		if (trans) {
-			current_channel = atoi(trans->amps->sender.kanal);
+			list.exclude = atoi(trans->amps->sender.kanal);
 			break;
 		}
 	}
@@ -5249,7 +5424,7 @@ int amps_rescan(const char *number)
 	/* Find a control channel to get system parameters (and to send from) */
 	for (sender = sender_head; sender; sender = sender->next) {
 		amps = (amps_t *) sender;
-		if (amps->chan_type == CHAN_TYPE_CC || 
+		if (amps->chan_type == CHAN_TYPE_CC ||
 		    amps->chan_type == CHAN_TYPE_CC_PC ||
 		    amps->chan_type == CHAN_TYPE_CC_PC_VC) {
 			cc_amps = amps;
@@ -5264,157 +5439,33 @@ int amps_rescan(const char *number)
 
 	/* If no active transaction, exclude the CC we'll be sending from
 	 * (the mobile is likely monitoring this channel after registration) */
-	if (!current_channel) {
-		current_channel = atoi(cc_amps->sender.kanal);
-	}
+	if (!list.exclude)
+		list.exclude = atoi(cc_amps->sender.kanal);
 
-	/* Determine which band/system we're on from first CC */
-	int first_cc_chan = atoi(cc_amps->sender.kanal);
-	band = amps_channel2band(first_cc_chan);
-	
 	LOGP(DAMPS, LOGL_NOTICE, "=== Rescan Analysis for '%s' ===\n", number);
-	LOGP(DAMPS, LOGL_NOTICE, "Excluding channel %d (current/sending CC)\n", current_channel);
+	LOGP(DAMPS, LOGL_NOTICE, "Excluding channel %d (current/sending CC)\n", list.exclude);
 
-	/* FIRSTCHA and the CHANPOS direction (553-A: control channel boundaries PDF p.55 [39];
-	 * directed retry's channels p.67 [51]):
-	 * the serving-system status is enabled on System A, disabled on System B (not the serial
-	 * number bit S: that was used before, so CHANPOS ran the wrong way whenever S did not match
-	 * the system). FIRSTCHA: the first dedicated control channel, A 333 (834.990 MHz) / B 334
-	 * (835.020 MHz), with CPA = 0 moved past the N paging channels (A: - N, B: + N). The
-	 * phone's channel: A FIRSTCHA + 1 - CHANPOS, B FIRSTCHA - 1 + CHANPOS. */
-	if (band[0] == 'A') {
-		cc_start = 313;
-		cc_end = 333;
-		s_bit = 1;
-		firstcha = 333 - ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
-		LOGP(DAMPS, LOGL_NOTICE, "System A (serving-system status enabled), FIRSTCHA=%d (CPA %d, N %d)\n",
-			firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
-	} else if (band[0] == 'B') {
-		cc_start = 334;
-		cc_end = 354;
-		s_bit = 0;
-		firstcha = 334 + ((cc_amps->si.word2.cpa) ? 0 : cc_amps->si.word2.n_1 + 1);
-		LOGP(DAMPS, LOGL_NOTICE, "System B (serving-system status disabled), FIRSTCHA=%d (CPA %d, N %d)\n",
-			firstcha, cc_amps->si.word2.cpa, cc_amps->si.word2.n_1 + 1);
-	} else {
-		LOGP(DAMPS, LOGL_ERROR, "Rescan: unknown band '%s' for channel %d\n", band, first_cc_chan);
+	if (rescan_system(cc_amps, &list, &cc_start, &cc_end) < 0)
 		return -CAUSE_INVALNUMBER;
-	}
 
-	LOGP(DAMPS, LOGL_NOTICE, "CHANPOS formula: %s\n", 
-		s_bit ? "CHANPOS = FIRSTCHA + 1 - Channel" : "CHANPOS = Channel - FIRSTCHA + 1");
+	LOGP(DAMPS, LOGL_NOTICE, "CHANPOS formula: %s\n",
+		list.system_a ? "CHANPOS = FIRSTCHA + 1 - Channel" : "CHANPOS = Channel - FIRSTCHA + 1");
 	LOGP(DAMPS, LOGL_NOTICE, "---\n");
 
-	/* Helper macro to calculate CHANPOS */
-	#define CALC_CHANPOS(ch) (s_bit ? (firstcha + 1 - (ch)) : ((ch) - firstcha + 1))
+	rescan_add_configured(&list);
+	rescan_add_dedicated(&list, cc_start, cc_end);
 
-	/* Priority 1: Add all configured CC (pure control) channels */
-	LOGP(DAMPS, LOGL_NOTICE, "Priority 1: Configured CC channels:\n");
-	for (sender = sender_head; sender && num_channels < 6; sender = sender->next) {
-		amps = (amps_t *) sender;
-		if (amps->chan_type == CHAN_TYPE_CC) {
-			chan = atoi(amps->sender.kanal);
-			/* Skip current channel */
-			if (chan == current_channel) {
-				LOGP(DAMPS, LOGL_NOTICE, "  Channel %d (CC) - SKIPPED (excluded)\n", chan);
-				continue;
-			}
-			pos = CALC_CHANPOS(chan);
-			if (pos >= 1 && pos <= 127) {
-				added_channels[num_channels] = chan;
-				chanpos[num_channels] = pos;
-				LOGP(DAMPS, LOGL_NOTICE, "  [%d] Channel %d (CC) -> CHANPOS %d\n", 
-					num_channels + 1, chan, pos);
-				num_channels++;
-			}
-		}
-	}
-	if (num_channels == 0)
-		LOGP(DAMPS, LOGL_NOTICE, "  (none configured)\n");
-
-	/* Priority 2: Add all configured CC_PC and CC_PC_VC (combined) channels */
-	LOGP(DAMPS, LOGL_NOTICE, "Priority 2: Configured combined CC+PC channels:\n");
-	int added_combined = 0;
-	for (sender = sender_head; sender && num_channels < 6; sender = sender->next) {
-		amps = (amps_t *) sender;
-		if (amps->chan_type == CHAN_TYPE_CC_PC || amps->chan_type == CHAN_TYPE_CC_PC_VC) {
-			chan = atoi(amps->sender.kanal);
-			/* Skip current channel */
-			if (chan == current_channel) {
-				LOGP(DAMPS, LOGL_NOTICE, "  Channel %d (%s) - SKIPPED (excluded)\n", 
-					chan, amps->chan_type == CHAN_TYPE_CC_PC ? "CC+PC" : "CC+PC+VC");
-				continue;
-			}
-			/* Check if already added */
-			int already = 0;
-			for (i = 0; i < num_channels; i++) {
-				if (added_channels[i] == chan) {
-					already = 1;
-					break;
-				}
-			}
-			if (already) continue;
-			
-			pos = CALC_CHANPOS(chan);
-			if (pos >= 1 && pos <= 127) {
-				added_channels[num_channels] = chan;
-				chanpos[num_channels] = pos;
-				LOGP(DAMPS, LOGL_NOTICE, "  [%d] Channel %d (%s) -> CHANPOS %d\n", 
-					num_channels + 1, chan, 
-					amps->chan_type == CHAN_TYPE_CC_PC ? "CC+PC" : "CC+PC+VC", pos);
-				num_channels++;
-				added_combined++;
-			}
-		}
-	}
-	if (added_combined == 0)
-		LOGP(DAMPS, LOGL_NOTICE, "  (none configured)\n");
-
-	/* Priority 3: Fill remaining slots with dedicated CC range */
-	LOGP(DAMPS, LOGL_NOTICE, "Priority 3: Dedicated CC range (%d-%d):\n", cc_start, cc_end);
-	int added_dedicated = 0;
-	for (i = cc_start; i <= cc_end && num_channels < 6; i++) {
-		/* Skip current channel */
-		if (i == current_channel) {
-			LOGP(DAMPS, LOGL_NOTICE, "  Channel %d (dedicated CC) - SKIPPED (excluded)\n", i);
-			continue;
-		}
-		/* Check if already added */
-		int already = 0;
-		for (int j = 0; j < num_channels; j++) {
-			if (added_channels[j] == i) {
-				already = 1;
-				break;
-			}
-		}
-		if (already) continue;
-		
-		pos = CALC_CHANPOS(i);
-		if (pos >= 1 && pos <= 127) {
-			added_channels[num_channels] = i;
-			chanpos[num_channels] = pos;
-			LOGP(DAMPS, LOGL_NOTICE, "  [%d] Channel %d (dedicated CC) -> CHANPOS %d\n", 
-				num_channels + 1, i, pos);
-			num_channels++;
-			added_dedicated++;
-		}
-	}
-	if (added_dedicated == 0)
-		LOGP(DAMPS, LOGL_NOTICE, "  (none added - slots full or out of range)\n");
-
-	#undef CALC_CHANPOS
-
-	if (num_channels == 0) {
+	if (list.num == 0) {
 		LOGP(DAMPS, LOGL_ERROR, "Rescan: no valid channels found for Directed Retry\n");
 		return -CAUSE_NOCHANNEL;
 	}
 
 	LOGP(DAMPS, LOGL_NOTICE, "---\n");
-	LOGP(DAMPS, LOGL_NOTICE, "Sending Directed Retry with %d channel(s)\n", num_channels);
+	LOGP(DAMPS, LOGL_NOTICE, "Sending Directed Retry with %d channel(s)\n", list.num);
 	LOGP(DAMPS, LOGL_NOTICE, "=================================\n");
 
 	/* Call amps_directed_retry with calculated CHANPOS values */
-	return amps_directed_retry(number, chanpos, num_channels, 0);  /* not last try */
+	return amps_directed_retry(number, list.chanpos, list.num, 0);  /* not last try */
 }
 
 /*
@@ -5601,12 +5652,10 @@ static void flash_timer_callback(void *data)
 }
 
 /* Timeout handling */
-void transaction_timeout(void *data)
+/* a timeout while a call is set up: the network, the page, the first SAT on the voice channel.
+ * Returns 0 if the task of the mobile is none of these. */
+static int timeout_setup(amps_t *amps, transaction_t *trans)
 {
-	transaction_t *trans = data;
-	amps_t *amps = trans->amps;
-
-	/* the timers of the task go on during an FVC order (the alert, the answer, the fade) */
 	switch (trans_task_state(trans)) {
 	case TRANS_CALL_MO_WAIT_PROCEED:
 		/* Network didn't respond with PROCEEDING within timeout
@@ -5614,97 +5663,21 @@ void transaction_timeout(void *data)
 		 * We use 4 seconds with safety margin
 		 */
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Network timeout waiting for PROCEEDING (4s), sending Reorder\n");
-		{
-			const char *number = amps_min2number(trans->min1, trans->min2);
-			/* Release call towards network if callref exists */
-			if (trans->callref) {
-				call_up_release(trans->callref, CAUSE_TEMPFAIL);
-				trans->callref = 0;
-			}
-			/* Send Reorder on FOCC - phone will play fast busy and return to idle */
-			amps_reorder(number);
+		/* Release call towards network if callref exists */
+		if (trans->callref) {
+			call_up_release(trans->callref, CAUSE_TEMPFAIL);
+			trans->callref = 0;
 		}
-		break;
+		/* Send Reorder on FOCC - phone will play fast busy and return to idle */
+		amps_reorder(amps_min2number(trans->min1, trans->min2));
+		return 1;
 	case TRANS_CALL_MO_ASSIGN_CONFIRM:
 	case TRANS_CALL_MT_ASSIGN_CONFIRM:
 		/* (timer.timeout is the time it ran out, not its duration) */
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds not receiving initial SAT signal.\n", SAT_TO1_S);
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Release call towards network.\n");
 		amps_release(amps->trans_list, CAUSE_TEMPFAIL);
-		break;
-	case TRANS_CALL:
-		/* Check if this is ST Release timeout */
-		if (trans->st_start_time != 0.0) {
-			/* the ST timer is only started with SAT present, and a
-			 * SAT loss does not rearm a pending timer, so a pending
-			 * ST timing means this is the ST timer, not the fade one */
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Signaling Tone held longer than a flash - Releasing call ***\n");
-			trans->st_start_time = 0.0;
-			/* Release call */
-			mobile_released(amps, trans);
-			break;
-		}
-		/* With SAT present it is not the fade timer but the wait for
-		 * the reply to an order sent during the call (e.g. Send
-		 * Called-Address after a flash): no reply, the call goes on */
-		if (trans->sat_detected) {
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "No reply from the mobile to the order sent during the call, the call continues.\n");
-			break;
-		}
-		/* Otherwise this is SAT timeout */
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Release call towards network.\n");
-		amps_release(amps->trans_list, CAUSE_TEMPFAIL);
-		break;
-	case TRANS_CALL_RELEASE:
-	case TRANS_CALL_RELEASE_SEND:
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Release timeout, destroying transaction\n");
-		destroy_transaction(trans);
-		amps_go_idle(amps);
-		break;
-	case TRANS_CALL_MT_ALERT_SEND:
-	case TRANS_CALL_MT_ALERT_CONFIRM:
-		if (trans->alert_retry++ == ALERT_TRIES) {
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Phone does not respond to alert order, destroying transaction\n");
-			amps_release(trans, CAUSE_TEMPFAIL);
-		} else {
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Phone does not respond to alert order, retrying\n");
-			/* an order being sent goes again after the alert */
-			if (fvc_order_of(trans->state) != TRANS_NULL)
-				trans->pending_order = fvc_order_of(trans->state);
-			trans_new_state(trans, TRANS_CALL_MT_ALERT);
-			amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
-		}
-		break;
-	case TRANS_CALL_MT_ANSWER_WAIT:
-		if (trans->maintenance)
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "No answer after the Maintenance order: the phone turns its transmitter off "
-				  "(its alert timer, 553-A 2.6.4.3.2), releasing the call\n");
-		else
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Alerting timeout, destroying transaction\n");
-		amps_release(trans, CAUSE_NOANSWER);
-		break;
-	case TRANS_CALL_MAINTENANCE_SEND:
-		/* the fade timer (SAT lost) or no confirmation (no signaling tone) */
-		if (trans->sat_fade_armed && !trans->sat_detected) {
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
-			amps_release(trans, CAUSE_TEMPFAIL);
-			break;
-		}
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Maintenance order not confirmed (no signaling tone): back to the call\n");
-		amps_control_failed(trans->min1, trans->min2, "maintenance", "no signaling tone");
-		trans_new_state(trans, TRANS_CALL);
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		break;
-	case TRANS_CALL_STOP_ALERT_CONFIRM:
-	case TRANS_CALL_WAIT_ORDER:
-		/* the only timer here is the fade timer (armed on SAT loss); the mobile also turns its
-		 * transmitter off when it gets no order within 5 s (2.6.4.3.1) */
-		if (trans->sat_detected)
-			break;
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
-		amps_release(trans, CAUSE_TEMPFAIL);
-		break;
+		return 1;
 	case TRANS_PAGE_REPLY:
 		if (trans->page_retry++ == PAGE_TRIES) {
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Paging timeout, destroying transaction\n");
@@ -5722,8 +5695,139 @@ void transaction_timeout(void *data)
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Paging timeout, retrying\n");
 			trans_new_state(trans, TRANS_PAGE);
 		}
-		break;
-	/* Silent Page timeout handling */
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* a timeout in the conversation, while the mobile rings and at the release.
+ * Returns 0 if the task of the mobile is none of these. */
+static int timeout_call(amps_t *amps, transaction_t *trans)
+{
+	switch (trans_task_state(trans)) {
+	case TRANS_CALL:
+		/* Check if this is ST Release timeout */
+		if (trans->st_start_time != 0.0) {
+			/* the ST timer is only started with SAT present, and a
+			 * SAT loss does not rearm a pending timer, so a pending
+			 * ST timing means this is the ST timer, not the fade one */
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Signaling Tone held longer than a flash - Releasing call ***\n");
+			trans->st_start_time = 0.0;
+			/* Release call */
+			mobile_released(amps, trans);
+			return 1;
+		}
+		/* With SAT present it is not the fade timer but the wait for
+		 * the reply to an order sent during the call (e.g. Send
+		 * Called-Address after a flash): no reply, the call goes on */
+		if (trans->sat_detected) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "No reply from the mobile to the order sent during the call, the call continues.\n");
+			return 1;
+		}
+		/* Otherwise this is SAT timeout */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Release call towards network.\n");
+		amps_release(amps->trans_list, CAUSE_TEMPFAIL);
+		return 1;
+	case TRANS_CALL_RELEASE:
+	case TRANS_CALL_RELEASE_SEND:
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Release timeout, destroying transaction\n");
+		destroy_transaction(trans);
+		amps_go_idle(amps);
+		return 1;
+	case TRANS_CALL_MT_ALERT_SEND:
+	case TRANS_CALL_MT_ALERT_CONFIRM:
+		if (trans->alert_retry++ == ALERT_TRIES) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Phone does not respond to alert order, destroying transaction\n");
+			amps_release(trans, CAUSE_TEMPFAIL);
+		} else {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Phone does not respond to alert order, retrying\n");
+			/* an order being sent goes again after the alert */
+			if (fvc_order_of(trans->state) != TRANS_NULL)
+				trans->pending_order = fvc_order_of(trans->state);
+			trans_new_state(trans, TRANS_CALL_MT_ALERT);
+			amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
+		}
+		return 1;
+	case TRANS_CALL_MT_ANSWER_WAIT:
+		if (trans->maintenance)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "No answer after the Maintenance order: the phone turns its transmitter off "
+				  "(its alert timer, 553-A 2.6.4.3.2), releasing the call\n");
+		else
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Alerting timeout, destroying transaction\n");
+		amps_release(trans, CAUSE_NOANSWER);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* a timeout while the answer of the mobile to an order is due: maintenance, stop alert, handoff.
+ * Returns 0 if the task of the mobile is none of these. */
+static int timeout_order(amps_t *amps, transaction_t *trans)
+{
+	amps_t *target_vc;
+	int target_channel;
+
+	switch (trans_task_state(trans)) {
+	case TRANS_CALL_MAINTENANCE_SEND:
+		/* the fade timer (SAT lost) or no confirmation (no signaling tone) */
+		if (trans->sat_fade_armed && !trans->sat_detected) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
+			amps_release(trans, CAUSE_TEMPFAIL);
+			return 1;
+		}
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Maintenance order not confirmed (no signaling tone): back to the call\n");
+		amps_control_failed(trans->min1, trans->min2, "maintenance", "no signaling tone");
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return 1;
+	case TRANS_CALL_STOP_ALERT_CONFIRM:
+	case TRANS_CALL_WAIT_ORDER:
+		/* the only timer here is the fade timer (armed on SAT loss); the mobile also turns its
+		 * transmitter off when it gets no order within 5 s (2.6.4.3.1) */
+		if (trans->sat_detected)
+			return 1;
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
+		amps_release(trans, CAUSE_TEMPFAIL);
+		return 1;
+	case TRANS_CALL_HANDOFF_SEND:
+		/* Handoff timeout - mobile did not respond with ST
+		 * Per TIA/EIA-553-A: Mobile should respond with 50ms ST
+		 * If no ST, the mobile may have lost signal or failed to decode
+		 */
+		target_channel = trans->handoff_channel;
+		LOGP_CHAN(DAMPS, LOGL_ERROR, "Handoff FAILED: Mobile did not confirm (no ST within 3s)\n");
+		amps_control_failed(trans->min1, trans->min2, "handoff", "no signaling tone");
+
+		/* Release the target channel that we prepared */
+		if (target_channel > 0) {
+			target_vc = search_channel(target_channel);
+			if (target_vc && target_vc->state == STATE_BUSY && target_vc != amps) {
+				LOGP(DAMPS, LOGL_INFO, "(chan %d) Releasing prepared target channel\n", target_channel);
+				amps_go_idle(target_vc);
+			}
+		}
+
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Returning to normal call state\n");
+		/* Clear handoff fields and return to call state */
+		trans->chan = 0;
+		trans->handoff_channel = 0;
+		trans->handoff_scc = -1;
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* a timeout of the silent page.
+ * Returns 0 if the task of the mobile is none of these. */
+static int timeout_silent_page(amps_t *amps, transaction_t *trans)
+{
+	switch (trans_task_state(trans)) {
 	case TRANS_SILENT_PAGE_REPLY:
 		if (trans->page_retry++ == PAGE_TRIES) {
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Silent Page FAILED: Mobile '%s' did not respond to page ***\n",
@@ -5735,14 +5839,14 @@ void transaction_timeout(void *data)
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Silent Page: paging timeout, retrying\n");
 			trans_new_state(trans, TRANS_SILENT_PAGE);
 		}
-		break;
+		return 1;
 	case TRANS_SILENT_PAGE_ASSIGN_CONFIRM:
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Silent Page FAILED: Mobile '%s' did not confirm SAT ***\n",
 			amps_min2number(trans->min1, trans->min2));
 		amps_control_failed(trans->min1, trans->min2, "silent_page", "not heard on the voice channel");
 		destroy_transaction(trans);
 		amps_go_idle(amps);
-		break;
+		return 1;
 	case TRANS_SILENT_PAGE_MAINTENANCE_SEND:
 		/* Maintenance order timeout - mobile did not respond with ST
 		 * Per TIA/EIA-553-A: Mobile should respond with ST within ~500ms
@@ -5759,40 +5863,20 @@ void transaction_timeout(void *data)
 		trans->order = 3;  /* Release */
 		trans_new_state(trans, TRANS_CALL_RELEASE);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
-		break;
-	case TRANS_CALL_HANDOFF_SEND:
-		/* Handoff timeout - mobile did not respond with ST
-		 * Per TIA/EIA-553-A: Mobile should respond with 50ms ST
-		 * If no ST, the mobile may have lost signal or failed to decode
-		 */
-		{
-			amps_t *target_vc;
-			int target_channel = trans->handoff_channel;
-			
-			LOGP_CHAN(DAMPS, LOGL_ERROR, "Handoff FAILED: Mobile did not confirm (no ST within 3s)\n");
-			amps_control_failed(trans->min1, trans->min2, "handoff", "no signaling tone");
-			
-			/* Release the target channel that we prepared */
-			if (target_channel > 0) {
-				target_vc = search_channel(target_channel);
-				if (target_vc && target_vc->state == STATE_BUSY && target_vc != amps) {
-					LOGP(DAMPS, LOGL_INFO, "(chan %d) Releasing prepared target channel\n", target_channel);
-					amps_go_idle(target_vc);
-				}
-			}
-			
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Returning to normal call state\n");
-			/* Clear handoff fields and return to call state */
-			trans->chan = 0;
-			trans->handoff_channel = 0;
-			trans->handoff_scc = -1;
-			trans_new_state(trans, TRANS_CALL);
-			amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		};
-		break;
+		return 1;
 	default:
-		LOGP_CHAN(DAMPS, LOGL_ERROR, "Timeout unhandled in state %d\n", trans->state);
+		return 0;
 	}
+}
+
+void transaction_timeout(void *data)
+{
+	transaction_t *trans = data;
+	amps_t *amps = trans->amps;
+
+	/* the timers of the task go on during an FVC order (the alert, the answer, the fade) */
+	if (!timeout_setup(amps, trans) && !timeout_call(amps, trans) && !timeout_order(amps, trans) && !timeout_silent_page(amps, trans))
+		LOGP_CHAN(DAMPS, LOGL_ERROR, "Timeout unhandled in state %d\n", trans->state);
 }
 
 /* assigning voice channel and moving transaction+callref to that channel */
@@ -5845,13 +5929,12 @@ static amps_t *assign_voice_channel(transaction_t *trans)
 	return vc;
 }
 
-/* one transaction's turn on the FOCC: itself if its message is to go out, NULL for no message this
- * time (a filler), FOCC_AGAIN when it is gone (the list changed), FOCC_WAIT when it has nothing to
- * send (it waits for the phone or the network) */
 #define FOCC_AGAIN	((transaction_t *)1)
 #define FOCC_WAIT	((transaction_t *)2)
 
-static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
+/* FOCC, the answer to an access of a mobile: registration acknowledge, reject, designation of the voice channel.
+ * Returns FOCC_WAIT if the transaction is in no state of these. */
+static transaction_t *focc_turn_access(amps_t *amps, transaction_t *trans)
 {
 	amps_t *vc;
 
@@ -5939,12 +6022,68 @@ static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
 			assigned_vc_sat(vc);
 		}
 		return NULL;
+	default:
+		return FOCC_WAIT;
+	}
+}
+
+/* FOCC, a page and the silent page (a test of the mobile without a call).
+ * Returns FOCC_WAIT if the transaction is in no state of these. */
+static transaction_t *focc_turn_page(amps_t *amps, transaction_t *trans)
+{
+	amps_t *vc;
+
+	switch (trans->state) {
 	case TRANS_PAGE:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Paging the phone\n");
-		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Creating PAGE transaction on channel %s, MIN1=%u MIN2=%u\n", 
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Creating PAGE transaction on channel %s, MIN1=%u MIN2=%u\n",
 			amps->sender.kanal, trans->min1, trans->min2);
 		trans_new_state(trans, TRANS_PAGE_SEND);
 		return trans;
+	case TRANS_PAGE_SEND:
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: PAGE sent, moving to PAGE_REPLY state, MIN1=%u MIN2=%u\n",
+			trans->min1, trans->min2);
+		trans_new_state(trans, TRANS_PAGE_REPLY);
+		if (trans->page_retry == PAGE_TRIES)
+			osmo_timer_schedule(&trans->timer, PAGE_TO2);
+		else
+			osmo_timer_schedule(&trans->timer, PAGE_TO1);
+		return NULL;
+	case TRANS_SILENT_PAGE:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: paging the phone for maintenance test\n");
+		trans_new_state(trans, TRANS_SILENT_PAGE_SEND);
+		return trans;
+	case TRANS_SILENT_PAGE_SEND:
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "Silent Page: page sent, waiting for reply\n");
+		trans_new_state(trans, TRANS_SILENT_PAGE_REPLY);
+		if (trans->page_retry == PAGE_TRIES)
+			osmo_timer_schedule(&trans->timer, PAGE_TO2);
+		else
+			osmo_timer_schedule(&trans->timer, PAGE_TO1);
+		return NULL;
+	case TRANS_SILENT_PAGE_ASSIGN:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: assigning voice channel\n");
+		trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN_SEND);
+		return trans;
+	case TRANS_SILENT_PAGE_ASSIGN_SEND:
+		vc = assign_voice_channel(trans);
+		if (vc) {
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: assignment complete, waiting for SAT\n");
+			trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN_CONFIRM);
+			amps_set_dsp_mode(vc, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+			assigned_vc_sat(vc);
+		}
+		return NULL;
+	default:
+		return FOCC_WAIT;
+	}
+}
+
+/* FOCC, an order to an idle mobile.
+ * Returns FOCC_WAIT if the transaction is in no state of these. */
+static transaction_t *focc_turn_order(amps_t *amps, transaction_t *trans)
+{
+	switch (trans->state) {
 	case TRANS_AUDIT:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Audit Order on FOCC\n");
 		trans_new_state(trans, TRANS_AUDIT_SEND);
@@ -6031,44 +6170,24 @@ static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Intercept order sent on FOCC - mobile will return to idle\n");
 		destroy_transaction(trans);
 		return FOCC_AGAIN;
-	case TRANS_PAGE_SEND:
-		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: PAGE sent, moving to PAGE_REPLY state, MIN1=%u MIN2=%u\n", 
-			trans->min1, trans->min2);
-		trans_new_state(trans, TRANS_PAGE_REPLY);
-		if (trans->page_retry == PAGE_TRIES)
-			osmo_timer_schedule(&trans->timer, PAGE_TO2);
-		else
-			osmo_timer_schedule(&trans->timer, PAGE_TO1);
-		return NULL;
-	/* Silent Page states - page mobile for maintenance test */
-	case TRANS_SILENT_PAGE:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: paging the phone for maintenance test\n");
-		trans_new_state(trans, TRANS_SILENT_PAGE_SEND);
-		return trans;
-	case TRANS_SILENT_PAGE_SEND:
-		LOGP_CHAN(DAMPS, LOGL_DEBUG, "Silent Page: page sent, waiting for reply\n");
-		trans_new_state(trans, TRANS_SILENT_PAGE_REPLY);
-		if (trans->page_retry == PAGE_TRIES)
-			osmo_timer_schedule(&trans->timer, PAGE_TO2);
-		else
-			osmo_timer_schedule(&trans->timer, PAGE_TO1);
-		return NULL;
-	case TRANS_SILENT_PAGE_ASSIGN:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: assigning voice channel\n");
-		trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN_SEND);
-		return trans;
-	case TRANS_SILENT_PAGE_ASSIGN_SEND:
-		vc = assign_voice_channel(trans);
-		if (vc) {
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: assignment complete, waiting for SAT\n");
-			trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN_CONFIRM);
-			amps_set_dsp_mode(vc, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-			assigned_vc_sat(vc);
-		}
-		return NULL;
 	default:
 		return FOCC_WAIT;
 	}
+}
+
+/* one transaction's turn on the FOCC: itself if its message is to go out, NULL for no message this
+ * time (a filler), FOCC_AGAIN when it is gone (the list changed), FOCC_WAIT when it has nothing to
+ * send (it waits for the phone or the network) */
+static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
+{
+	transaction_t *turn;
+
+	turn = focc_turn_access(amps, trans);
+	if (turn == FOCC_WAIT)
+		turn = focc_turn_page(amps, trans);
+	if (turn == FOCC_WAIT)
+		turn = focc_turn_order(amps, trans);
+	return turn;
 }
 
 /*
@@ -6107,17 +6226,10 @@ again:
 	return NULL;
 }
 
-transaction_t *amps_tx_frame_fvc(amps_t *amps)
+/* FVC, orders to the mobile station in a call: power, capability, audit, parameter update.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_station_order(amps_t *amps, transaction_t *trans, transaction_t **send)
 {
-	transaction_t *trans = amps->trans_list;
-
-	trans = amps->trans_list;
-	if (!trans)
-		return NULL;
-
-	if (fvc_order_hold(amps, trans))
-		return NULL;
-
 	switch (trans->state) {
 	case TRANS_CALL_CHANGE_POWER:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Change Power to Level %d\n", trans->current_vmac);
@@ -6128,26 +6240,14 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = trans->current_vmac; /* Power Level (0-7) */
 		trans->order = 11; /* Order 11 = Change Power */
 		trans_new_state(trans, TRANS_CALL_CHANGE_POWER_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_CHANGE_POWER_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Change Power sent\n");
 		fvc_order_done(amps, trans);
 		/* Grace period: do not adjust power again until the mobile has settled on the new level */
 		trans->vmac_grace_count = 75; /* SAT measurements (66.7 ms each, ~5 s) without power adjustment */
-		return NULL;
-	case TRANS_CALL_FLASH_INFO:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Flash With Info order (ORDQ %d)\n", trans->info_ordq);
-		trans->chan = 0;
-		trans->msg_type = 0;
-		trans->ordq = trans->info_ordq;	/* 0 characters; 1 CRI, 2 TCI (flashcri / flashtci) */
-		trans->order = 18;  /* Flash With Info */
-		trans_new_state(trans, TRANS_CALL_FLASH_INFO_SEND);
-		return trans;
-	case TRANS_CALL_FLASH_INFO_SEND:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash With Info sent\n");
-		trans->info_ordq = 0;
-		fvc_order_done(amps, trans);
-		return NULL;
+		return 1;
 	case TRANS_CALL_PCI_QUERY:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Protocol Capability Indicator order (Order=26, ORDQ=4)\n");
 		trans->chan = 0;
@@ -6155,13 +6255,14 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = 4;    /* ORDQ for PCI */
 		trans->order = 26;  /* Protocol Capability Indicator */
 		trans_new_state(trans, TRANS_CALL_PCI_QUERY_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_PCI_QUERY_SEND:
 		/* PCI Query sent - return to call immediately, response handled asynchronously in frame.c */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "PCI Query sent, returning to call (response handled asynchronously)\n");
 		trans_new_state(trans, TRANS_CALL);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		return NULL;
+		return 1;
 	case TRANS_CALL_AUDIT:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Audit order\n");
 		trans->chan = 0;
@@ -6169,7 +6270,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = 0;    /* ORDQ=0 for Audit */
 		trans->order = 7;   /* Audit Order */
 		trans_new_state(trans, TRANS_CALL_AUDIT_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_AUDIT_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Audit Order sent\n");
 		fvc_order_done(amps, trans);
@@ -6182,7 +6284,7 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 				flash_test.burst_until = 0.0;
 			}
 		}
-		return NULL;
+		return 1;
 	case TRANS_CALL_PARAM_UPDATE:
 		/* Parameter Update Order (Order 15, ORDQ=0) on FVC.
 		 * TIA/EIA-553-A 2.3.12.1.3: the mobile increments its Call History
@@ -6196,47 +6298,37 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = 0;    /* ORDQ=0 for Parameter Update */
 		trans->order = 15;  /* 01111 = Parameter Update (ORDQ=0) / Serial Number (ORDQ=1) */
 		trans_new_state(trans, TRANS_CALL_PARAM_UPDATE_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_PARAM_UPDATE_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Parameter Update Order sent\n");
 		trans_new_state(trans, TRANS_CALL);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		return NULL;
-	case TRANS_CALL_RELEASE:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Release order (Order 3, ORDQ=%d) to mobile station\n", trans->ordq);
-		trans_new_state(trans, TRANS_CALL_RELEASE_SEND);
-		return trans;
-	case TRANS_CALL_RELEASE_SEND:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Release order sent (Order 3, ORDQ=%d), continue sending\n", trans->ordq);
-		return trans;
-	case TRANS_CALL_REORDER:
-		/* Reorder (Order 4, ORDQ=0) - fast busy tone
-		 * Requirements: 5.1, 5.2, 5.3
-		 * No confirmation expected from mobile
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Reorder order (Order 4, ORDQ=0)\n");
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* FVC, orders in a call for the user or the features of the phone: Flash With Info, message waiting, local control, DTMF off.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_feature_order(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
+	case TRANS_CALL_FLASH_INFO:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Flash With Info order (ORDQ %d)\n", trans->info_ordq);
 		trans->chan = 0;
 		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Reorder */
-		trans->order = 4;   /* Order 4 = Reorder */
-		trans_new_state(trans, TRANS_CALL_REORDER_SEND);
-		return trans;
-	case TRANS_CALL_REORDER_SEND:
-		/* Reorder sent - per TIA/EIA-553-A Section 2.6.3.8:
-		 * "If the access is an origination: Reorder: The mobile station shall
-		 * enter the Serving-System Determination Task"
-		 *
-		 * This means the mobile automatically returns to idle after receiving
-		 * Reorder. NO RELEASE ORDER IS NEEDED. The base station should clean
-		 * up the transaction and go idle.
-		 *
-		 * Note: Reorder is only valid during call setup (TRANS_CALL_MO_ASSIGN_CONFIRM).
-		 * If sent during active call (TRANS_CALL), it has no effect on the mobile.
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Reorder order sent - mobile will return to idle automatically (no Release needed)\n");
-		destroy_transaction(trans);
-		amps_go_idle(amps);
-		return NULL;
+		trans->ordq = trans->info_ordq;	/* 0 characters; 1 CRI, 2 TCI (flashcri / flashtci) */
+		trans->order = 18;  /* Flash With Info */
+		trans_new_state(trans, TRANS_CALL_FLASH_INFO_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_FLASH_INFO_SEND:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Flash With Info sent\n");
+		trans->info_ordq = 0;
+		fvc_order_done(amps, trans);
+		return 1;
 	case TRANS_CALL_MWI:
 		/* Message Waiting (Order 5) - voicemail/SMS/fax indicator
 		 * Requirements: 6.1, 6.2, 6.3, 6.4
@@ -6248,7 +6340,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->chan = 0;
 		trans->order = 5;   /* Order 5 = Message Waiting */
 		trans_new_state(trans, TRANS_CALL_MWI_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_MWI_SEND:
 		/* MWI sent - return to the state we were in before MWI
 		 * Per TIA/EIA-553-A:
@@ -6257,62 +6350,63 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		 */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Message Waiting order sent, back to %s\n", trans_short_state_name(trans_task_state(trans)));
 		fvc_order_done(amps, trans);
-		return NULL;
-	case TRANS_CALL_STOP_ALERT:
-		/* Stop Alert (Order 6, ORDQ=0) - stop ringing
-		 * Requirements: 7.1, 7.2, 7.3, 7.4
-		 * No confirmation expected from mobile
-		 * Channel is NOT torn down - mobile remains on channel
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Stop Alert order (Order 6, ORDQ=0)\n");
-		trans->chan = 0;
-		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Stop Alert */
-		trans->order = 6;   /* Order 6 = Stop Alert */
-		trans_new_state(trans, TRANS_CALL_STOP_ALERT_SEND);
-		return trans;
-	case TRANS_CALL_STOP_ALERT_SEND:
-		/* "Stop alert: The mobile station confirms the order by a change in the SAT, ST status from
-		 * (1,1) to (1,0). The base station shall then enter the Waiting for Order Task." (TIA/EIA-553-A
-		 * 3.6.4.3.2, p.84). Until then SAT only, no speech: the call is not answered. */
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-		if (trans->order_confirmed) {
-			trans->order_confirmed = 0;
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Stop Alert order sent and already confirmed, Waiting for Order.\n");
-			trans_new_state(trans, TRANS_CALL_WAIT_ORDER);
-			return NULL;
-		}
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Stop Alert order sent, waiting for the confirmation (ST off).\n");
-		trans_new_state(trans, TRANS_CALL_STOP_ALERT_CONFIRM);
-		return NULL;
-	case TRANS_CALL_INTERCEPT:
-		/* Intercept (Order 9, ORDQ=0) - number cannot be completed
-		 * Requirements: 10.1, 10.2, 10.3
+		return 1;
+	case TRANS_CALL_LOCAL_CONTROL:
+		/* Local Control (Order 30, ORDQ=0) - vendor-specific action
+		 * Requirements: 19.1, 19.2, 19.3
 		 * No confirmation expected from mobile
 		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Intercept order (Order 9, ORDQ=0)\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Local Control order (Order 30, code=%d)\n", trans->msg_type);
+		trans->chan = 0;
+		/* trans->msg_type already set to local control code */
+		trans->ordq = 0;    /* ORDQ=0 for Local Control */
+		trans->order = 30;  /* Order 30 = Local Control */
+		trans_new_state(trans, TRANS_CALL_LOCAL_CONTROL_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_LOCAL_CONTROL_SEND:
+		/* Local Control sent - return to call state (no confirmation expected)
+		 * Per TIA/EIA-553-A: Local Control is vendor-specific, no standard response
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Local Control order sent\n");
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return 1;
+	case TRANS_CALL_DISABLE_DTMF:
+		/* Disable DTMF (Order 22, ORDQ=0) - mute mobile's DTMF generator
+		 * Per TIA/EIA-553-A Section 2.6.4.4:
+		 * Mobile confirms with digital Order Confirmation message.
+		 * DTMF stays disabled until Called-Address Message is transmitted.
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Disable DTMF order (Order 22, ORDQ=0)\n");
 		trans->chan = 0;
 		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Intercept */
-		trans->order = 9;   /* Order 9 = Intercept */
-		trans_new_state(trans, TRANS_CALL_INTERCEPT_SEND);
-		return trans;
-	case TRANS_CALL_INTERCEPT_SEND:
-		/* Intercept sent - per TIA/EIA-553-A Section 2.6.3.8:
-		 * "If the access is an origination: Intercept: The mobile station shall
-		 * enter the Serving-System Determination Task"
-		 *
-		 * This means the mobile automatically returns to idle after receiving
-		 * Intercept. NO RELEASE ORDER IS NEEDED. The base station should clean
-		 * up the transaction and go idle.
-		 *
-		 * Note: Intercept is only valid during MO call setup (TRANS_CALL_MO_ASSIGN_CONFIRM).
-		 * It is NOT valid for MT calls or during active call (TRANS_CALL).
+		trans->ordq = 0;    /* ORDQ=0 for Disable DTMF */
+		trans->order = AMPS_ORDER_DISABLE_DTMF;  /* Order 22 = Disable DTMF (0b10110) */
+		assert(trans->order == AMPS_ORDER_DISABLE_DTMF && trans->order != AMPS_ORDER_MESSAGE_ENCRYPTION);
+		trans_new_state(trans, TRANS_CALL_DISABLE_DTMF_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_DISABLE_DTMF_SEND:
+		/* Disable DTMF sent - wait for Order Confirmation
+		 * Per TIA/EIA-553-A: Mobile sends digital Order Confirmation on RVC.
+		 * Confirmation is logged in frame.c when received.
+		 * Return to call state - confirmation handled asynchronously.
 		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Intercept order sent - mobile will return to idle automatically (no Release needed)\n");
-		destroy_transaction(trans);
-		amps_go_idle(amps);
-		return NULL;
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Disable DTMF order sent, waiting for confirmation\n");
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* FVC, orders that the mobile station answers with a message: its called address, its serial number.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_request(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
 	case TRANS_CALL_DIGITS_REQUEST:
 		/* Send Called-Address (Order 8, ORDQ=0) - request dialed digits
 		 * Requirements: 9.1, 9.2, 9.3
@@ -6327,7 +6421,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->order = 8;   /* Order 8 = Send Called-Address */
 		o8_starts(amps, trans);
 		trans_new_state(trans, TRANS_CALL_DIGITS_REQUEST_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_DIGITS_REQUEST_SEND:
 		trans->o8_end = get_time();
 		/* the flash waits for its called address until an answer is due */
@@ -6347,28 +6442,7 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		osmo_timer_schedule(&trans->timer, 5, 0);  /* 5 second timeout */
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
 		trans_new_state(trans, TRANS_CALL);  /* Return to call state, response handled asynchronously */
-		return NULL;
-	case TRANS_CALL_MAINTENANCE:
-		/* Maintenance (Order 10, ORDQ=0) - silent test
-		 * Requirements: 11.1, 11.2, 11.3, 11.4
-		 * Mobile confirms with ST but doesn't ring
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Maintenance order (Order 10, ORDQ=0)\n");
-		trans->chan = 0;
-		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Maintenance */
-		trans->order = 10;  /* Order 10 = Maintenance */
-		trans_new_state(trans, TRANS_CALL_MAINTENANCE_SEND);
-		return trans;
-	case TRANS_CALL_MAINTENANCE_SEND:
-		/* Maintenance sent - wait for ST confirmation
-		 * Per TIA/EIA-553-A: Mobile turns on ST for 500ms
-		 * ST confirmation handled in amps_rx_signaling_tone()
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Maintenance order sent, waiting for ST confirmation\n");
-		osmo_timer_schedule(&trans->timer, ALERT_TO);
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-		return NULL;
+		return 1;
 	case TRANS_CALL_ESN_REQUEST:
 		/* Serial Number Request (Order 15, ORDQ=1) - request ESN
 		 * Per TIA/EIA-553-A Table 3.7.1-1:
@@ -6382,7 +6456,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		/* trans->ordq already set to 1 by amps_serial_number_request() */
 		trans->order = 15;  /* Order 15 = Serial Number Request */
 		trans_new_state(trans, TRANS_CALL_ESN_REQUEST_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_ESN_REQUEST_SEND:
 		/* Serial Number Request sent - wait for response
 		 * Per TIA/EIA-553-A: Mobile responds with Serial Number Response
@@ -6393,79 +6468,94 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		osmo_timer_schedule(&trans->timer, 5, 0);  /* 5 second timeout */
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
 		trans_new_state(trans, TRANS_CALL);  /* Return to call state, response handled asynchronously */
-		return NULL;
-	case TRANS_CALL_LOCAL_CONTROL:
-		/* Local Control (Order 30, ORDQ=0) - vendor-specific action
-		 * Requirements: 19.1, 19.2, 19.3
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* FVC, orders that end the call: release, reorder, intercept.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_call_end(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
+	case TRANS_CALL_RELEASE:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Release order (Order 3, ORDQ=%d) to mobile station\n", trans->ordq);
+		trans_new_state(trans, TRANS_CALL_RELEASE_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_RELEASE_SEND:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Release order sent (Order 3, ORDQ=%d), continue sending\n", trans->ordq);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_REORDER:
+		/* Reorder (Order 4, ORDQ=0) - fast busy tone
+		 * Requirements: 5.1, 5.2, 5.3
 		 * No confirmation expected from mobile
 		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Local Control order (Order 30, code=%d)\n", trans->msg_type);
-		trans->chan = 0;
-		/* trans->msg_type already set to local control code */
-		trans->ordq = 0;    /* ORDQ=0 for Local Control */
-		trans->order = 30;  /* Order 30 = Local Control */
-		trans_new_state(trans, TRANS_CALL_LOCAL_CONTROL_SEND);
-		return trans;
-	case TRANS_CALL_LOCAL_CONTROL_SEND:
-		/* Local Control sent - return to call state (no confirmation expected)
-		 * Per TIA/EIA-553-A: Local Control is vendor-specific, no standard response
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Local Control order sent\n");
-		trans_new_state(trans, TRANS_CALL);
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		return NULL;
-	case TRANS_CALL_DISABLE_DTMF:
-		/* Disable DTMF (Order 22, ORDQ=0) - mute mobile's DTMF generator
-		 * Per TIA/EIA-553-A Section 2.6.4.4:
-		 * Mobile confirms with digital Order Confirmation message.
-		 * DTMF stays disabled until Called-Address Message is transmitted.
-		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Disable DTMF order (Order 22, ORDQ=0)\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Reorder order (Order 4, ORDQ=0)\n");
 		trans->chan = 0;
 		trans->msg_type = 0;
-		trans->ordq = 0;    /* ORDQ=0 for Disable DTMF */
-		trans->order = AMPS_ORDER_DISABLE_DTMF;  /* Order 22 = Disable DTMF (0b10110) */
-		assert(trans->order == AMPS_ORDER_DISABLE_DTMF && trans->order != AMPS_ORDER_MESSAGE_ENCRYPTION);
-		trans_new_state(trans, TRANS_CALL_DISABLE_DTMF_SEND);
-		return trans;
-	case TRANS_CALL_DISABLE_DTMF_SEND:
-		/* Disable DTMF sent - wait for Order Confirmation
-		 * Per TIA/EIA-553-A: Mobile sends digital Order Confirmation on RVC.
-		 * Confirmation is logged in frame.c when received.
-		 * Return to call state - confirmation handled asynchronously.
+		trans->ordq = 0;    /* ORDQ=0 for Reorder */
+		trans->order = 4;   /* Order 4 = Reorder */
+		trans_new_state(trans, TRANS_CALL_REORDER_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_REORDER_SEND:
+		/* Reorder sent - per TIA/EIA-553-A Section 2.6.3.8:
+		 * "If the access is an origination: Reorder: The mobile station shall
+		 * enter the Serving-System Determination Task"
+		 *
+		 * This means the mobile automatically returns to idle after receiving
+		 * Reorder. NO RELEASE ORDER IS NEEDED. The base station should clean
+		 * up the transaction and go idle.
+		 *
+		 * Note: Reorder is only valid during call setup (TRANS_CALL_MO_ASSIGN_CONFIRM).
+		 * If sent during active call (TRANS_CALL), it has no effect on the mobile.
 		 */
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Disable DTMF order sent, waiting for confirmation\n");
-		trans_new_state(trans, TRANS_CALL);
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		return NULL;
-	case TRANS_CALL_HANDOFF:
-		/* Handoff message - transfer mobile to new voice channel
-		 * Per TIA/EIA-553-A Section 2.6.4.4:
-		 * Mobile responds with 50ms ST, then tunes to new channel
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Reorder order sent - mobile will return to idle automatically (no Release needed)\n");
+		destroy_transaction(trans);
+		amps_go_idle(amps);
+		return 1;
+	case TRANS_CALL_INTERCEPT:
+		/* Intercept (Order 9, ORDQ=0) - number cannot be completed
+		 * Requirements: 10.1, 10.2, 10.3
+		 * No confirmation expected from mobile
 		 */
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 1: Sending handoff message\n");
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    Target channel: %d\n", trans->handoff_channel);
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    PSCC (current SAT): %d\n", amps->sat);
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    SCC (target SAT): %d\n", trans->handoff_scc);
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    VMAC: %d\n", trans->current_vmac);
-		/* trans->chan already set to target channel (triggers Word1_B format) */
-		trans_new_state(trans, TRANS_CALL_HANDOFF_SEND);
-		return trans;
-	case TRANS_CALL_HANDOFF_SEND:
-		/* Handoff message sent - wait for ST confirmation (50ms)
-		 * Per TIA/EIA-553-A: Mobile sends 50ms ST before tuning to new channel
-		 * Extended timeout to 3s to account for SDR TX/RX latency
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Intercept order (Order 9, ORDQ=0)\n");
+		trans->chan = 0;
+		trans->msg_type = 0;
+		trans->ordq = 0;    /* ORDQ=0 for Intercept */
+		trans->order = 9;   /* Order 9 = Intercept */
+		trans_new_state(trans, TRANS_CALL_INTERCEPT_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_INTERCEPT_SEND:
+		/* Intercept sent - per TIA/EIA-553-A Section 2.6.3.8:
+		 * "If the access is an origination: Intercept: The mobile station shall
+		 * enter the Serving-System Determination Task"
+		 *
+		 * This means the mobile automatically returns to idle after receiving
+		 * Intercept. NO RELEASE ORDER IS NEEDED. The base station should clean
+		 * up the transaction and go idle.
+		 *
+		 * Note: Intercept is only valid during MO call setup (TRANS_CALL_MO_ASSIGN_CONFIRM).
+		 * It is NOT valid for MT calls or during active call (TRANS_CALL).
 		 */
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 2: Message sent, waiting for ST (50ms)\n");
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    Fast ST detection enabled (20ms window)\n");
-		LOGP_CHAN(DAMPS, LOGL_INFO, "    Timeout: 3 seconds (extended for SDR latency)\n");
-		osmo_timer_schedule(&trans->timer, 3, 0);  /* 3 second timeout for ST (extended for SDR latency) */
-		/* Reset fast ST detection state for clean detection */
-		amps->fast_st_detected = 0;
-		amps->fast_st_count = 0;
-		amps->fast_st_pos = 0;
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-		return NULL;
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Intercept order sent - mobile will return to idle automatically (no Release needed)\n");
+		destroy_transaction(trans);
+		amps_go_idle(amps);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* FVC, orders of the Waiting for Order and Waiting for Answer tasks: alert, stop alert, maintenance.
+ * Returns 1 if the state of the transaction is one of them; *send is set if a message is to be sent. */
+static int fvc_tx_alert(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
 	case TRANS_CALL_MT_ALERT:
 		trans->chan = 0;
 		trans->msg_type = 0;
@@ -6494,7 +6584,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 			trans->order = 1;
 		}
 		trans_new_state(trans, TRANS_CALL_MT_ALERT_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_CALL_MT_ALERT_SEND:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Alerting was sent, continue waiting for ST or timeout\n");
 		osmo_timer_schedule(&trans->timer, ALERT_TO);
@@ -6507,8 +6598,57 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 			trans->pending_order = TRANS_NULL;
 			fvc_order_resume(amps, trans, order);
 		}
-		return NULL;
-	/* Silent Page: Maintenance order on FVC */
+		return 1;
+	case TRANS_CALL_STOP_ALERT:
+		/* Stop Alert (Order 6, ORDQ=0) - stop ringing
+		 * Requirements: 7.1, 7.2, 7.3, 7.4
+		 * No confirmation expected from mobile
+		 * Channel is NOT torn down - mobile remains on channel
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Stop Alert order (Order 6, ORDQ=0)\n");
+		trans->chan = 0;
+		trans->msg_type = 0;
+		trans->ordq = 0;    /* ORDQ=0 for Stop Alert */
+		trans->order = 6;   /* Order 6 = Stop Alert */
+		trans_new_state(trans, TRANS_CALL_STOP_ALERT_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_STOP_ALERT_SEND:
+		/* "Stop alert: The mobile station confirms the order by a change in the SAT, ST status from
+		 * (1,1) to (1,0). The base station shall then enter the Waiting for Order Task." (TIA/EIA-553-A
+		 * 3.6.4.3.2, p.84). Until then SAT only, no speech: the call is not answered. */
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+		if (trans->order_confirmed) {
+			trans->order_confirmed = 0;
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Stop Alert order sent and already confirmed, Waiting for Order.\n");
+			trans_new_state(trans, TRANS_CALL_WAIT_ORDER);
+			return 1;
+		}
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Stop Alert order sent, waiting for the confirmation (ST off).\n");
+		trans_new_state(trans, TRANS_CALL_STOP_ALERT_CONFIRM);
+		return 1;
+	case TRANS_CALL_MAINTENANCE:
+		/* Maintenance (Order 10, ORDQ=0) - silent test
+		 * Requirements: 11.1, 11.2, 11.3, 11.4
+		 * Mobile confirms with ST but doesn't ring
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Maintenance order (Order 10, ORDQ=0)\n");
+		trans->chan = 0;
+		trans->msg_type = 0;
+		trans->ordq = 0;    /* ORDQ=0 for Maintenance */
+		trans->order = 10;  /* Order 10 = Maintenance */
+		trans_new_state(trans, TRANS_CALL_MAINTENANCE_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_MAINTENANCE_SEND:
+		/* Maintenance sent - wait for ST confirmation
+		 * Per TIA/EIA-553-A: Mobile turns on ST for 500ms
+		 * ST confirmation handled in amps_rx_signaling_tone()
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Maintenance order sent, waiting for ST confirmation\n");
+		osmo_timer_schedule(&trans->timer, ALERT_TO);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+		return 1;
 	case TRANS_SILENT_PAGE_MAINTENANCE:
 		/* Silent Page: Send Maintenance order (Order 10) instead of Alert
 		 * Per TIA/EIA-553-A Section 2.6.4.4:
@@ -6521,7 +6661,8 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		trans->ordq = 0;    /* ORDQ=0 for Maintenance */
 		trans->order = 10;  /* Order 10 = Maintenance */
 		trans_new_state(trans, TRANS_SILENT_PAGE_MAINTENANCE_SEND);
-		return trans;
+		*send = trans;
+		return 1;
 	case TRANS_SILENT_PAGE_MAINTENANCE_SEND:
 		/* Silent Page: Maintenance sent - wait for ST confirmation
 		 * Per TIA/EIA-553-A: Mobile turns on ST for 500ms
@@ -6531,10 +6672,66 @@ transaction_t *amps_tx_frame_fvc(amps_t *amps)
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: Maintenance order sent, waiting for ST confirmation\n");
 		osmo_timer_schedule(&trans->timer, ALERT_TO);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-		return NULL;
+		return 1;
 	default:
-		return NULL;
+		return 0;
 	}
+}
+
+/* FVC, the handoff to another voice channel.
+ * Returns 1 if the transaction is in a state of it; *send is set if a message is to be sent. */
+static int fvc_tx_handoff(amps_t *amps, transaction_t *trans, transaction_t **send)
+{
+	switch (trans->state) {
+	case TRANS_CALL_HANDOFF:
+		/* Handoff message - transfer mobile to new voice channel
+		 * Per TIA/EIA-553-A Section 2.6.4.4:
+		 * Mobile responds with 50ms ST, then tunes to new channel
+		 */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 1: Sending handoff message\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    Target channel: %d\n", trans->handoff_channel);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    PSCC (current SAT): %d\n", amps->sat);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    SCC (target SAT): %d\n", trans->handoff_scc);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    VMAC: %d\n", trans->current_vmac);
+		/* trans->chan already set to target channel (triggers Word1_B format) */
+		trans_new_state(trans, TRANS_CALL_HANDOFF_SEND);
+		*send = trans;
+		return 1;
+	case TRANS_CALL_HANDOFF_SEND:
+		/* Handoff message sent - wait for ST confirmation (50ms)
+		 * Per TIA/EIA-553-A: Mobile sends 50ms ST before tuning to new channel
+		 * Extended timeout to 3s to account for SDR TX/RX latency
+		 */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, ">>> Handoff Step 2: Message sent, waiting for ST (50ms)\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    Fast ST detection enabled (20ms window)\n");
+		LOGP_CHAN(DAMPS, LOGL_INFO, "    Timeout: 3 seconds (extended for SDR latency)\n");
+		osmo_timer_schedule(&trans->timer, 3, 0);  /* 3 second timeout for ST (extended for SDR latency) */
+		/* Reset fast ST detection state for clean detection */
+		amps->fast_st_detected = 0;
+		amps->fast_st_count = 0;
+		amps->fast_st_pos = 0;
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+transaction_t *amps_tx_frame_fvc(amps_t *amps)
+{
+	transaction_t *trans = amps->trans_list, *send = NULL;
+
+	if (!trans)
+		return NULL;
+
+	if (fvc_order_hold(amps, trans))
+		return NULL;
+
+	if (fvc_tx_station_order(amps, trans, &send) || fvc_tx_feature_order(amps, trans, &send) || fvc_tx_request(amps, trans, &send)
+	 || fvc_tx_call_end(amps, trans, &send) || fvc_tx_alert(amps, trans, &send) || fvc_tx_handoff(amps, trans, &send))
+		return send;
+
+	return NULL;
 }
 
 void dump_info(void) {}

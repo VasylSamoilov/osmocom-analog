@@ -159,6 +159,14 @@ int main(void)
 		frame(1);
 	check(!flex.msg_list && is(0, "sent", "5") && is(0, "waiting", "0"), "and sent");
 
+	n = page("\"to\":\"1234567\",\"type\":\"secure\",\"sectype\":\"regack\",\"text\":\"\"");
+	check(n && flex.msg_list && !strcmp(flex.msg_list->data, "="), "a registration acknowledgment needs no text");
+	cancel(n);
+	snprintf(args, sizeof(args), "\"to\":\"1234567\",\"type\":\"secure\",\"sectype\":\"regack\",\"text\":\"%s\"", text);
+	n = page(args);
+	check(n && flex.msg_list && !strcmp(flex.msg_list->data, "="), "and does not send one");
+	cancel(n);
+
 	answer = action("sysmsg", "\"to\":\"home\",\"text\":\"test\"");
 	check(strstr(answer, "\"msg\":") && flex.msg_list && flex.msg_list->capcode == FLEX_ADDR_OPER_MSG_MIN - FLEX_SHORT_ADDR_OFFSET + 1 && flex.msg_list->sysmsg_method == 'b', "a system message");
 	while (flex.msg_list)

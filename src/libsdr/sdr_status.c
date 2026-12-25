@@ -603,24 +603,11 @@ int sdr_spectral_is_valid(void)
  * Snapshot: compute derived values from accumulators, log, and reset.
  * Returns 1 if snapshot was taken.
  */
-int sdr_status_snapshot(double now)
+/* The TX figures of the interval, from its sums */
+static void sdr_status_snapshot_tx(sdr_tx_status_t *tx)
 {
-	sdr_tx_status_t *tx = &sdr_status.tx;
-	sdr_rx_status_t *rx = &sdr_status.rx;
-	sdr_hw_status_t *hw = &sdr_status.hw;
-	double interval = sdr_status.report_interval;
 	int i;
 
-	/* Initialize timers on first call */
-	if (tx->report_timer == 0.0) tx->report_timer = now;
-	if (rx->_report_timer == 0.0) rx->_report_timer = now;
-	if (hw->_tx_timer == 0.0) hw->_tx_timer = now;
-	if (hw->_rx_timer == 0.0) hw->_rx_timer = now;
-
-	if (now - tx->report_timer < interval)
-		return 0;
-
-	/* === TX snapshot === */
 	for (i = 0; i < tx->total_channels && i < SDR_STATUS_MAX_CHANNELS; i++) {
 		sdr_tx_chan_status_t *c = &tx->chan[i];
 
@@ -648,8 +635,13 @@ int sdr_status_snapshot(double now)
 			     tx->chan[i].frequency / 1e6);
 		}
 	}
+}
 
-	/* === RX snapshot === */
+/* The RX figures of the interval, from its sums */
+static void sdr_status_snapshot_rx(sdr_rx_status_t *rx)
+{
+	int i;
+
 	if (rx->_sample_count > 0) {
 		long n = rx->_sample_count;
 
@@ -760,8 +752,11 @@ int sdr_status_snapshot(double now)
 			c->_rf_count = 0;
 		}
 	}
+}
 
-	/* === HW snapshot === */
+/* The figures of the device's own samples, from their sums */
+static void sdr_status_snapshot_hw(sdr_hw_status_t *hw)
+{
 	if (hw->_tx_count > 0) {
 		hw->tx_peak = hw->_tx_peak;
 		hw->tx_avg = hw->_tx_sum / hw->_tx_count;
@@ -780,8 +775,13 @@ int sdr_status_snapshot(double now)
 		     hw->tx_peak, hw->tx_avg, hw->tx_clip_count,
 		     hw->rx_peak, hw->rx_avg, hw->rx_rail_count);
 	}
+}
 
-	/* === Reset accumulators === */
+/* The sums of all three start again at this time */
+static void sdr_status_reset_sums(sdr_tx_status_t *tx, sdr_rx_status_t *rx, sdr_hw_status_t *hw, double now)
+{
+	int i;
+
 	/* TX */
 	tx->peak_i = tx->peak_q = 0.0;
 	tx->sum_i = tx->sum_q = tx->sum_sq = 0.0;
@@ -815,6 +815,28 @@ int sdr_status_snapshot(double now)
 	hw->_rx_rail = 0;
 	hw->_rx_count = 0;
 	hw->_rx_timer = now;
+}
+
+int sdr_status_snapshot(double now)
+{
+	sdr_tx_status_t *tx = &sdr_status.tx;
+	sdr_rx_status_t *rx = &sdr_status.rx;
+	sdr_hw_status_t *hw = &sdr_status.hw;
+	double interval = sdr_status.report_interval;
+
+	/* Initialize timers on first call */
+	if (tx->report_timer == 0.0) tx->report_timer = now;
+	if (rx->_report_timer == 0.0) rx->_report_timer = now;
+	if (hw->_tx_timer == 0.0) hw->_tx_timer = now;
+	if (hw->_rx_timer == 0.0) hw->_rx_timer = now;
+
+	if (now - tx->report_timer < interval)
+		return 0;
+
+	sdr_status_snapshot_tx(tx);
+	sdr_status_snapshot_rx(rx);
+	sdr_status_snapshot_hw(hw);
+	sdr_status_reset_sums(tx, rx, hw, now);
 
 	return 1;
 }

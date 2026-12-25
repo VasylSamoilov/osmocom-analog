@@ -116,10 +116,10 @@ A headless app often shares its machine with other work. Every app that talks to
 
 The TX feed must not be delayed; decoding may lag, because it buffers. On 2026-11-28 a main-loop stall of 82 ms under build load underran the TX, and a pager missed a group call. The reasons, the measurements and the thread map are in `docs/SDR-BACKEND.md`, "Real-time priority".
 
-## Exit codes (ERMES)
+## Exit codes
 
 A supervisor (systemd, a script) can tell from the exit code why `ermes` ended; `--help` lists the
-same:
+same. `flexpager`, `golay` and `pocsag` also end with 2 when the start failed.
 
 | Code | Meaning |
 |---|---|

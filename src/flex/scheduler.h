@@ -47,9 +47,6 @@ typedef struct flex_capcode_sched {
 /* Initialize scheduler (called once at flex_create time) */
 int flex_scheduler_init(struct flex *flex);
 
-/* Cleanup scheduler resources */
-void flex_scheduler_cleanup(struct flex *flex);
-
 /* Compute current cycle/frame from wall clock.
  * Returns 0 on success, -1 if clock unavailable (sets fallback). */
 int flex_scheduler_get_time(struct flex *flex, flex_frame_time_t *ft);
@@ -85,6 +82,9 @@ enum flex_fit {
 	FLEX_FIT_NEXT,		/* the next fragment of a message that is under way */
 	FLEX_FIT_FRAME,		/* only this frame: a temporary group */
 };
+int flex_scheduler_is_system(const struct flex_msg *msg);
+int flex_scheduler_is_continuation(const struct flex_msg *msg);
+void flex_scheduler_system_frame(struct flex_msg *msg);
 enum flex_fit flex_scheduler_fit(const struct flex_msg *msg, const flex_frame_time_t *ft);
 
 /* Parse --pocsag-mix frame slot specification into pocsag_frame_slots[].
@@ -95,30 +95,19 @@ int flex_scheduler_parse_pocsag_slots(struct flex *flex, const char *spec);
 /* Check if a frame number is designated as a POCSAG slot.
  * Returns 1 if POCSAG, 0 if FLEX. */
 int flex_scheduler_is_pocsag_slot(struct flex *flex, uint32_t frame);
+int flex_scheduler_pocsag_slots_repeat(const struct flex *flex);
 
 /* Compute repeat interval for multiple transmission (Spec Section 3.4.2).
  * repeat_interval = 2^m frames, where m = td_collapse if set, else system collapse. */
 uint32_t flex_scheduler_repeat_interval(int collapse, int td_collapse);
 
+/* Collapse cycle value of the pagers in this network: with multiple transmission the TD collapse cycle has priority over the
+ * system collapse cycle (STD-43A 3.1.3) */
+int flex_scheduler_pager_collapse(const struct flex *flex);
+
 /* Compute repeat unit for multiple transmission (Spec Section 3.4.2, Fig. 3.4.2-3).
  * repeat_unit = num_transmissions × repeat_interval frames. */
 uint32_t flex_scheduler_repeat_unit(int num_transmissions, int collapse, int td_collapse);
-
-/* Determine which subframe index (0..num_transmissions-1) to transmit
- * for the current frame number, given the repeat interval.
- * Returns the subframe index, or 0 if num_transmissions <= 1. */
-int flex_scheduler_subframe_index(uint32_t frame, int num_transmissions,
-				  int collapse, int td_collapse);
-
-/* Request a parameter change (collapse, num_transmissions, td_collapse).
- * Defers the change until the current repeat unit completes, then sends
- * idle frames for one repeat unit at the old params before applying.
- * Returns 1 if deferred, 0 if applied immediately. */
-int flex_scheduler_request_param_change(struct flex *flex,
-					int new_collapse,
-					int new_num_transmissions,
-					int new_td_collapse,
-					uint32_t current_abs_frame);
 
 /* Advance the parameter change state machine.
  * Called each frame during network mode.

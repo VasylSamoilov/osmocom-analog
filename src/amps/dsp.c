@@ -659,11 +659,127 @@ static void sat_encode(amps_t *amps, sample_t *samples, int length)
 	amps->sat_phase65536 = phase;
 }
 
+/* the audio of the network for the mobile, input_num samples at 8 kHz: its call, or the mix of its
+ * two calls */
+static void network_audio(amps_t *amps, sample_t *samples, int input_num)
+{
+	sender_t *sender = &amps->sender;
+	int16_t spl[input_num];
+	transaction_t *trans = amps->trans_list;
+
+	jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
+	call_to_phone(trans ? trans->callref : 0, spl, input_num);
+	int16_to_samples_speech(samples, spl, input_num);
+	/* the calls the mobile hears (a second call, held, a conference: amps.c legs) */
+	if (trans && trans->leg[1].callref) {
+		sample_t a[input_num], b[input_num];
+
+		memcpy(a, samples, sizeof(a));
+		jitter_load_samples(&trans->leg[1].dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
+		call_to_phone(trans->leg[1].callref, spl, input_num);
+		int16_to_samples_speech(b, spl, input_num);
+		amps_legs_mix_down(trans, a, b, samples, input_num);
+		amps_legs_cw_tone(trans, samples, input_num);
+	} else if (trans && trans->leg[0].state == LEG_HELD)
+		memset(samples, 0, sizeof(*samples) * input_num);
+}
+
+/* the audio of a call for the transmitter: compressor, pre-emphasis, the rate of the DSP, limiter,
+ * with the SAT added */
+static void send_audio(amps_t *amps, sample_t *samples, int length)
+{
+	sender_t *sender = &amps->sender;
+	int input_num;
+
+	input_num = samplerate_upsample_input_num(&sender->srstate, length);
+	network_audio(amps, samples, input_num);
+	lvm_add(&lv_tx[LT_NETWORK], samples, input_num);
+
+	/* DTMF TX: Mix DTMF tones into audio (at 8000 Hz, before echo suppressor) */
+	if (amps->trans_list && amps->trans_list->callref)
+		call_dtmf_tx(amps->trans_list->callref, samples, input_num);
+
+	/* Echo suppressor TX reference (far-end audio before DSP processing) */
+	if (amps->trans_list && amps->trans_list->callref)
+		call_echo_suppressor_tx(amps->trans_list->callref, samples, input_num);
+
+	if (!tacs) {
+		double g = pow(10.0, AMPS_TX_GAIN_DB / 20.0);
+		int k;
+
+		for (k = 0; k < input_num; k++)
+			samples[k] *= g;
+	}
+	compress_audio(&amps->cstate, samples, input_num);
+	lvm_add(&lv_tx[LT_COMPRESSOR], samples, input_num);
+
+	/* Pre-emphasis input scaling to prevent excessive peaks.
+	 *
+	 * Pre-emphasis filter: 500 Hz low corner, 2000 Hz high corner, +6 dB/octave
+	 * Gain at 1 kHz = 6 * log2(1000/500) = 6 * 1 = +6 dB = 2.0x
+	 * Gain at 2 kHz = 6 * log2(2000/500) = 6 * 2 = +12 dB = 4.0x (max)
+	 *
+	 * Scale = 1/gain_1kHz = 1/2.0 = 0.50 to maintain unity at 1 kHz reference */
+	if (amps->pre_emphasis) {
+		double preemph_scale = 0.50;
+		int i;
+		for (i = 0; i < input_num; i++)
+			samples[i] *= preemph_scale;
+	}
+
+	/* pre-emphasis at 8 kHz (BEFORE upsample) - use correct shelf filter with unity gain at DC */
+	if (amps->pre_emphasis)
+		pre_emphasis_fast(&amps->estate_tx_fast, samples, input_num);
+	lvm_add(&lv_tx[LT_EMPHASIS], samples, input_num);
+
+	samplerate_upsample(&sender->srstate, samples, input_num, samples, length);
+	lvm_add(&lv_tx[LT_UPSAMPLED], samples, length);
+
+	/* Deviation limiter (per TIA/EIA-553 §2.1.3.1.3): scale down if peak exceeds limit.
+	 * Applied AFTER upsample to limit actual FM deviation. Leave headroom for SAT. */
+	{
+		double sat_headroom = (!tacs) ? AMPS_SAT_DEVIATION : TACS_SAT_DEVIATION;  /* SAT amplitude in normalized units */
+		double max_speech = sender->max_deviation / sender->speech_deviation - sat_headroom;
+		if (!tacs)	/* TIA/EIA-553-A 3.1.3.1.3: voice limited to 12 kHz, SAT excluded */
+			max_speech = AMPS_VOICE_MAX_DEVIATION / sender->speech_deviation;
+		double peak = 0;
+		int i;
+		for (i = 0; i < length; i++) {
+			double v = fabs(samples[i]);
+			if (v > peak) peak = v;
+		}
+		lv_tx_blocks++;
+		if (peak > max_speech)
+			lv_tx_lim_blocks++;
+		if (peak > max_speech) {
+			double scale = max_speech / peak;
+			for (i = 0; i < length; i++)
+				samples[i] *= scale;
+		}
+	}
+
+	lvm_add(&lv_tx[LT_LIMITED], samples, length);
+	lv_tx_count += input_num;
+	if (lv_tx_count >= 8000) {
+		char b[LT_NUM][48];
+		int k;
+
+		for (k = 0; k < LT_NUM; k++)
+			lvm_str(&lv_tx[k], b[k]);
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "LEVEL network->mobile dB: from network %s | compressor %s | emphasis %s | upsampled %s | limited %s | limiter: %ld of %ld blocks (limit %+.1f dB)\n",
+			  b[LT_NETWORK], b[LT_COMPRESSOR], b[LT_EMPHASIS], b[LT_UPSAMPLED], b[LT_LIMITED], lv_tx_lim_blocks, lv_tx_blocks,
+			  20.0 * log10((!tacs) ? AMPS_VOICE_MAX_DEVIATION / sender->speech_deviation : sender->max_deviation / sender->speech_deviation - TACS_SAT_DEVIATION));
+		lv_tx_count = lv_tx_lim_blocks = lv_tx_blocks = 0;
+	}
+	/* encode SAT during call */
+	sat_encode(amps, samples, length);
+}
+
 /* Provide stream of audio toward radio unit */
 void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int length)
 {
 	amps_t *amps = (amps_t *) sender;
-	int count, input_num;
+	int count;
 
 again:
 	switch (amps->dsp_mode) {
@@ -673,156 +789,7 @@ again:
 		break;
 	case DSP_MODE_AUDIO_RX_AUDIO_TX:
 		memset(power, 1, length);
-		input_num = samplerate_upsample_input_num(&sender->srstate, length);
-
-		{
-			int16_t spl[input_num];
-			transaction_t *trans = amps->trans_list;
-
-			jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
-			call_to_phone(trans ? trans->callref : 0, spl, input_num);
-			int16_to_samples_speech(samples, spl, input_num);
-			/* the calls the mobile hears (a second call, held, a conference: amps.c legs) */
-			if (trans && trans->leg[1].callref) {
-				sample_t a[input_num], b[input_num];
-
-				memcpy(a, samples, sizeof(a));
-				jitter_load_samples(&trans->leg[1].dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
-				call_to_phone(trans->leg[1].callref, spl, input_num);
-				int16_to_samples_speech(b, spl, input_num);
-				amps_legs_mix_down(trans, a, b, samples, input_num);
-				amps_legs_cw_tone(trans, samples, input_num);
-			} else if (trans && trans->leg[0].state == LEG_HELD)
-				memset(samples, 0, sizeof(*samples) * input_num);
-		}
-		lvm_add(&lv_tx[LT_NETWORK], samples, input_num);
-
-#if 0 /* TX DEBUG: Uncomment to enable TX path level logging */
-		/* TX DEBUG: Track levels at each stage */
-		static int tx_dbg_count = 0;
-		static double tx_dbg_input_peak = 0, tx_dbg_comp_peak = 0, tx_dbg_emph_peak = 0, tx_dbg_final_peak = 0;
-		{
-			int i;
-			for (i = 0; i < input_num; i++) {
-				double v = fabs(samples[i]);
-				if (v > tx_dbg_input_peak) tx_dbg_input_peak = v;
-			}
-		}
-#endif
-
-		/* DTMF TX: Mix DTMF tones into audio (at 8000 Hz, before echo suppressor) */
-		if (amps->trans_list && amps->trans_list->callref)
-			call_dtmf_tx(amps->trans_list->callref, samples, input_num);
-
-		/* Echo suppressor TX reference (far-end audio before DSP processing) */
-		if (amps->trans_list && amps->trans_list->callref)
-			call_echo_suppressor_tx(amps->trans_list->callref, samples, input_num);
-
-		if (!tacs) {
-			double g = pow(10.0, AMPS_TX_GAIN_DB / 20.0);
-			int k;
-
-			for (k = 0; k < input_num; k++)
-				samples[k] *= g;
-		}
-		compress_audio(&amps->cstate, samples, input_num);
-		lvm_add(&lv_tx[LT_COMPRESSOR], samples, input_num);
-
-#if 0 /* TX DEBUG: After compressor */
-		{
-			int i;
-			for (i = 0; i < input_num; i++) {
-				double v = fabs(samples[i]);
-				if (v > tx_dbg_comp_peak) tx_dbg_comp_peak = v;
-			}
-		}
-#endif
-
-		/* Pre-emphasis input scaling to prevent excessive peaks.
-		 * 
-		 * Pre-emphasis filter: 500 Hz low corner, 2000 Hz high corner, +6 dB/octave
-		 * Gain at 1 kHz = 6 * log2(1000/500) = 6 * 1 = +6 dB = 2.0x
-		 * Gain at 2 kHz = 6 * log2(2000/500) = 6 * 2 = +12 dB = 4.0x (max)
-		 * 
-		 * Scale = 1/gain_1kHz = 1/2.0 = 0.50 to maintain unity at 1 kHz reference */
-		if (amps->pre_emphasis) {
-			double preemph_scale = 0.50;
-			int i;
-			for (i = 0; i < input_num; i++)
-				samples[i] *= preemph_scale;
-		}
-
-		/* pre-emphasis at 8 kHz (BEFORE upsample) - use correct shelf filter with unity gain at DC */
-		if (amps->pre_emphasis)
-			pre_emphasis_fast(&amps->estate_tx_fast, samples, input_num);
-		lvm_add(&lv_tx[LT_EMPHASIS], samples, input_num);
-
-#if 0 /* TX DEBUG: After pre-emphasis */
-		{
-			int i;
-			for (i = 0; i < input_num; i++) {
-				double v = fabs(samples[i]);
-				if (v > tx_dbg_emph_peak) tx_dbg_emph_peak = v;
-			}
-		}
-#endif
-
-		samplerate_upsample(&sender->srstate, samples, input_num, samples, length);
-		lvm_add(&lv_tx[LT_UPSAMPLED], samples, length);
-
-		/* Deviation limiter (per TIA/EIA-553 §2.1.3.1.3): scale down if peak exceeds limit.
-		 * Applied AFTER upsample to limit actual FM deviation. Leave headroom for SAT. */
-		{
-			double sat_headroom = (!tacs) ? AMPS_SAT_DEVIATION : TACS_SAT_DEVIATION;  /* SAT amplitude in normalized units */
-			double max_speech = sender->max_deviation / sender->speech_deviation - sat_headroom;
-			if (!tacs)	/* TIA/EIA-553-A 3.1.3.1.3: voice limited to 12 kHz, SAT excluded */
-				max_speech = AMPS_VOICE_MAX_DEVIATION / sender->speech_deviation;
-			double peak = 0;
-			int i;
-			for (i = 0; i < length; i++) {
-				double v = fabs(samples[i]);
-				if (v > peak) peak = v;
-			}
-			lv_tx_blocks++;
-			if (peak > max_speech)
-				lv_tx_lim_blocks++;
-			if (peak > max_speech) {
-				double scale = max_speech / peak;
-				for (i = 0; i < length; i++)
-					samples[i] *= scale;
-#if 0 /* TX DEBUG: Log when limiter activates */
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "TX LIMITER: peak=%.3f max=%.3f scale=%.3f\n", peak, max_speech, scale);
-#endif
-			}
-#if 0 /* TX DEBUG */
-			if (peak > tx_dbg_final_peak) tx_dbg_final_peak = peak;
-#endif
-		}
-
-#if 0 /* TX DEBUG: Log levels once per second */
-		if (++tx_dbg_count >= 50) {  /* ~1 sec at 20ms frames */
-			LOGP_CHAN(DDSP, LOGL_INFO, "TX PATH: input=%.3f comp=%.3f emph=%.3f final=%.3f\n",
-				tx_dbg_input_peak, tx_dbg_comp_peak, tx_dbg_emph_peak, tx_dbg_final_peak);
-			tx_dbg_count = 0;
-			tx_dbg_input_peak = tx_dbg_comp_peak = tx_dbg_emph_peak = tx_dbg_final_peak = 0;
-		}
-#endif
-
-		lvm_add(&lv_tx[LT_LIMITED], samples, length);
-		lv_tx_count += input_num;
-		if (lv_tx_count >= 8000) {
-			char b[LT_NUM][48];
-			int k;
-
-			for (k = 0; k < LT_NUM; k++)
-				lvm_str(&lv_tx[k], b[k]);
-			LOGP_CHAN(DDSP, LOGL_NOTICE, "LEVEL network->mobile dB: from network %s | compressor %s | emphasis %s | upsampled %s | limited %s | limiter: %ld of %ld blocks (limit %+.1f dB)\n",
-				  b[LT_NETWORK], b[LT_COMPRESSOR], b[LT_EMPHASIS], b[LT_UPSAMPLED], b[LT_LIMITED], lv_tx_lim_blocks, lv_tx_blocks,
-				  20.0 * log10((!tacs) ? AMPS_VOICE_MAX_DEVIATION / sender->speech_deviation : sender->max_deviation / sender->speech_deviation - TACS_SAT_DEVIATION));
-			lv_tx_count = lv_tx_lim_blocks = lv_tx_blocks = 0;
-		}
-		/* encode SAT during call */
-		sat_encode(amps, samples, length);
+		send_audio(amps, samples, length);
 		break;
 	case DSP_MODE_AUDIO_RX_SILENCE_TX:
 		memset(power, 1, length);
@@ -1168,16 +1135,21 @@ static void sender_receive_frame(amps_t *amps, sample_t *samples, int length)
 }
 
 
-/* decode SAT and signaling tone */
-/* Enhanced SAT detection with frequency classification per TIA/EIA-553-A */
-static void sat_decode(amps_t *amps, sample_t *samples, int length)
+/* what one block of the SAT filter measured */
+struct sat_block {
+	double sat_level;	/* the strongest of the three SAT, 1.0 = the nominal deviation */
+	double sat_quality;	/* 0..1: the SAT against the noise reference */
+	double sig_level;	/* signaling tone, 1.0 = the deviation of the data */
+	double sig_quality;	/* 0..1: the signaling tone against the noise reference */
+	enum sat_freq_class freq_class;	/* which SAT frequency is the dominant one */
+};
+
+/* the levels of the three SAT, of the noise reference and of the signaling tone in one block */
+static void sat_measure(amps_t *amps, sample_t *samples, int length, struct sat_block *blk)
 {
 	double results[5], levels[3], sat_deviation;
 	double sat_quality, sig_quality, sat_level, sig_level, noise_level;
 	enum sat_freq_class freq_class;
-	enum sat_state new_state, expected_state;
-	double level_threshold;
-	int required_count;
 	int i;
 
 	/* Run Goertzel filters for all 3 SAT frequencies + noise reference + signaling tone */
@@ -1233,11 +1205,9 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 	display_measurements_update(amps->dmp_sat_level, sat_level * 100.0, 0.0);
 	display_measurements_update(amps->dmp_sat_quality, sat_quality * 100.0, 0.0);
 
-	/* SAT level of every block for power control. Only this: SAT detected
-	 * and SAT lost go to amps_rx_sat() below, on the transitions, as
-	 * upstream. Calling amps_rx_sat() on every block deleted the
-	 * transaction timer every 67 ms: the 1.8 s release timer of the
-	 * signaling tone, the no-answer timeout and others never fired. */
+	/* SAT level of every block for power control. SAT detected and SAT lost
+	 * are told only at the transitions: amps_rx_sat() stops the timer of the
+	 * transaction. */
 	if (amps->sat_detected)
 		amps_rx_sat_level(amps, sat_quality);
 
@@ -1252,9 +1222,19 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 	else
 		amps->dtx_state = 0;
 
-	/* === Enhanced SAT State Machine === */
+	blk->sat_level = sat_level;
+	blk->sat_quality = sat_quality;
+	blk->sig_level = sig_level;
+	blk->sig_quality = sig_quality;
+	blk->freq_class = freq_class;
+}
 
-	/* Determine target state based on level, quality, and frequency */
+/* the SAT state one block stands for: its frequency, if level and quality suffice */
+static enum sat_state sat_block_state(amps_t *amps, enum sat_freq_class freq_class, double sat_level, double sat_quality)
+{
+	enum sat_state new_state;
+	double level_threshold;
+
 	if (freq_class != SAT_FREQ_INVALID && sat_quality > SAT_QUALITY) {
 		/* Apply hysteresis based on current state */
 		level_threshold = (amps->sat_state == SAT_STATE_NONE) ?
@@ -1269,7 +1249,14 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 		new_state = SAT_STATE_NONE;
 	}
 
-	/* State machine persistence logic */
+	return new_state;
+}
+
+/* counts the blocks with the same state; returns 1 when there are as many as the change to it needs */
+static int sat_state_persists(amps_t *amps, enum sat_state new_state)
+{
+	int required_count;
+
 	if (new_state == amps->sat_pending_state) {
 		amps->sat_state_count++;
 	} else {
@@ -1292,72 +1279,78 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 		required_count = 1;
 	}
 
-	/* Apply state transition if persistence requirement met */
-	if (amps->sat_state_count >= required_count) {
-		enum sat_state old_state = amps->sat_state;
+	return amps->sat_state_count >= required_count;
+}
 
-		if (new_state != old_state) {
-			amps->sat_state = new_state;
-			expected_state = scc_to_sat_state(amps->sat);
+/* a new SAT state: detected, lost, or another frequency */
+static void sat_change_state(amps_t *amps, enum sat_state new_state, double sat_quality)
+{
+	enum sat_state old_state = amps->sat_state;
+	enum sat_state expected_state;
 
-			/* Only the channel's own SAT is SAT for the call: the SAT is transmitted by the
-			 * base station and transponded by the mobile station (TIA/EIA-553-A, definitions);
-			 * the mobile treats a SAT that does not agree with SCC as no SAT (2.4.1.3, fade
-			 * timing), the base station's side is Reserved (3.4.1.1, 3.4.1.3) and mirrors it.
-			 * A foreign SAT (a neighbour's phone, the IQ image of another network's channel)
-			 * does not confirm an assignment and does not count as SAT present. */
-			if (old_state == SAT_STATE_NONE && new_state != SAT_STATE_NONE) {
-				/* SAT detected */
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "SAT detected: freq=%s level=%.1f dB quality=%.0f%%\n",
-				          sat_state_name(new_state), amps->sat_level_db, sat_quality * 100.0);
-				amps->sat_detect_count = 0;
-				if (new_state == expected_state) {
-					amps->sat_detected = 1;
-					amps_rx_sat(amps, 1, sat_quality);
-				} else {
-					LOGP_CHAN(DDSP, LOGL_NOTICE, "SAT mismatch: expected %s, detected %s - not the channel's SAT, ignored\n",
-					          sat_state_name(expected_state), sat_state_name(new_state));
-					amps_rx_sat_mismatch(amps, expected_state, new_state);
-				}
-			} else if (old_state != SAT_STATE_NONE && new_state == SAT_STATE_NONE) {
-				/* SAT lost */
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "SAT lost\n");
-				amps->sat_detect_count = 0;
-				if (amps->sat_detected) {
-					amps->sat_detected = 0;
-					amps_rx_sat(amps, 0, 0.0);
-				}
-			} else if (old_state != new_state) {
-				/* SAT frequency changed (handoff candidate) */
-				LOGP_CHAN(DDSP, LOGL_NOTICE, "SAT frequency changed: %s -> %s\n",
-				          sat_state_name(old_state), sat_state_name(new_state));
-				if (new_state == expected_state) {
-					/* the own SAT now */
-					amps->sat_detected = 1;
-					amps_rx_sat(amps, 1, sat_quality);
-				} else {
-					if (amps->sat_detected) {
-						/* the own SAT is gone */
-						amps->sat_detected = 0;
-						amps_rx_sat(amps, 0, 0.0);
-					}
-					amps_rx_sat_mismatch(amps, expected_state, new_state);
-				}
+	amps->sat_state = new_state;
+	expected_state = scc_to_sat_state(amps->sat);
+
+	/* Only the channel's own SAT is SAT for the call: the SAT is transmitted by the
+	 * base station and transponded by the mobile station (TIA/EIA-553-A, definitions);
+	 * the mobile treats a SAT that does not agree with SCC as no SAT (2.4.1.3, fade
+	 * timing), the base station's side is Reserved (3.4.1.1, 3.4.1.3) and mirrors it.
+	 * A foreign SAT (a neighbour's phone, the IQ image of another network's channel)
+	 * does not confirm an assignment and does not count as SAT present. */
+	if (old_state == SAT_STATE_NONE && new_state != SAT_STATE_NONE) {
+		/* SAT detected */
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "SAT detected: freq=%s level=%.1f dB quality=%.0f%%\n",
+		          sat_state_name(new_state), amps->sat_level_db, sat_quality * 100.0);
+		amps->sat_detect_count = 0;
+		if (new_state == expected_state) {
+			amps->sat_detected = 1;
+			amps_rx_sat(amps, 1, sat_quality);
+		} else {
+			LOGP_CHAN(DDSP, LOGL_NOTICE, "SAT mismatch: expected %s, detected %s - not the channel's SAT, ignored\n",
+			          sat_state_name(expected_state), sat_state_name(new_state));
+			amps_rx_sat_mismatch(amps, expected_state, new_state);
+		}
+	} else if (old_state != SAT_STATE_NONE && new_state == SAT_STATE_NONE) {
+		/* SAT lost */
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "SAT lost\n");
+		amps->sat_detect_count = 0;
+		if (amps->sat_detected) {
+			amps->sat_detected = 0;
+			amps_rx_sat(amps, 0, 0.0);
+		}
+	} else if (old_state != new_state) {
+		/* SAT frequency changed (handoff candidate) */
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "SAT frequency changed: %s -> %s\n",
+		          sat_state_name(old_state), sat_state_name(new_state));
+		if (new_state == expected_state) {
+			/* the own SAT now */
+			amps->sat_detected = 1;
+			amps_rx_sat(amps, 1, sat_quality);
+		} else {
+			if (amps->sat_detected) {
+				/* the own SAT is gone */
+				amps->sat_detected = 0;
+				amps_rx_sat(amps, 0, 0.0);
 			}
+			amps_rx_sat_mismatch(amps, expected_state, new_state);
 		}
 	}
+}
 
-	/* === Signaling Tone Detection === */
-	/* For handoff, use fast detection (1 sample) since ST is only 50ms
-	 * For other states, use normal detection (6 samples) to avoid false positives
-	 */
+/* Signaling tone. At a handoff it is detected with one block (the tone lasts 50 ms), else with
+ * SIG_DETECT_COUNT blocks. */
+static void sig_decode(amps_t *amps, double sig_level, double sig_quality)
+{
 	int sig_detect_threshold = SIG_DETECT_COUNT;
 	transaction_t *trans = amps->trans_list;
+	uint64_t off_block;
+
+	/* === Signaling Tone Detection === */
 	if (trans && trans->state == TRANS_CALL_HANDOFF_SEND) {
 		/* Fast ST detection for handoff - 50ms ST needs immediate detection */
 		sig_detect_threshold = 1;
 	}
-	
+
 	/* The tone's length from the blocks, not from the detection times: it is detected after
 	 * sig_detect_threshold blocks with the tone and lost after SIG_LOST_COUNT without, so those
 	 * times are the length minus 2 blocks (a flash of 400 ms read 267 ms) and they follow the
@@ -1381,8 +1374,7 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 		if (amps->sig_detected == 1) {
 			amps->sig_detect_count++;
 			if (amps->sig_detect_count == SIG_LOST_COUNT) {
-				uint64_t off_block = amps->sig_block - (uint64_t)(SIG_LOST_COUNT - 1);
-
+				off_block = amps->sig_block - (uint64_t)(SIG_LOST_COUNT - 1);
 				amps->sig_detected = 0;
 				amps->sig_detect_count = 0;
 				amps->st_length = (double)(off_block - amps->sig_on_block) * (double)amps->sat_samples / (double)amps->sender.samplerate;
@@ -1393,6 +1385,20 @@ static void sat_decode(amps_t *amps, sample_t *samples, int length)
 		} else
 			amps->sig_detect_count = 0;
 	}
+}
+
+/* decode SAT and signaling tone */
+/* Enhanced SAT detection with frequency classification per TIA/EIA-553-A */
+static void sat_decode(amps_t *amps, sample_t *samples, int length)
+{
+	struct sat_block blk;
+	enum sat_state new_state;
+
+	sat_measure(amps, samples, length, &blk);
+	new_state = sat_block_state(amps, blk.freq_class, blk.sat_level, blk.sat_quality);
+	if (sat_state_persists(amps, new_state) && new_state != amps->sat_state)
+		sat_change_state(amps, new_state, blk.sat_quality);
+	sig_decode(amps, blk.sig_level, blk.sig_quality);
 }
 
 /* Fast ST detection for handoff - runs every 20ms instead of 66ms
@@ -1462,14 +1468,15 @@ static void fast_st_decode(amps_t *amps, sample_t *samples, int length)
 	}
 }
 
-static void sender_receive_audio(amps_t *amps, sample_t *samples, int length)
+/* The fast detector of the signaling tone gets the samples as they come (ahead of the delay of the
+ * SAT detector): at a handoff (mode 1) and as the gate of the FVC orders in the conversation (2). */
+static void fast_st_feed(amps_t *amps, transaction_t *trans, sample_t *samples, int length)
 {
-	transaction_t *trans = amps->trans_list;
-	sample_t *spl, s;
-	int max, pos;
-	int i;
+	sample_t *fast_spl;
+	int fast_max, fast_pos;
 	int use_fast_st = 0;
-	
+	int i;
+
 	/* Check if we should use fast ST detection (during handoff; in the conversation as the gate of
 	 * the FVC orders) */
 	if (trans && trans->state == TRANS_CALL_HANDOFF_SEND) {
@@ -1489,10 +1496,9 @@ static void sender_receive_audio(amps_t *amps, sample_t *samples, int length)
 	 * This gives us the most recent samples for quick ST detection
 	 */
 	if (use_fast_st && amps->fast_st_buffer) {
-		sample_t *fast_spl = amps->fast_st_buffer;
-		int fast_max = amps->fast_st_samples;
-		int fast_pos = amps->fast_st_pos;
-		
+		fast_spl = amps->fast_st_buffer;
+		fast_max = amps->fast_st_samples;
+		fast_pos = amps->fast_st_pos;
 		/* Use the raw incoming samples for fast ST detection */
 		for (i = 0; i < length; i++) {
 			fast_spl[fast_pos++] = samples[i];
@@ -1503,8 +1509,16 @@ static void sender_receive_audio(amps_t *amps, sample_t *samples, int length)
 		}
 		amps->fast_st_pos = fast_pos;
 	}
+}
 
-	/* SAT / signalling tone detection */
+/* The samples through the buffer of the SAT detector: they come out delayed by one block, so the
+ * audio of the block in which the SAT is detected is not lost. Each full block is decoded. */
+static void sat_feed(amps_t *amps, sample_t *samples, int length)
+{
+	sample_t *spl, s;
+	int max, pos;
+	int i;
+
 	max = amps->sat_samples;
 	spl = amps->sat_filter_spl;
 	pos = amps->sat_filter_pos;
@@ -1519,598 +1533,134 @@ static void sender_receive_audio(amps_t *amps, sample_t *samples, int length)
 		}
 	}
 	amps->sat_filter_pos = pos;
+}
+
+#define FM_NOISE_GATE_THRESHOLD 0.10	/* 1.0 = speech deviation; about 290 Hz */
+#define FM_NOISE_GATE_MAKEUP (1.0 / (1.0 - FM_NOISE_GATE_THRESHOLD))
+
+/* The noise floor of the FM demodulator is removed: what is below the threshold becomes zero, the
+ * rest is reduced by the threshold and expanded to the full range again. */
+static void noise_gate(sample_t *samples, int length)
+{
+	int j;
+
+	for (j = 0; j < length; j++) {
+		double val = samples[j];
+		double abs_val = fabs(val);
+
+		if (abs_val < FM_NOISE_GATE_THRESHOLD) {
+			/* Below threshold: gate to zero */
+			samples[j] = 0.0;
+		} else {
+			/* Above threshold: subtract threshold and apply makeup gain */
+			double sign = (val >= 0.0) ? 1.0 : -1.0;
+			samples[j] = sign * (abs_val - FM_NOISE_GATE_THRESHOLD) * FM_NOISE_GATE_MAKEUP;
+		}
+	}
+}
+
+/* the voice of the mobile in a call: data in the voice (blank and burst), filters, 8 kHz,
+ * de-emphasis, expander, then in blocks of 160 samples to the network */
+static void receive_voice(amps_t *amps, transaction_t *trans, sample_t *samples, int length)
+{
+	sample_t *spl;
+	int pos, count;
+	int i;
+
+	/* data in the voice (blank and burst): the unfiltered samples go to the FSK decoder too; the
+	 * audio is not muted during a frame */
+	for (i = 0; i < length; i++)
+		fsk_rx_sample(amps, samples[i]);
+
+	/* high pass (300 Hz) against DC and low frequency noise */
+	iir_process(&amps->rx_hpf, samples, length);
+
+	/* notch (6000 Hz) against the SAT */
+	iir_process(&amps->rx_notch_filter, samples, length);
+
+	lvm_add(&lv_rx[LR_RADIO], samples, length);
+	noise_gate(samples, length);
+
+	lvm_add(&lv_rx[LR_GATED], samples, length);
+
+	/* No extra LPF - downsampler has built-in 3400Hz anti-aliasing filter.
+	 * Notch filter above removes SAT tones (5970/6000/6030 Hz). */
+
+	count = samplerate_downsample(&amps->sender.srstate, samples, length);
+	lvm_add(&lv_rx[LR_8KHZ], samples, count);
+
+	/* de-emphasis at 8000 Hz (estate_rx) */
+	if (amps->de_emphasis) {
+		/* DC filter MUST be applied before de-emphasis to prevent accumulation.
+		 * The de-emphasis filter is y = x + factor*y_last, which accumulates DC.
+		 * Without DC removal, the output grows over time (rising noise floor). */
+		dc_filter(&amps->estate_rx, samples, count);
+		de_emphasis(&amps->estate_rx, samples, count);
+	}
+	lvm_add(&lv_rx[LR_DEEMPH], samples, count);
+
+	/* Voice band filter (300-3400 Hz) before expander
+	 * Uses separate HPF + LPF since iir_bandpass_init() is a resonant filter
+	 * for single-frequency detection, not a wide passband filter.
+	 * This limits bandwidth so expander envelope tracks only voice band energy,
+	 * not wideband receiver noise that would keep envelope elevated during silence */
+	iir_process(&amps->rx_voice_hpf, samples, count);
+	iir_process(&amps->rx_voice_lpf, samples, count);
+	lvm_add(&lv_rx[LR_VOICE], samples, count);
+
+	expand_audio(&amps->cstate, samples, count);
+	lvm_add(&lv_rx[LR_NETWORK], samples, count);
+	lv_rx_count += count;
+	if (lv_rx_count >= 8000) {
+		char b[LR_NUM][48];
+		int k;
+
+		for (k = 0; k < LR_NUM; k++)
+			lvm_str(&lv_rx[k], b[k]);
+		LOGP_CHAN(DDSP, LOGL_NOTICE, "LEVEL mobile->network dB: radio %s | gated %s | 8 kHz %s | de-emphasis %s | voice band (compressed) %s | to network %s\n",
+			  b[LR_RADIO], b[LR_GATED], b[LR_8KHZ], b[LR_DEEMPH], b[LR_VOICE], b[LR_NETWORK]);
+		lv_rx_count = 0;
+	}
+
+	/* The voice of the mobile is valid only with its SAT and without ST: with ST it confirms an order
+	 * or releases (1.8 s, then its transmitter goes off), without SAT the carrier is gone or faded.
+	 * Then it is noise ("pshshsh" on the other phone when a phone hung up): send silence. The audio
+	 * is delayed by the SAT detection window above, so the detection is in time for it. */
+	if (!amps->sat_detected || amps->sig_detected)
+		memset(samples, 0, sizeof(*samples) * count);
+
+	/* Echo suppressor RX processing (near-end audio after DSP processing) */
+	call_echo_suppressor_rx(trans->callref, samples, count);
+
+	/* DTMF RX: Detect DTMF tones (after echo suppressor) */
+	call_dtmf_rx(trans->callref, samples, count);
+
+	spl = amps->sender.rxbuf;
+	pos = amps->sender.rxbuf_pos;
+	for (i = 0; i < count; i++) {
+		spl[pos++] = samples[i];
+		if (pos == 160) {
+			if (amps->dtx_state == 0)
+				comfort_noise(spl, 160);
+			amps_legs_up_audio(trans, spl);
+			pos = 0;
+		}
+	}
+	amps->sender.rxbuf_pos = pos;
+}
+
+static void sender_receive_audio(amps_t *amps, sample_t *samples, int length)
+{
+	transaction_t *trans = amps->trans_list;
+
+	fast_st_feed(amps, trans, samples, length);
+	sat_feed(amps, samples, length);
 
 	/* receive audio, but only if call established and SAT detected */
-
 	if ((amps->dsp_mode == DSP_MODE_AUDIO_RX_AUDIO_TX || amps->dsp_mode == DSP_MODE_AUDIO_RX_FRAME_TX)
-	 && trans && trans->callref) {
-		int pos, count;
-		int i;
-
-		/* DEBUG: Log RAW input levels before any filtering (disabled - uncomment to enable)
-		 * Logs: RAW-INPUT: avg/peak dB levels of FM demodulated signal */
-#if 0
-		{
-			static int raw_count = 0;
-			static double raw_sum = 0;
-			static double raw_max = 0;
-			int j;
-			for (j = 0; j < length; j++) {
-				double abs_val = fabs(samples[j]);
-				raw_sum += abs_val;
-				if (abs_val > raw_max) raw_max = abs_val;
-			}
-			raw_count += length;
-			if (raw_count >= 8000 * (amps->sender.samplerate / 8000)) {
-				double avg_db = (raw_sum > 0) ? 20.0 * log10(raw_sum / raw_count) : -100.0;
-				double max_db = (raw_max > 0) ? 20.0 * log10(raw_max) : -100.0;
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "RAW-INPUT: avg=%.1fdB peak=%.1fdB\n", avg_db, max_db);
-				raw_count = 0;
-				raw_sum = 0;
-				raw_max = 0;
-			}
-		}
-#endif
-
-		/* Parallel FSK detection (Blank-and-Burst support) */
-		/* We process raw samples before filtering to catch dotting/sync */
-		for (i = 0; i < length; i++) {
-			/* Optimization: Only process full FSK if we are "hunting" (dotting detected) or "syncing" */
-			/* Lightweight dotting check is cheap. Full decoding happens only if dotting triggers. */
-			fsk_rx_sample(amps, samples[i]);
-		}
-
-		/* If we catch a digital frame during audio mode, we might want to mute audio (blanking) */
-		/* For now, we let both run. If FSK decoder wins, it triggers a callback. */
-
-		/* de-emphasis */
-		/* downsample first (channel filter) */
-		/* But first! Apply RX Pre-Filter to remove SAT tone (6kHz) and noise before downsampling */
-		/* Apply HPF (300Hz) first to kill DC and LF noise */
-		iir_process(&amps->rx_hpf, samples, length);
-
-		/* DEBUG: Log levels AFTER HPF (disabled - uncomment to enable)
-		 * Logs: AFTER-HPF: avg/peak dB levels after 300Hz highpass filter */
-#if 0
-		{
-			static int hpf_count = 0;
-			static double hpf_sum = 0;
-			static double hpf_max = 0;
-			int j;
-			for (j = 0; j < length; j++) {
-				double abs_val = fabs(samples[j]);
-				hpf_sum += abs_val;
-				if (abs_val > hpf_max) hpf_max = abs_val;
-			}
-			hpf_count += length;
-			if (hpf_count >= amps->sender.samplerate) {
-				double avg_db = (hpf_sum > 0) ? 20.0 * log10(hpf_sum / hpf_count) : -100.0;
-				double max_db = (hpf_max > 0) ? 20.0 * log10(hpf_max) : -100.0;
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "AFTER-HPF: avg=%.1fdB peak=%.1fdB\n", avg_db, max_db);
-				hpf_count = 0;
-				hpf_sum = 0;
-				hpf_max = 0;
-			}
-		}
-#endif
-
-		/* DEBUG: Spectrum analysis BEFORE notch filter (disabled - uncomment to enable)
-		 * Logs: PRE-NOTCH-BANDS (voice/SAT band energy), PRE-NOTCH-SAT (5970/6000/6030 Hz levels)
-		 * Uses Goertzel filters to measure frequency content before SAT notch removal */
-#if 0
-		{
-			#define PRE_NOTCH_NUM_FREQS 15
-			static const double pre_notch_freqs[PRE_NOTCH_NUM_FREQS] = {
-				100.0, 200.0, 300.0,
-				500.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0, 3400.0,
-				4000.0, 5000.0,
-				5970.0, 6000.0, 6030.0
-			};
-			static goertzel_t pre_notch_goertzel[PRE_NOTCH_NUM_FREQS];
-			static int pre_notch_initialized = 0;
-			static sample_t *pre_notch_buffer = NULL;
-			static int pre_notch_pos = 0;
-			static int pre_notch_size = 0;
-			static int pre_notch_report_count = 0;
-			
-			if (!pre_notch_initialized) {
-				int f;
-				for (f = 0; f < PRE_NOTCH_NUM_FREQS; f++) {
-					audio_goertzel_init(&pre_notch_goertzel[f], pre_notch_freqs[f], amps->sender.samplerate);
-				}
-				pre_notch_size = amps->sender.samplerate / 10;
-				pre_notch_buffer = calloc(pre_notch_size, sizeof(sample_t));
-				pre_notch_initialized = 1;
-			}
-			
-			if (pre_notch_buffer) {
-				int j;
-				for (j = 0; j < length; j++) {
-					pre_notch_buffer[pre_notch_pos++] = samples[j];
-					if (pre_notch_pos >= pre_notch_size) {
-						double results[PRE_NOTCH_NUM_FREQS];
-						
-						audio_goertzel(pre_notch_goertzel, pre_notch_buffer, pre_notch_size, 0, results, PRE_NOTCH_NUM_FREQS);
-						
-						double sat_band_energy = sqrt((results[12]*results[12] + results[13]*results[13] + results[14]*results[14]) / 3.0);
-						double voice_band_energy = sqrt((results[3]*results[3] + results[4]*results[4] + results[5]*results[5] + 
-						                                 results[6]*results[6] + results[7]*results[7] + results[8]*results[8] + 
-						                                 results[9]*results[9]) / 7.0);
-						
-						double sat_band_db = (sat_band_energy > 0) ? 20.0 * log10(sat_band_energy) : -100.0;
-						double voice_band_db = (voice_band_energy > 0) ? 20.0 * log10(voice_band_energy) : -100.0;
-						
-						pre_notch_report_count++;
-						if (pre_notch_report_count >= 10) {
-							double db_5970 = (results[12] > 0) ? 20.0 * log10(results[12]) : -100.0;
-							double db_6000 = (results[13] > 0) ? 20.0 * log10(results[13]) : -100.0;
-							double db_6030 = (results[14] > 0) ? 20.0 * log10(results[14]) : -100.0;
-							LOGP_CHAN(DDSP, LOGL_DEBUG, "PRE-NOTCH-BANDS: Voice=%.1fdB SAT=%.1fdB\n",
-								voice_band_db, sat_band_db);
-							LOGP_CHAN(DDSP, LOGL_DEBUG, "PRE-NOTCH-SAT: 5970Hz=%.1fdB 6000Hz=%.1fdB 6030Hz=%.1fdB\n",
-								db_5970, db_6000, db_6030);
-							pre_notch_report_count = 0;
-						}
-						
-						pre_notch_pos = 0;
-					}
-				}
-			}
-		}
-#endif
-
-		/* Apply Notch Filter (6000Hz) to kill the pilot tone */
-		iir_process(&amps->rx_notch_filter, samples, length);
-
-		/* DEBUG: Log levels AFTER NOTCH (disabled - uncomment to enable)
-		 * Logs: AFTER-NOTCH: avg/peak dB levels after SAT notch filter */
-#if 0
-		{
-			static int notch_count = 0;
-			static double notch_sum = 0;
-			static double notch_max = 0;
-			int j;
-			for (j = 0; j < length; j++) {
-				double abs_val = fabs(samples[j]);
-				notch_sum += abs_val;
-				if (abs_val > notch_max) notch_max = abs_val;
-			}
-			notch_count += length;
-			if (notch_count >= amps->sender.samplerate) {
-				double avg_db = (notch_sum > 0) ? 20.0 * log10(notch_sum / notch_count) : -100.0;
-				double max_db = (notch_max > 0) ? 20.0 * log10(notch_max) : -100.0;
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "AFTER-NOTCH: avg=%.1fdB peak=%.1fdB\n", avg_db, max_db);
-				notch_count = 0;
-				notch_sum = 0;
-				notch_max = 0;
-			}
-		}
-#endif
-
-		/* FM Noise Gate with Makeup Gain
-		 * 
-		 * FM demodulation produces a noise floor (~0.09 normalized) even during silence.
-		 * This gate removes signals below threshold and expands the remaining signal
-		 * to restore full amplitude range.
-		 *
-		 * threshold = 0.10 (normalized) = ~290 Hz deviation
-		 * makeup_gain = 1.0 / (1.0 - threshold) = 1.111
-		 */
-		lvm_add(&lv_rx[LR_RADIO], samples, length);
-		{
-			#define FM_NOISE_GATE_THRESHOLD 0.10
-			#define FM_NOISE_GATE_MAKEUP (1.0 / (1.0 - FM_NOISE_GATE_THRESHOLD))
-			int j;
-			
-			for (j = 0; j < length; j++) {
-				double val = samples[j];
-				double abs_val = fabs(val);
-				
-				if (abs_val < FM_NOISE_GATE_THRESHOLD) {
-					/* Below threshold: gate to zero */
-					samples[j] = 0.0;
-				} else {
-					/* Above threshold: subtract threshold and apply makeup gain */
-					double sign = (val >= 0.0) ? 1.0 : -1.0;
-					samples[j] = sign * (abs_val - FM_NOISE_GATE_THRESHOLD) * FM_NOISE_GATE_MAKEUP;
-				}
-			}
-		}
-
-		lvm_add(&lv_rx[LR_GATED], samples, length);
-
-		/* DEBUG: FM-GATE statistics (disabled - uncomment to enable)
-		 * Logs: FM-GATE: input/output dB levels, percentage of samples gated */
-#if 0
-		{
-			static int gate_dbg_count = 0;
-			static int gate_dbg_gated = 0;
-			static double gate_dbg_sum_in = 0;
-			static double gate_dbg_sum_out = 0;
-			static double gate_dbg_max_in = 0;
-			static double gate_dbg_max_out = 0;
-			int j;
-			
-			for (j = 0; j < length; j++) {
-				/* Note: would need to track before/after gate separately */
-			}
-			
-			gate_dbg_count += length;
-			if (gate_dbg_count >= amps->sender.samplerate) {
-				double gated_pct = 100.0 * gate_dbg_gated / gate_dbg_count;
-				double in_avg = gate_dbg_sum_in / gate_dbg_count;
-				double out_avg = gate_dbg_sum_out / gate_dbg_count;
-				double in_db = (in_avg > 0) ? 20.0 * log10(in_avg) : -100.0;
-				double out_db = (out_avg > 0) ? 20.0 * log10(out_avg) : -100.0;
-				double in_pk_db = (gate_dbg_max_in > 0) ? 20.0 * log10(gate_dbg_max_in) : -100.0;
-				double out_pk_db = (gate_dbg_max_out > 0) ? 20.0 * log10(gate_dbg_max_out) : -100.0;
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "FM-GATE: in=%.1fdB(pk%.1f) out=%.1fdB(pk%.1f) gated=%.1f%% thr=%.2f\n", 
-					in_db, in_pk_db, out_db, out_pk_db, gated_pct, FM_NOISE_GATE_THRESHOLD);
-				gate_dbg_count = 0;
-				gate_dbg_gated = 0;
-				gate_dbg_sum_in = 0;
-				gate_dbg_sum_out = 0;
-				gate_dbg_max_in = 0;
-				gate_dbg_max_out = 0;
-			}
-		}
-#endif
-
-		/* DEBUG: Measure voice band (300-3400 Hz) broadband energy after notch (disabled - uncomment to enable)
-		 * Logs: VOICEBAND-FILTERED: avg/peak dB in 300-3400Hz band using IIR bandpass */
-#if 0
-		{
-			static iir_filter_t vb_hpf;  /* 300 Hz highpass */
-			static iir_filter_t vb_lpf;  /* 3400 Hz lowpass */
-			static int vb_initialized = 0;
-			static int vb_count = 0;
-			static double vb_sum = 0;
-			static double vb_max = 0;
-			static sample_t *vb_buffer = NULL;
-			static int vb_buffer_size = 0;
-			
-			if (!vb_initialized) {
-				iir_highpass_init(&vb_hpf, 300.0, amps->sender.samplerate, 2);
-				iir_lowpass_init(&vb_lpf, 3400.0, amps->sender.samplerate, 2);
-				vb_initialized = 1;
-			}
-			
-			/* Allocate/reallocate buffer if needed */
-			if (length > vb_buffer_size) {
-				free(vb_buffer);
-				vb_buffer = malloc(length * sizeof(sample_t));
-				vb_buffer_size = length;
-			}
-			
-			if (vb_buffer) {
-				int j;
-				/* Copy samples and apply bandpass filter */
-				memcpy(vb_buffer, samples, length * sizeof(sample_t));
-				iir_process(&vb_hpf, vb_buffer, length);
-				iir_process(&vb_lpf, vb_buffer, length);
-				
-				/* Measure filtered signal */
-				for (j = 0; j < length; j++) {
-					double abs_val = fabs(vb_buffer[j]);
-					vb_sum += abs_val;
-					if (abs_val > vb_max) vb_max = abs_val;
-				}
-				vb_count += length;
-				
-				if (vb_count >= amps->sender.samplerate) {
-					double avg_db = (vb_sum > 0) ? 20.0 * log10(vb_sum / vb_count) : -100.0;
-					double max_db = (vb_max > 0) ? 20.0 * log10(vb_max) : -100.0;
-					LOGP_CHAN(DDSP, LOGL_DEBUG, "VOICEBAND-FILTERED: avg=%.1fdB peak=%.1fdB (300-3400Hz)\n", avg_db, max_db);
-					vb_count = 0;
-					vb_sum = 0;
-					vb_max = 0;
-				}
-			}
-		}
-#endif
-
-		/* DEBUG: Comprehensive spectrum analysis after notch using Goertzel (disabled - uncomment to enable)
-		 * Logs: SPECTRUM-BANDS (low/voice/above-voice/SAT/high freq band energies)
-		 *       SPECTRUM-LOW (100/200/300 Hz), SPECTRUM-VOICE (500-3400 Hz)
-		 *       SPECTRUM-HIGH (4k/5k Hz), SPECTRUM-SAT (5970/6000/6030 Hz)
-		 *       SPECTRUM-ULTRAHIGH (7k-40k Hz)
-		 * Uses 22 Goertzel filters with 100ms window for ~10Hz resolution */
-#if 0
-		{
-			/* Frequency bins for analysis:
-			 * - Low freq (HPF check): 100, 200, 300 Hz
-			 * - Voice band: 500, 1000, 1500, 2000, 2500, 3000, 3400 Hz
-			 * - Above voice: 4000, 5000 Hz
-			 * - SAT band: 5970, 6000, 6030 Hz
-			 * - High freq (above SAT): 7000, 8000, 10000, 15000, 20000, 30000, 40000 Hz
-			 */
-			#define DIAG_NUM_FREQS 22
-			static const double diag_freqs[DIAG_NUM_FREQS] = {
-				100.0, 200.0, 300.0,           /* Low freq - should be attenuated by HPF */
-				500.0, 1000.0, 1500.0, 2000.0, 2500.0, 3000.0, 3400.0,  /* Voice band */
-				4000.0, 5000.0,                /* Above voice, below SAT */
-				5970.0, 6000.0, 6030.0,        /* SAT band - should be attenuated by notch */
-				7000.0, 8000.0, 10000.0, 15000.0, 20000.0, 30000.0, 40000.0  /* High freq above SAT */
-			};
-			static goertzel_t diag_goertzel[DIAG_NUM_FREQS];
-			static int diag_initialized = 0;
-			static sample_t *diag_buffer = NULL;
-			static int diag_pos = 0;
-			static int diag_size = 0;
-			static int diag_report_count = 0;
-			
-			if (!diag_initialized) {
-				int f;
-				for (f = 0; f < DIAG_NUM_FREQS; f++) {
-					audio_goertzel_init(&diag_goertzel[f], diag_freqs[f], amps->sender.samplerate);
-				}
-				/* Use 100ms window for ~10Hz frequency resolution */
-				diag_size = amps->sender.samplerate / 10;
-				diag_buffer = calloc(diag_size, sizeof(sample_t));
-				if (diag_buffer) {
-					LOGP_CHAN(DDSP, LOGL_DEBUG, "SPECTRUM-DIAG: initialized %d freq bins, %dms window @ %dHz\n",
-						DIAG_NUM_FREQS, diag_size * 1000 / amps->sender.samplerate, amps->sender.samplerate);
-				}
-				diag_initialized = 1;
-			}
-			
-			if (diag_buffer) {
-				int j;
-				for (j = 0; j < length; j++) {
-					diag_buffer[diag_pos++] = samples[j];
-					if (diag_pos >= diag_size) {
-						double results[DIAG_NUM_FREQS];
-						double results_db[DIAG_NUM_FREQS];
-						int f;
-						
-						audio_goertzel(diag_goertzel, diag_buffer, diag_size, 0, results, DIAG_NUM_FREQS);
-						
-						for (f = 0; f < DIAG_NUM_FREQS; f++) {
-							results_db[f] = (results[f] > 0) ? 20.0 * log10(results[f]) : -100.0;
-						}
-						
-						/* Calculate band energies (RMS of linear values, then to dB) */
-						double low_freq_energy = sqrt((results[0]*results[0] + results[1]*results[1] + results[2]*results[2]) / 3.0);
-						double voice_band_energy = sqrt((results[3]*results[3] + results[4]*results[4] + results[5]*results[5] + 
-						                                 results[6]*results[6] + results[7]*results[7] + results[8]*results[8] + 
-						                                 results[9]*results[9]) / 7.0);
-						double above_voice_energy = sqrt((results[10]*results[10] + results[11]*results[11]) / 2.0);
-						double sat_band_energy = sqrt((results[12]*results[12] + results[13]*results[13] + results[14]*results[14]) / 3.0);
-						double high_freq_energy = sqrt((results[15]*results[15] + results[16]*results[16] + results[17]*results[17] +
-						                                results[18]*results[18] + results[19]*results[19] + results[20]*results[20] +
-						                                results[21]*results[21]) / 7.0);
-						
-						double low_freq_db = (low_freq_energy > 0) ? 20.0 * log10(low_freq_energy) : -100.0;
-						double voice_band_db = (voice_band_energy > 0) ? 20.0 * log10(voice_band_energy) : -100.0;
-						double above_voice_db = (above_voice_energy > 0) ? 20.0 * log10(above_voice_energy) : -100.0;
-						double sat_band_db = (sat_band_energy > 0) ? 20.0 * log10(sat_band_energy) : -100.0;
-						double high_freq_db = (high_freq_energy > 0) ? 20.0 * log10(high_freq_energy) : -100.0;
-						
-						/* Report every 1 second (10 windows) */
-						diag_report_count++;
-						if (diag_report_count >= 10) {
-							LOGP_CHAN(DDSP, LOGL_DEBUG, "SPECTRUM-BANDS: LowFreq=%.1fdB Voice=%.1fdB AboveVoice=%.1fdB SAT=%.1fdB HighFreq=%.1fdB\n",
-								low_freq_db, voice_band_db, above_voice_db, sat_band_db, high_freq_db);
-							LOGP_CHAN(DDSP, LOGL_DEBUG, "SPECTRUM-LOW: 100Hz=%.1fdB 200Hz=%.1fdB 300Hz=%.1fdB\n",
-								results_db[0], results_db[1], results_db[2]);
-							LOGP_CHAN(DDSP, LOGL_DEBUG, "SPECTRUM-VOICE: 500=%.1f 1k=%.1f 1.5k=%.1f 2k=%.1f 2.5k=%.1f 3k=%.1f 3.4k=%.1fdB\n",
-								results_db[3], results_db[4], results_db[5], results_db[6], results_db[7], results_db[8], results_db[9]);
-							LOGP_CHAN(DDSP, LOGL_DEBUG, "SPECTRUM-HIGH: 4kHz=%.1fdB 5kHz=%.1fdB\n",
-								results_db[10], results_db[11]);
-							LOGP_CHAN(DDSP, LOGL_DEBUG, "SPECTRUM-SAT: 5970Hz=%.1fdB 6000Hz=%.1fdB 6030Hz=%.1fdB\n",
-								results_db[12], results_db[13], results_db[14]);
-							LOGP_CHAN(DDSP, LOGL_DEBUG, "SPECTRUM-ULTRAHIGH: 7k=%.1f 8k=%.1f 10k=%.1f 15k=%.1f 20k=%.1f 30k=%.1f 40k=%.1fdB\n",
-								results_db[15], results_db[16], results_db[17], results_db[18], results_db[19], results_db[20], results_db[21]);
-							diag_report_count = 0;
-						}
-						
-						diag_pos = 0;
-					}
-				}
-			}
-		}
-#endif
-
-		/* DEBUG: Sub-band energy measurement using time-domain (disabled - uncomment to enable)
-		 * Logs: SUBBAND-AVG (total + 6 sub-band average dB), SUBBAND-PK (peak dB per band)
-		 * Sub-bands: 0-500, 500-1k, 1k-2k, 2k-3k, 3k-4k, 4k-6k Hz
-		 * Shows what the expander would see if we split the signal into bands */
-#if 0
-		{
-			#define NUM_SUBBANDS 6
-			/* Sub-bands: 0-500, 500-1000, 1000-2000, 2000-3000, 3000-4000, 4000-6000 Hz */
-			static iir_filter_t subband_lpf[NUM_SUBBANDS];
-			static iir_filter_t subband_hpf[NUM_SUBBANDS];
-			static int subband_initialized = 0;
-			static double subband_sum[NUM_SUBBANDS];
-			static double subband_max[NUM_SUBBANDS];
-			static int subband_count = 0;
-			static int subband_report = 0;
-			
-			/* Band edges: [low, high] for each sub-band */
-			static const double band_low[NUM_SUBBANDS] = {100, 500, 1000, 2000, 3000, 4000};
-			static const double band_high[NUM_SUBBANDS] = {500, 1000, 2000, 3000, 4000, 6000};
-			
-			if (!subband_initialized) {
-				int b;
-				for (b = 0; b < NUM_SUBBANDS; b++) {
-					iir_highpass_init(&subband_hpf[b], band_low[b], amps->sender.samplerate, 2);
-					iir_lowpass_init(&subband_lpf[b], band_high[b], amps->sender.samplerate, 2);
-					subband_sum[b] = 0;
-					subband_max[b] = 0;
-				}
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "SUBBAND: initialized %d bands for time-domain measurement\n", NUM_SUBBANDS);
-				subband_initialized = 1;
-			}
-			
-			/* Process each sub-band */
-			int b;
-			for (b = 0; b < NUM_SUBBANDS; b++) {
-				/* Copy samples and apply bandpass */
-				sample_t filtered[length];
-				memcpy(filtered, samples, length * sizeof(sample_t));
-				iir_process(&subband_hpf[b], filtered, length);
-				iir_process(&subband_lpf[b], filtered, length);
-				
-				/* Measure like expander: sum of absolute values */
-				int j;
-				for (j = 0; j < length; j++) {
-					double abs_val = fabs(filtered[j]);
-					subband_sum[b] += abs_val;
-					if (abs_val > subband_max[b])
-						subband_max[b] = abs_val;
-				}
-			}
-			subband_count += length;
-			
-			/* Report every second */
-			if (subband_count >= amps->sender.samplerate) {
-				subband_report++;
-				if (subband_report >= 1) {
-					double db[NUM_SUBBANDS], pk[NUM_SUBBANDS];
-					double total_sum = 0;
-					for (b = 0; b < NUM_SUBBANDS; b++) {
-						double avg = subband_sum[b] / subband_count;
-						db[b] = (avg > 0) ? 20.0 * log10(avg) : -100.0;
-						pk[b] = (subband_max[b] > 0) ? 20.0 * log10(subband_max[b]) : -100.0;
-						total_sum += subband_sum[b];
-					}
-					double total_avg = total_sum / subband_count;
-					double total_db = (total_avg > 0) ? 20.0 * log10(total_avg) : -100.0;
-					
-					LOGP_CHAN(DDSP, LOGL_DEBUG, "SUBBAND-AVG: Total=%.1fdB | 0-500=%.1f | 500-1k=%.1f | 1k-2k=%.1f | 2k-3k=%.1f | 3k-4k=%.1f | 4k-6k=%.1fdB\n",
-						total_db, db[0], db[1], db[2], db[3], db[4], db[5]);
-					LOGP_CHAN(DDSP, LOGL_DEBUG, "SUBBAND-PK:  | 0-500=%.1f | 500-1k=%.1f | 1k-2k=%.1f | 2k-3k=%.1f | 3k-4k=%.1f | 4k-6k=%.1fdB\n",
-						pk[0], pk[1], pk[2], pk[3], pk[4], pk[5]);
-					subband_report = 0;
-				}
-				
-				/* Reset accumulators */
-				for (b = 0; b < NUM_SUBBANDS; b++) {
-					subband_sum[b] = 0;
-					subband_max[b] = 0;
-				}
-				subband_count = 0;
-			}
-		}
-#endif
-
-		/* No extra LPF - downsampler has built-in 3400Hz anti-aliasing filter.
-		 * Notch filter above removes SAT tones (5970/6000/6030 Hz). */
-
-		count = samplerate_downsample(&amps->sender.srstate, samples, length);
-		lvm_add(&lv_rx[LR_8KHZ], samples, count);
-
-		/* DEBUG: Log levels AFTER DOWNSAMPLE (disabled - uncomment to enable)
-		 * Logs: AFTER-DOWNSAMPLE: avg/peak dB levels after resampling to 8kHz */
-#if 0
-		{
-			static int post_ds_count = 0;
-			static double post_ds_sum = 0;
-			static double post_ds_max = 0;
-			int j;
-			for (j = 0; j < count; j++) {
-				double abs_val = fabs(samples[j]);
-				post_ds_sum += abs_val;
-				if (abs_val > post_ds_max) post_ds_max = abs_val;
-			}
-			post_ds_count += count;
-			if (post_ds_count >= 8000) {
-				double avg_db = (post_ds_sum > 0) ? 20.0 * log10(post_ds_sum / post_ds_count) : -100.0;
-				double max_db = (post_ds_max > 0) ? 20.0 * log10(post_ds_max) : -100.0;
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "AFTER-DOWNSAMPLE: avg=%.1fdB peak=%.1fdB\n", avg_db, max_db);
-				post_ds_count = 0;
-				post_ds_sum = 0;
-				post_ds_max = 0;
-			}
-		}
-#endif
-
-		/* de-emphasis (now at 8000 Hz) - use estate_rx which is initialized for 8000 Hz! */
-		if (amps->de_emphasis) {
-			/* DC filter MUST be applied before de-emphasis to prevent accumulation.
-			 * The de-emphasis filter is y = x + factor*y_last, which accumulates DC.
-			 * Without DC removal, the output grows over time (rising noise floor). */
-			dc_filter(&amps->estate_rx, samples, count);
-			de_emphasis(&amps->estate_rx, samples, count);
-		}
-		lvm_add(&lv_rx[LR_DEEMPH], samples, count);
-
-		/* Voice band filter (300-3400 Hz) before expander
-		 * Uses separate HPF + LPF since iir_bandpass_init() is a resonant filter
-		 * for single-frequency detection, not a wide passband filter.
-		 * This limits bandwidth so expander envelope tracks only voice band energy,
-		 * not wideband receiver noise that would keep envelope elevated during silence */
-		iir_process(&amps->rx_voice_hpf, samples, count);
-		iir_process(&amps->rx_voice_lpf, samples, count);
-		lvm_add(&lv_rx[LR_VOICE], samples, count);
-
-		/* DEBUG: Log levels BEFORE expander (disabled - uncomment to enable)
-		 * Logs: PRE-EXPANDER: avg/peak dB levels before 2:1 expander */
-#if 0
-		{
-			static int pre_exp_count = 0;
-			static double pre_exp_sum = 0;
-			static double pre_exp_max = 0;
-			int j;
-			for (j = 0; j < count; j++) {
-				double abs_val = fabs(samples[j]);
-				pre_exp_sum += abs_val;
-				if (abs_val > pre_exp_max) pre_exp_max = abs_val;
-			}
-			pre_exp_count += count;
-			if (pre_exp_count >= 8000) {
-				double avg_db = (pre_exp_sum > 0) ? 20.0 * log10(pre_exp_sum / pre_exp_count) : -100.0;
-				double max_db = (pre_exp_max > 0) ? 20.0 * log10(pre_exp_max) : -100.0;
-				LOGP_CHAN(DDSP, LOGL_DEBUG, "PRE-EXPANDER: avg=%.1fdB peak=%.1fdB\n", avg_db, max_db);
-				pre_exp_count = 0;
-				pre_exp_sum = 0;
-				pre_exp_max = 0;
-			}
-		}
-#endif
-
-		/* removed redundant second downsample - other DSP files (cnetz, nmt, r2000) only have one */
-		expand_audio(&amps->cstate, samples, count);
-		lvm_add(&lv_rx[LR_NETWORK], samples, count);
-		lv_rx_count += count;
-		if (lv_rx_count >= 8000) {
-			char b[LR_NUM][48];
-			int k;
-
-			for (k = 0; k < LR_NUM; k++)
-				lvm_str(&lv_rx[k], b[k]);
-			LOGP_CHAN(DDSP, LOGL_NOTICE, "LEVEL mobile->network dB: radio %s | gated %s | 8 kHz %s | de-emphasis %s | voice band (compressed) %s | to network %s\n",
-				  b[LR_RADIO], b[LR_GATED], b[LR_8KHZ], b[LR_DEEMPH], b[LR_VOICE], b[LR_NETWORK]);
-			lv_rx_count = 0;
-		}
-
-		/* The voice of the mobile is valid only with its SAT and without ST: with ST it confirms an order
-		 * or releases (1.8 s, then its transmitter goes off), without SAT the carrier is gone or faded.
-		 * Then it is noise ("pshshsh" on the other phone when a phone hung up): send silence. The audio
-		 * is delayed by the SAT detection window above, so the detection is in time for it. */
-		if (!amps->sat_detected || amps->sig_detected)
-			memset(samples, 0, sizeof(*samples) * count);
-
-		/* Echo suppressor RX processing (near-end audio after DSP processing) */
-		call_echo_suppressor_rx(trans->callref, samples, count);
-
-		/* DTMF RX: Detect DTMF tones (after echo suppressor) */
-		call_dtmf_rx(trans->callref, samples, count);
-
-		spl = amps->sender.rxbuf;
-		pos = amps->sender.rxbuf_pos;
-		for (i = 0; i < count; i++) {
-			spl[pos++] = samples[i];
-			if (pos == 160) {
-				if (amps->dtx_state == 0)
-					comfort_noise(spl, 160);
-				amps_legs_up_audio(trans, spl);
-				pos = 0;
-			}
-		}
-		amps->sender.rxbuf_pos = pos;
-	} else
+	 && trans && trans->callref)
+		receive_voice(amps, trans, samples, length);
+	else
 		amps->sender.rxbuf_pos = 0;
 }
 

@@ -1012,137 +1012,107 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 	return 1;
 }
 
-int sdr_configure(int samplerate)
+/* An IQ file as the device of one or both directions. Returns 1 when no live device is left to configure */
+static int sdr_configure_file(int samplerate, int have_unified_driver)
 {
-	int have_unified_driver = sdr_config->uhd || sdr_config->soapy || sdr_config->rtl
+	int rx_live = sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl
+		|| (sdr_config->rx_device_args && sdr_config->rx_device_args[0]);
+	int tx_live = sdr_config->tx_uhd || sdr_config->tx_soapy
 #ifdef HAVE_RPITX
-		|| sdr_config->rpitx
+		|| sdr_config->tx_rpitx
 #endif
-		;
-	int have_split_driver = sdr_config->tx_uhd || sdr_config->tx_soapy ||
-#ifdef HAVE_RPITX
-	                        sdr_config->tx_rpitx ||
-#endif
-	                        sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl;
+		|| (sdr_config->tx_device_args && sdr_config->tx_device_args[0]);
+	static int logged;
+	int rc, rate;
 
-	if (!got_init) {
-		fprintf(stderr, "sdr_config_init was not called, please fix!\n");
-		abort();
+	if (have_unified_driver) {
+		fprintf(stderr, "With an IQ file device the live one is given by its direction: --sdr-tx-uhd, --sdr-tx-soapy, --sdr-tx-rpitx (TX) or --sdr-rx-uhd, --sdr-rx-soapy, --sdr-rx-rtl (RX)\n");
+		exit(1);
 	}
-
-	/* channels on a backend: the device and its options are the backend's */
-	if (sdr_config->backend) {
-		if (have_unified_driver || have_split_driver) {
-			fprintf(stderr, "--sdr-backend: the backend owns the device, do not select a driver as well\n");
-			exit(EXIT_FAILURE);
+	if ((sdr_config->rx_file && rx_live) || (sdr_config->tx_file && tx_live)) {
+		fprintf(stderr, "One device per direction: --sdr-rx-file and a live RX device, or --sdr-tx-file and a live TX device, are two\n");
+		exit(1);
+	}
+	if (sdr_config->file_fast && (rx_live || tx_live)) {
+		fprintf(stderr, "--sdr-file-pace fast: not with a live device (it has its own pace)\n");
+		exit(1);
+	}
+	if ((sdr_config->rx_file && sdr_config->tx_only) || (sdr_config->tx_file && sdr_config->rx_only)) {
+		fprintf(stderr, "--sdr-rx-file receives, --sdr-tx-file sends: not with --sdr-tx-only / --sdr-rx-only of their direction\n");
+		exit(1);
+	}
+	if (sdr_config->rx_file) {
+		rc = sdr_file_rx_open();
+		if (rc < 0)
+			exit(1);
+		/* a rate given for the file (raw: that is its rate) */
+		if (!sdr_config->file_format && ((!tx_live && sdr_config->sdr_samplerate_given && sdr_config->samplerate != sdr_file_rx_rate())
+		 || (sdr_config->rx_samplerate && sdr_config->rx_samplerate != sdr_file_rx_rate()))) {
+			fprintf(stderr, "The IQ file has %d S/s, not the rate given (--sdr-samplerate / --sdr-rx-samplerate)\n", sdr_file_rx_rate());
+			exit(1);
+		}
+	}
+	if (sdr_config->hw_ignored && !rx_live && !logged)
+		LOGP(DSDR, LOGL_NOTICE, "IQ file device: ignored (device settings): %s.\n", sdr_config->hw_ignored);
+	/* fast: the recordings (the TX file too) wait for the disk instead of dropping */
+	if (sdr_config->file_fast)
+		wave_set_blocking(1);
+	sdr_config->clock_trim = (rx_live || tx_live) ? sdr_config->clock_trim : 0;
+	sdr_config->auto_selection_done = 1;
+	if (!rx_live && !tx_live) {
+		/* files only (a direction without a file: none) */
+		sdr_config->split_mode = 0;
+		if (!sdr_config->tx_file) {
+			if (!logged)
+				LOGP(DSDR, LOGL_NOTICE, "IQ file device: no TX device, what the program sends is not made (RX only).\n");
+			sdr_config->rx_only = 1;
+		}
+		if (!sdr_config->rx_file) {
+			if (!logged)
+				LOGP(DSDR, LOGL_NOTICE, "IQ file device: no RX device, nothing is received (TX only).\n");
+			sdr_config->tx_only = 1;
+		}
+		if (sdr_config->rx_file && sdr_config->write_iq_tx_wave && !sdr_config->tx_file && !logged)
+			LOGP(DSDR, LOGL_NOTICE, "IQ file device: there is no TX, --write-iq-tx-wave does nothing.\n");
+		/* the rate: the RX file's (the TX file the same), else the one given, else the DSP rate */
+		rate = sdr_config->rx_file ? sdr_file_rx_rate() : (sdr_config->sdr_samplerate_given ? sdr_config->samplerate : samplerate);
+		sdr_config->samplerate = rate;
+		sdr_config->sdr_samplerate_given = 1;
+		sdr_config->bandwidth = (double)rate;
+		logged = 1;
+		if (rate < samplerate) {
+			fprintf(stderr, "The IQ file's rate %d S/s is below the DSP rate %d S/s (-s)\n", rate, samplerate);
+			exit(1);
 		}
 		return 1;
 	}
-
-	/* an IQ file as a direction's device (sdr_file.c): RX its rate and centre, TX the summed band with
-	 * its centre; the other direction a file too, none, or live (split: --sdr-tx-uhd ... / --sdr-rx-rtl ...) */
-	if (sdr_config->rx_file || sdr_config->tx_file) {
-		int rx_live = sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl
-			|| (sdr_config->rx_device_args && sdr_config->rx_device_args[0]);
-		int tx_live = sdr_config->tx_uhd || sdr_config->tx_soapy
-#ifdef HAVE_RPITX
-			|| sdr_config->tx_rpitx
-#endif
-			|| (sdr_config->tx_device_args && sdr_config->tx_device_args[0]);
-		static int logged;
-		int rc, rate;
-
-		if (sdr_config->backend) {
-			fprintf(stderr, "An IQ file device (--sdr-rx-file, --sdr-tx-file) is the device: no --sdr-backend with it\n");
-			exit(1);
-		}
-		if (have_unified_driver) {
-			fprintf(stderr, "With an IQ file device the live one is given by its direction: --sdr-tx-uhd, --sdr-tx-soapy, --sdr-tx-rpitx (TX) or --sdr-rx-uhd, --sdr-rx-soapy, --sdr-rx-rtl (RX)\n");
-			exit(1);
-		}
-		if ((sdr_config->rx_file && rx_live) || (sdr_config->tx_file && tx_live)) {
-			fprintf(stderr, "One device per direction: --sdr-rx-file and a live RX device, or --sdr-tx-file and a live TX device, are two\n");
-			exit(1);
-		}
-		if (sdr_config->file_fast && (rx_live || tx_live)) {
-			fprintf(stderr, "--sdr-file-pace fast: not with a live device (it has its own pace)\n");
-			exit(1);
-		}
-		if ((sdr_config->rx_file && sdr_config->tx_only) || (sdr_config->tx_file && sdr_config->rx_only)) {
-			fprintf(stderr, "--sdr-rx-file receives, --sdr-tx-file sends: not with --sdr-tx-only / --sdr-rx-only of their direction\n");
-			exit(1);
-		}
-		if (sdr_config->rx_file) {
-			rc = sdr_file_rx_open();
-			if (rc < 0)
-				exit(1);
-			/* a rate given for the file (raw: its rate, read above) */
-			if (!sdr_config->file_format && ((!tx_live && sdr_config->sdr_samplerate_given && sdr_config->samplerate != sdr_file_rx_rate())
-			 || (sdr_config->rx_samplerate && sdr_config->rx_samplerate != sdr_file_rx_rate()))) {
-				fprintf(stderr, "The IQ file has %d S/s, not the rate given (--sdr-samplerate / --sdr-rx-samplerate)\n", sdr_file_rx_rate());
-				exit(1);
-			}
-		}
-		if (sdr_config->hw_ignored && !rx_live && !logged)
-			LOGP(DSDR, LOGL_NOTICE, "IQ file device: ignored (device settings): %s.\n", sdr_config->hw_ignored);
-		/* fast: the recordings (the TX file too) wait for the disk instead of dropping */
-		if (sdr_config->file_fast)
-			wave_set_blocking(1);
-		sdr_config->clock_trim = (rx_live || tx_live) ? sdr_config->clock_trim : 0;
-		sdr_config->auto_selection_done = 1;
-		if (!rx_live && !tx_live) {
-			/* files only (a direction without a file: none) */
-			sdr_config->split_mode = 0;
-			if (!sdr_config->tx_file) {
-				if (!logged)
-					LOGP(DSDR, LOGL_NOTICE, "IQ file device: no TX device, what the program sends is not made (RX only).\n");
-				sdr_config->rx_only = 1;
-			}
-			if (!sdr_config->rx_file) {
-				if (!logged)
-					LOGP(DSDR, LOGL_NOTICE, "IQ file device: no RX device, nothing is received (TX only).\n");
-				sdr_config->tx_only = 1;
-			}
-			if (sdr_config->rx_file && sdr_config->write_iq_tx_wave && !sdr_config->tx_file && !logged)
-				LOGP(DSDR, LOGL_NOTICE, "IQ file device: there is no TX, --write-iq-tx-wave does nothing.\n");
-			/* the rate: the RX file's (the TX file the same), else the one given, else the DSP rate */
-			rate = sdr_config->rx_file ? sdr_file_rx_rate() : (sdr_config->sdr_samplerate_given ? sdr_config->samplerate : samplerate);
-			sdr_config->samplerate = rate;
-			sdr_config->sdr_samplerate_given = 1;
-			sdr_config->bandwidth = (double)rate;
-			logged = 1;
-			if (rate < samplerate) {
-				fprintf(stderr, "The IQ file's rate %d S/s is below the DSP rate %d S/s (-s)\n", rate, samplerate);
-				exit(1);
-			}
-			return 1;
-		}
-		/* one direction live: split mode; the live device's rate is --sdr-tx-samplerate /
-		 * --sdr-rx-samplerate, else --sdr-samplerate, else the DSP rate (not queried) */
-		sdr_config->split_mode = 1;
-		rate = sdr_config->sdr_samplerate_given ? sdr_config->samplerate : samplerate;
-		if (sdr_config->rx_file) {
-			sdr_config->rx_samplerate = sdr_file_rx_rate();
-			if (!sdr_config->tx_samplerate)
-				sdr_config->tx_samplerate = rate;
-		} else {
-			if (!sdr_config->rx_samplerate)
-				sdr_config->rx_samplerate = rate;
-			if (!sdr_config->tx_samplerate)
-				sdr_config->tx_samplerate = rate;
-		}
-		sdr_config->samplerate = rate;
-		if (!logged)
-			LOGP(DSDR, LOGL_NOTICE, "IQ file device for %s, live device for %s (%d S/s).\n", sdr_config->rx_file ? "RX" : "TX",
-			     sdr_config->rx_file ? "TX" : "RX", sdr_config->rx_file ? sdr_config->tx_samplerate : sdr_config->rx_samplerate);
-		logged = 1;
-		/* on: the live device's checks below */
+	/* one direction live: split mode; the live device's rate is --sdr-tx-samplerate /
+	 * --sdr-rx-samplerate, else --sdr-samplerate, else the DSP rate (not queried) */
+	sdr_config->split_mode = 1;
+	rate = sdr_config->sdr_samplerate_given ? sdr_config->samplerate : samplerate;
+	if (sdr_config->rx_file) {
+		sdr_config->rx_samplerate = sdr_file_rx_rate();
+		if (!sdr_config->tx_samplerate)
+			sdr_config->tx_samplerate = rate;
+	} else {
+		if (!sdr_config->rx_samplerate)
+			sdr_config->rx_samplerate = rate;
+		if (!sdr_config->tx_samplerate)
+			sdr_config->tx_samplerate = rate;
 	}
+	sdr_config->samplerate = rate;
+	if (!logged)
+		LOGP(DSDR, LOGL_NOTICE, "IQ file device for %s, live device for %s (%d S/s).\n", sdr_config->rx_file ? "RX" : "TX",
+		     sdr_config->rx_file ? "TX" : "RX", sdr_config->rx_file ? sdr_config->tx_samplerate : sdr_config->rx_samplerate);
+	logged = 1;
+	/* the caller goes on with the live device's checks */
 
-	/* no sdr selected -> return 0 */
-	if (!have_unified_driver && !have_split_driver)
-		return 0;
+	return 0;
+}
 
+/* The choice of one driver for both directions and of one direction only */
+static void sdr_configure_unified_driver(void)
+{
 	if ((sdr_config->uhd == 1 && sdr_config->soapy == 1)) {
 		fprintf(stderr, "You must choose which one you want: --sdr-uhd or --sdr-soapy\n");
 		exit(EXIT_FAILURE);
@@ -1165,122 +1135,128 @@ int sdr_configure(int samplerate)
 		fprintf(stderr, "Cannot use --sdr-tx-only and --sdr-rx-only together\n");
 		exit(EXIT_FAILURE);
 	}
+}
 
-	/* tx_only/rx_only cannot be combined with split_mode when using separate TX/RX devices.
-	 * However, we allow rx_only with rx-specific driver (e.g., --sdr-rx-soapy) and
-	 * tx_only with tx-specific driver (e.g., --sdr-tx-soapy) since that's a valid use case
-	 * for RX-only or TX-only SDR devices like RTL-SDR. */
-	if (sdr_config->split_mode) {
-		/* Check if we have actual split devices (both TX and RX specified; an IQ file is one) */
-		int have_tx_device = sdr_config->tx_device_args || sdr_config->tx_uhd || sdr_config->tx_soapy || sdr_config->tx_file
-#ifdef HAVE_RPITX
-			|| sdr_config->tx_rpitx
-#endif
-			;
-		int have_rx_device = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl || sdr_config->rx_file;
-
-		/* a device that can only receive (RTL) or only send (rpitx) alone is
-		 * an RX-only or TX-only SDR */
-		if (sdr_config->rx_rtl && !have_tx_device && !sdr_config->tx_only)
-			sdr_config->rx_only = 1;
-#ifdef HAVE_RPITX
-		if (sdr_config->tx_rpitx && !have_rx_device && !sdr_config->rx_only)
-			sdr_config->tx_only = 1;
-#endif
-		/* Only error if trying to use tx_only/rx_only with actual split TX+RX devices */
-		if (sdr_config->tx_only && have_tx_device && have_rx_device) {
-			LOGP(DSDR, LOGL_ERROR, "Cannot combine --sdr-tx-only with both TX and RX device specifications\n");
-			fprintf(stderr, "Cannot combine --sdr-tx-only with both TX and RX device specifications\n");
-			exit(EXIT_FAILURE);
-		}
-		if (sdr_config->rx_only && have_tx_device && have_rx_device) {
-			LOGP(DSDR, LOGL_ERROR, "Cannot combine --sdr-rx-only with both TX and RX device specifications\n");
-			fprintf(stderr, "Cannot combine --sdr-rx-only with both TX and RX device specifications\n");
-			exit(EXIT_FAILURE);
-		}
-		
-		/* If rx_only with only RX driver specified, convert to unified mode for simplicity */
-		if (sdr_config->rx_only && have_rx_device && !have_tx_device) {
-			/* This is valid: RX-only with RX-specific driver like RTL-SDR */
-			LOGP(DSDR, LOGL_NOTICE, "RX-only mode: converting to unified mode with RX driver\n");
-			sdr_config->split_mode = 0;
-			/* Copy RX settings to unified settings */
-			if (sdr_config->rx_device_args &&
-			    (!sdr_config->device_args || sdr_config->device_args[0] == '\0'))
-				sdr_config->device_args = sdr_config->rx_device_args;
-			if (sdr_config->rx_soapy) {
-				sdr_config->soapy = 1;
-				sdr_config->rx_soapy = 0;
-			}
-			if (sdr_config->rx_uhd) {
-				sdr_config->uhd = 1;
-				sdr_config->rx_uhd = 0;
-			}
-			if (sdr_config->rx_rtl) {
-				sdr_config->rtl = 1;
-				sdr_config->rx_rtl = 0;
-			}
-			/* and the RX rate, bandwidth, LO offset and PPM, which unified mode reads */
-			if (sdr_config->rx_samplerate && !sdr_config->samplerate)
-				sdr_config->samplerate = sdr_config->rx_samplerate;
-			if (sdr_config->rx_bandwidth != 0.0 && sdr_config->bandwidth == 0.0) {
-				sdr_config->bandwidth = sdr_config->rx_bandwidth;
-				sdr_config->bandwidth_given = sdr_config->rx_bandwidth_given;
-			}
-			if (sdr_config->rx_lo_offset_given) {	/* given (also 0): wins over the unified default */
-				sdr_config->lo_offset = sdr_config->rx_lo_offset;
-				sdr_config->lo_offset_given = 1;
-			}
-			if (sdr_config->rx_ppm != 0.0 && sdr_config->ppm == 0.0)
-				sdr_config->ppm = sdr_config->rx_ppm;
-			sdr_config->rx_device_args = NULL;
-		}
-		/* If tx_only with only TX driver specified, convert to unified mode for simplicity */
-		if (sdr_config->tx_only && have_tx_device && !have_rx_device) {
-			/* This is valid: TX-only with TX-specific driver */
-			LOGP(DSDR, LOGL_NOTICE, "TX-only mode: converting to unified mode with TX driver\n");
-			sdr_config->split_mode = 0;
-			/* Copy TX settings to unified settings */
-			if (sdr_config->tx_device_args &&
-			    (!sdr_config->device_args || sdr_config->device_args[0] == '\0'))
-				sdr_config->device_args = sdr_config->tx_device_args;
-			if (sdr_config->tx_soapy) {
-				sdr_config->soapy = 1;
-				sdr_config->tx_soapy = 0;
-			}
-			if (sdr_config->tx_uhd) {
-				sdr_config->uhd = 1;
-				sdr_config->tx_uhd = 0;
-			}
-#ifdef HAVE_RPITX
-			/* the TX driver may be rpitx: it was dropped here, nothing transmitted and the program ended */
-			if (sdr_config->tx_rpitx)
-				sdr_config->rpitx = 1;
-			sdr_config->tx_rpitx = 0;
-#endif
-			/* and the TX rate, bandwidth, LO offset and PPM, which unified mode reads */
-			if (sdr_config->tx_samplerate && !sdr_config->samplerate)
-				sdr_config->samplerate = sdr_config->tx_samplerate;
-			if (sdr_config->tx_bandwidth != 0.0 && sdr_config->bandwidth == 0.0) {
-				sdr_config->bandwidth = sdr_config->tx_bandwidth;
-				sdr_config->bandwidth_given = sdr_config->tx_bandwidth_given;
-			}
-			if (sdr_config->tx_lo_offset_given) {	/* given (also 0): wins over the unified default */
-				sdr_config->lo_offset = sdr_config->tx_lo_offset;
-				sdr_config->lo_offset_given = 1;
-			}
-			if (sdr_config->tx_ppm != 0.0 && sdr_config->ppm == 0.0)
-				sdr_config->ppm = sdr_config->tx_ppm;
-			sdr_config->tx_device_args = NULL;
-		}
+/* A receive-only run with a device given for RX alone: its settings become the unified ones */
+static void sdr_configure_rx_to_unified(void)
+{
+	/* This is valid: RX-only with RX-specific driver */
+	LOGP(DSDR, LOGL_NOTICE, "RX-only mode: converting to unified mode with RX driver\n");
+	sdr_config->split_mode = 0;
+	/* Copy RX settings to unified settings */
+	if (sdr_config->rx_device_args &&
+	    (!sdr_config->device_args || sdr_config->device_args[0] == '\0'))
+		sdr_config->device_args = sdr_config->rx_device_args;
+	if (sdr_config->rx_soapy) {
+		sdr_config->soapy = 1;
+		sdr_config->rx_soapy = 0;
 	}
-
-	/* one name for one device: with split TX / RX devices it would mix their calibrations */
-	if (sdr_config->split_mode && sdr_config->calibration_id) {
-		fprintf(stderr, "--sdr-calibration-id names one device; with split TX / RX devices each is found by its serial (or USB port).\n");
-		return -EINVAL;
+	if (sdr_config->rx_uhd) {
+		sdr_config->uhd = 1;
+		sdr_config->rx_uhd = 0;
 	}
+	if (sdr_config->rx_rtl) {
+		sdr_config->rtl = 1;
+		sdr_config->rx_rtl = 0;
+	}
+	/* and the RX rate, bandwidth, LO offset and PPM, which unified mode reads */
+	if (sdr_config->rx_samplerate && !sdr_config->samplerate)
+		sdr_config->samplerate = sdr_config->rx_samplerate;
+	if (sdr_config->rx_bandwidth != 0.0 && sdr_config->bandwidth == 0.0) {
+		sdr_config->bandwidth = sdr_config->rx_bandwidth;
+		sdr_config->bandwidth_given = sdr_config->rx_bandwidth_given;
+	}
+	if (sdr_config->rx_lo_offset_given) {	/* given (also 0): wins over the unified default */
+		sdr_config->lo_offset = sdr_config->rx_lo_offset;
+		sdr_config->lo_offset_given = 1;
+	}
+	if (sdr_config->rx_ppm != 0.0 && sdr_config->ppm == 0.0)
+		sdr_config->ppm = sdr_config->rx_ppm;
+	sdr_config->rx_device_args = NULL;
+}
 
+/* A transmit-only run with a device given for TX alone: its settings become the unified ones */
+static void sdr_configure_tx_to_unified(void)
+{
+	/* This is valid: TX-only with TX-specific driver */
+	LOGP(DSDR, LOGL_NOTICE, "TX-only mode: converting to unified mode with TX driver\n");
+	sdr_config->split_mode = 0;
+	/* Copy TX settings to unified settings */
+	if (sdr_config->tx_device_args &&
+	    (!sdr_config->device_args || sdr_config->device_args[0] == '\0'))
+		sdr_config->device_args = sdr_config->tx_device_args;
+	if (sdr_config->tx_soapy) {
+		sdr_config->soapy = 1;
+		sdr_config->tx_soapy = 0;
+	}
+	if (sdr_config->tx_uhd) {
+		sdr_config->uhd = 1;
+		sdr_config->tx_uhd = 0;
+	}
+#ifdef HAVE_RPITX
+	/* the TX driver may be rpitx */
+	if (sdr_config->tx_rpitx)
+		sdr_config->rpitx = 1;
+	sdr_config->tx_rpitx = 0;
+#endif
+	/* and the TX rate, bandwidth, LO offset and PPM, which unified mode reads */
+	if (sdr_config->tx_samplerate && !sdr_config->samplerate)
+		sdr_config->samplerate = sdr_config->tx_samplerate;
+	if (sdr_config->tx_bandwidth != 0.0 && sdr_config->bandwidth == 0.0) {
+		sdr_config->bandwidth = sdr_config->tx_bandwidth;
+		sdr_config->bandwidth_given = sdr_config->tx_bandwidth_given;
+	}
+	if (sdr_config->tx_lo_offset_given) {	/* given (also 0): wins over the unified default */
+		sdr_config->lo_offset = sdr_config->tx_lo_offset;
+		sdr_config->lo_offset_given = 1;
+	}
+	if (sdr_config->tx_ppm != 0.0 && sdr_config->ppm == 0.0)
+		sdr_config->ppm = sdr_config->tx_ppm;
+	sdr_config->tx_device_args = NULL;
+}
+
+/* Split mode with --sdr-tx-only / --sdr-rx-only: allowed with a device for that direction alone */
+static void sdr_configure_split_one_direction(void)
+{
+	/* Check if we have actual split devices (both TX and RX specified; an IQ file is one) */
+	int have_tx_device = sdr_config->tx_device_args || sdr_config->tx_uhd || sdr_config->tx_soapy || sdr_config->tx_file
+#ifdef HAVE_RPITX
+		|| sdr_config->tx_rpitx
+#endif
+		;
+	int have_rx_device = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl || sdr_config->rx_file;
+
+	/* a device that can only receive (RTL) or only send (rpitx) alone is
+	 * an RX-only or TX-only SDR */
+	if (sdr_config->rx_rtl && !have_tx_device && !sdr_config->tx_only)
+		sdr_config->rx_only = 1;
+#ifdef HAVE_RPITX
+	if (sdr_config->tx_rpitx && !have_rx_device && !sdr_config->rx_only)
+		sdr_config->tx_only = 1;
+#endif
+	/* Only error if trying to use tx_only/rx_only with actual split TX+RX devices */
+	if (sdr_config->tx_only && have_tx_device && have_rx_device) {
+		LOGP(DSDR, LOGL_ERROR, "Cannot combine --sdr-tx-only with both TX and RX device specifications\n");
+		fprintf(stderr, "Cannot combine --sdr-tx-only with both TX and RX device specifications\n");
+		exit(EXIT_FAILURE);
+	}
+	if (sdr_config->rx_only && have_tx_device && have_rx_device) {
+		LOGP(DSDR, LOGL_ERROR, "Cannot combine --sdr-rx-only with both TX and RX device specifications\n");
+		fprintf(stderr, "Cannot combine --sdr-rx-only with both TX and RX device specifications\n");
+		exit(EXIT_FAILURE);
+	}
+	
+	/* If rx_only with only RX driver specified, convert to unified mode for simplicity */
+	if (sdr_config->rx_only && have_rx_device && !have_tx_device)
+		sdr_configure_rx_to_unified();
+	/* If tx_only with only TX driver specified, convert to unified mode for simplicity */
+	if (sdr_config->tx_only && have_tx_device && !have_rx_device)
+		sdr_configure_tx_to_unified();
+}
+
+/* The options of one direction need split mode; one driver per direction; what the program needs */
+static void sdr_configure_check_split_options(void)
+{
 	/* Per-device split options require split_mode */
 	if (!sdr_config->split_mode) {
 		if (sdr_config->tx_channel_given || sdr_config->rx_channel_given) {
@@ -1338,6 +1314,352 @@ int sdr_configure(int samplerate)
 			"(--sdr-tx-... / --sdr-rx-... options).\n");
 		exit(EXIT_FAILURE);
 	}
+}
+
+/* Split mode: each direction's parameters and driver, the unified ones where none is given */
+static void sdr_configure_split_defaults(void)
+{
+	int have_tx = sdr_config->tx_device_args || sdr_config->tx_uhd || sdr_config->tx_soapy
+#ifdef HAVE_RPITX
+		|| sdr_config->tx_rpitx
+#endif
+		;
+	int have_rx = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl;
+	if (!have_tx && !have_rx) {
+		fprintf(stderr, "Split mode requires at least --sdr-tx-device-args/--sdr-tx-uhd/--sdr-tx-soapy"
+#ifdef HAVE_RPITX
+			"/--sdr-tx-rpitx"
+#endif
+			" or --sdr-rx-device-args/--sdr-rx-uhd/--sdr-rx-soapy\n");
+		exit(EXIT_FAILURE);
+	}
+	/* Set empty device args if not specified (for auto-detect) */
+	if (!sdr_config->tx_device_args)
+		sdr_config->tx_device_args = "";
+	if (!sdr_config->rx_device_args)
+		sdr_config->rx_device_args = "";
+	/* the split sample rate defaults are applied after the rate selection (sdr_configure_split_rates()) */
+	/* Resolve per-device parameters with unified fallback */
+	if (!sdr_config->tx_channel_given)
+		sdr_config->tx_channel = sdr_config->channel;
+	if (!sdr_config->rx_channel_given)
+		sdr_config->rx_channel = sdr_config->channel;
+	if (!sdr_config->tx_stream_args)
+		sdr_config->tx_stream_args = sdr_config->stream_args;
+	if (!sdr_config->rx_stream_args)
+		sdr_config->rx_stream_args = sdr_config->stream_args;
+	if (!sdr_config->tx_tune_args)
+		sdr_config->tx_tune_args = sdr_config->tune_args;
+	if (!sdr_config->rx_tune_args)
+		sdr_config->rx_tune_args = sdr_config->tune_args;
+	if (!sdr_config->tx_clock_source)
+		sdr_config->tx_clock_source = sdr_config->clock_source;
+	if (!sdr_config->rx_clock_source)
+		sdr_config->rx_clock_source = sdr_config->clock_source;
+	/* Resolve per-device driver selection */
+	if (!sdr_config->tx_uhd && !sdr_config->tx_soapy
+#ifdef HAVE_RPITX
+	    && !sdr_config->tx_rpitx
+#endif
+	) {
+		sdr_config->tx_uhd = sdr_config->uhd;
+		sdr_config->tx_soapy = sdr_config->soapy;
+#ifdef HAVE_RPITX
+		sdr_config->tx_rpitx = sdr_config->rpitx;
+#endif
+	}
+	if (!sdr_config->rx_uhd && !sdr_config->rx_soapy && !sdr_config->rx_rtl) {
+		sdr_config->rx_uhd = sdr_config->uhd;
+		sdr_config->rx_soapy = sdr_config->soapy;
+	}
+}
+
+/* The rates of the TX and the RX device selected from what they offer (split mode) */
+static void sdr_configure_auto_rate_split(int samplerate)
+{
+	int selected_rate = 0;
+	/* Split mode: query TX and RX devices separately */
+	int tx_rate = 0, rx_rate = 0;
+#ifdef HAVE_SOAPY
+	sdr_rate_info_t bw_info = {0};
+#endif
+	double tx_bw = 0, rx_bw = 0;
+
+	/* If user specified -s, use that as DSP rate constraint so
+	 * both TX and RX SDR rates are >= DSP rate (and ideally
+	 * integer multiples of it). */
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
+	int split_dsp_rate = sdr_config->samplerate_given ? samplerate : 0;
+	sdr_rate_info_t rates = {0};
+#else
+	(void)samplerate;
+#endif
+
+	/* Query TX device */
+	if (sdr_config->tx_device_args && sdr_config->tx_device_args[0]) {
+#ifdef HAVE_SOAPY
+		if (!tx_rate && sdr_config->tx_soapy) {
+			double min_if_bw = 0;
+			LOGP(DSDR, LOGL_INFO, "Querying TX SoapySDR device...\n");
+			if (soapy_query_device_info(sdr_config->tx_device_args, 0, sdr_config->tx_channel, &rates, &bw_info) == 0) {
+				min_if_bw = bw_info.min_rate;
+				if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, split_dsp_rate, &rates, sdr_device_rule(SDR_API_SOAPY, sdr_config->tx_device_args), &tx_rate) == 0) {
+					LOGP(DSDR, LOGL_INFO, "TX device: selected rate %d Hz\n", tx_rate);
+					if (bw_info.num_rates > 0 || bw_info.is_continuous) {
+						if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &tx_bw) == 0)
+							LOGP(DSDR, LOGL_INFO, "TX device: selected bandwidth %.0f Hz\n", tx_bw);
+					}
+				}
+				sdr_rate_info_free(&rates);
+			}
+			sdr_rate_info_free(&bw_info);
+		}
+#endif
+#ifdef HAVE_UHD
+		if (!tx_rate && sdr_config->tx_uhd) {
+			LOGP(DSDR, LOGL_INFO, "Querying TX UHD device for supported rates...\n");
+			if (uhd_query_sample_rates(sdr_config->tx_device_args, 0, sdr_config->tx_channel, &rates) == 0) {
+				if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, sdr_device_rule(SDR_API_UHD, sdr_config->tx_device_args), &tx_rate) == 0)
+					LOGP(DSDR, LOGL_INFO, "TX device supports rate: %d Hz\n", tx_rate);
+				sdr_rate_info_free(&rates);
+			}
+		}
+#endif
+	}
+
+	/* Query RX device */
+	if (sdr_config->rx_device_args && sdr_config->rx_device_args[0]) {
+#ifdef HAVE_SOAPY
+		if (!rx_rate && sdr_config->rx_soapy) {
+			double min_if_bw = 0;
+			LOGP(DSDR, LOGL_INFO, "Querying RX SoapySDR device...\n");
+			if (soapy_query_device_info(sdr_config->rx_device_args, 1, sdr_config->rx_channel, &rates, &bw_info) == 0) {
+				min_if_bw = bw_info.min_rate;
+				if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, split_dsp_rate, &rates, sdr_device_rule(SDR_API_SOAPY, sdr_config->rx_device_args), &rx_rate) == 0) {
+					LOGP(DSDR, LOGL_INFO, "RX device: selected rate %d Hz\n", rx_rate);
+					if (bw_info.num_rates > 0 || bw_info.is_continuous) {
+						if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &rx_bw) == 0)
+							LOGP(DSDR, LOGL_INFO, "RX device: selected bandwidth %.0f Hz\n", rx_bw);
+					}
+				}
+				sdr_rate_info_free(&rates);
+			}
+			sdr_rate_info_free(&bw_info);
+		}
+#endif
+#ifdef HAVE_UHD
+		if (!rx_rate && sdr_config->rx_uhd) {
+			LOGP(DSDR, LOGL_INFO, "Querying RX UHD device for supported rates...\n");
+			if (uhd_query_sample_rates(sdr_config->rx_device_args, 1, sdr_config->rx_channel, &rates) == 0) {
+				if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, sdr_device_rule(SDR_API_UHD, sdr_config->rx_device_args), &rx_rate) == 0)
+					LOGP(DSDR, LOGL_INFO, "RX device supports rate: %d Hz\n", rx_rate);
+				sdr_rate_info_free(&rates);
+			}
+		}
+#endif
+	}
+#ifdef HAVE_RTLSDR
+	/* the RTL's exact rates (no device args needed: the first stick) */
+	if (!rx_rate && sdr_config->rx_rtl && rtl_query_rates(&rates) == 0) {
+		if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, sdr_device_rule(SDR_API_RTL, NULL), &rx_rate) == 0)
+			LOGP(DSDR, LOGL_INFO, "RX device (RTL-SDR): selected rate %d Hz\n", rx_rate);
+		sdr_rate_info_free(&rates);
+	}
+#endif
+
+	/* Store auto-selected bandwidths for later use */
+	sdr_config->tx_auto_bandwidth = tx_bw;
+	sdr_config->rx_auto_bandwidth = rx_bw;
+
+	/* Set TX/RX rates if found */
+	if (tx_rate > 0 && sdr_config->tx_samplerate == 0)
+		sdr_config->tx_samplerate = tx_rate;
+	if (rx_rate > 0 && sdr_config->rx_samplerate == 0)
+		sdr_config->rx_samplerate = rx_rate;
+	/* the master rate below from the rates in use: a given
+	 * --sdr-tx/rx-samplerate, else the selected one */
+	if (sdr_config->tx_samplerate > 0)
+		tx_rate = sdr_config->tx_samplerate;
+	if (sdr_config->rx_samplerate > 0)
+		rx_rate = sdr_config->rx_samplerate;
+
+	/* Set master SDR rate for the sdr.c open check.
+	 * When user specified -s, DSP rate is fixed, so master rate
+	 * must be >= DSP rate.  Use the smaller of TX/RX (both are
+	 * already >= DSP rate thanks to split_dsp_rate constraint).
+	 * When user did NOT specify -s, DSP rate will be adjusted
+	 * to match, so use the smaller rate. */
+	if (tx_rate > 0 && rx_rate > 0) {
+		selected_rate = (tx_rate < rx_rate) ? tx_rate : rx_rate;
+		LOGP(DSDR, LOGL_NOTICE, "Split mode: TX=%d Hz, RX=%d Hz, DSP=%d Hz (no resample on %s path)\n",
+		     tx_rate, rx_rate, selected_rate, (tx_rate < rx_rate) ? "TX" : "RX");
+	} else if (tx_rate > 0) {
+		selected_rate = tx_rate;
+		LOGP(DSDR, LOGL_NOTICE, "Split mode: TX=%d Hz, DSP=%d Hz\n", tx_rate, selected_rate);
+	} else if (rx_rate > 0) {
+		selected_rate = rx_rate;
+		LOGP(DSDR, LOGL_NOTICE, "Split mode: RX=%d Hz, DSP=%d Hz\n", rx_rate, selected_rate);
+	}
+
+	if (selected_rate > 0)
+		sdr_config->samplerate = selected_rate;
+}
+
+/* The rate of the device selected from what it offers (one device) */
+static void sdr_configure_auto_rate_unified(int samplerate)
+{
+	sdr_rate_info_t rates = {0};
+	int have_rates = 0;
+	int selected_rate = 0;
+	/* Unified mode: query single device */
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY)
+	const char *dev_args = sdr_config->device_args;
+#endif
+	sdr_rate_info_t bw_info = {0};
+	double min_if_bw = 0;
+	double auto_bw = 0;
+
+#ifdef HAVE_SOAPY
+	if (!have_rates && sdr_config->soapy) {
+		LOGP(DSDR, LOGL_INFO, "Querying SoapySDR device...\n");
+		have_rates = (soapy_query_device_info(dev_args, 0, sdr_config->channel, &rates, &bw_info) == 0);
+		if (have_rates)
+			min_if_bw = bw_info.min_rate;
+	}
+#endif
+#ifdef HAVE_UHD
+	if (!have_rates && sdr_config->uhd) {
+		LOGP(DSDR, LOGL_INFO, "Querying UHD device for supported rates...\n");
+		have_rates = (uhd_query_sample_rates(dev_args, 0, sdr_config->channel, &rates) == 0);
+	}
+#endif
+#ifdef HAVE_RTLSDR
+	if (!have_rates && sdr_config->rtl)
+		have_rates = (rtl_query_rates(&rates) == 0);
+#endif
+
+	if (have_rates) {
+		if (sdr_config->samplerate_given) {
+			/* User set -s: find SDR rate that is integer multiple of DSP rate */
+			LOGP(DSDR, LOGL_INFO, "User specified DSP rate %d Hz, finding compatible SDR rate\n", samplerate);
+			if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, samplerate, &rates, sdr_config_device_rule(0), &selected_rate) == 0) {
+				sdr_config->samplerate = selected_rate;
+				LOGP(DSDR, LOGL_NOTICE, "Auto-selected SDR rate: %d Hz (oversample=%dx)\n",
+				     selected_rate, selected_rate / samplerate);
+#ifdef HAVE_SOAPY
+				/* Select optimal bandwidth >= required bandwidth */
+				if (bw_info.num_rates > 0 || bw_info.is_continuous) {
+					if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &auto_bw) == 0)
+						LOGP(DSDR, LOGL_INFO, "Selected bandwidth: %.0f Hz\n", auto_bw);
+				}
+#endif
+			}
+		} else {
+			/* User didn't set -s: find smallest supported SDR rate */
+			LOGP(DSDR, LOGL_INFO, "No explicit DSP rate (-s), finding smallest supported SDR rate\n");
+			if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, 0, &rates, sdr_config_device_rule(0), &selected_rate) == 0) {
+				sdr_config->samplerate = selected_rate;
+				LOGP(DSDR, LOGL_NOTICE, "Auto-selected SDR rate: %d Hz\n", selected_rate);
+				LOGP(DSDR, LOGL_NOTICE, "DSP rate will be adjusted to match (oversample=1, no resampling)\n");
+#ifdef HAVE_SOAPY
+				/* Select optimal bandwidth >= required bandwidth */
+				if (bw_info.num_rates > 0 || bw_info.is_continuous) {
+					if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &auto_bw) == 0)
+						LOGP(DSDR, LOGL_INFO, "Selected bandwidth: %.0f Hz\n", auto_bw);
+				}
+#endif
+			}
+		}
+		sdr_rate_info_free(&rates);
+	} else {
+		LOGP(DSDR, LOGL_NOTICE, "Could not query device rates, using default rate %d Hz\n",
+		     sdr_config->samplerate);
+	}
+
+	/* Store auto-selected bandwidth (same for TX and RX in unified mode) */
+	sdr_config->tx_auto_bandwidth = auto_bw;
+	sdr_config->rx_auto_bandwidth = auto_bw;
+	sdr_rate_info_free(&bw_info);
+}
+
+/* Split mode: rate and bandwidth of each direction where none is given */
+static void sdr_configure_split_rates(void)
+{
+	if (sdr_config->tx_samplerate == 0)
+		sdr_config->tx_samplerate = sdr_config->samplerate;
+	if (sdr_config->rx_samplerate == 0)
+		sdr_config->rx_samplerate = sdr_config->samplerate;
+	/* Use auto-selected bandwidth if available, else use samplerate */
+	if (sdr_config->tx_bandwidth == 0.0) {
+		if (sdr_config->tx_auto_bandwidth > 0)
+			sdr_config->tx_bandwidth = sdr_config->tx_auto_bandwidth;
+		else
+			sdr_config->tx_bandwidth = (double)sdr_config->tx_samplerate;
+	}
+	if (sdr_config->rx_bandwidth == 0.0) {
+		if (sdr_config->rx_auto_bandwidth > 0)
+			sdr_config->rx_bandwidth = sdr_config->rx_auto_bandwidth;
+		else
+			sdr_config->rx_bandwidth = (double)sdr_config->rx_samplerate;
+	}
+}
+
+int sdr_configure(int samplerate)
+{
+	int have_unified_driver = sdr_config->uhd || sdr_config->soapy || sdr_config->rtl
+#ifdef HAVE_RPITX
+		|| sdr_config->rpitx
+#endif
+		;
+	int have_split_driver = sdr_config->tx_uhd || sdr_config->tx_soapy ||
+#ifdef HAVE_RPITX
+	                        sdr_config->tx_rpitx ||
+#endif
+	                        sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl;
+
+	if (!got_init) {
+		fprintf(stderr, "sdr_config_init was not called, please fix!\n");
+		abort();
+	}
+
+	/* channels on a backend: the device and its options are the backend's */
+	if (sdr_config->backend) {
+		if (have_unified_driver || have_split_driver) {
+			fprintf(stderr, "--sdr-backend: the backend owns the device, do not select a driver as well\n");
+			exit(EXIT_FAILURE);
+		}
+		if (sdr_config->rx_file || sdr_config->tx_file) {
+			fprintf(stderr, "An IQ file device (--sdr-rx-file, --sdr-tx-file) is the device: no --sdr-backend with it\n");
+			exit(1);
+		}
+		return 1;
+	}
+
+	/* an IQ file as a direction's device (sdr_file.c): RX its rate and centre, TX the summed band with
+	 * its centre; the other direction a file too, none, or live (split: --sdr-tx-uhd ... / --sdr-rx-rtl ...) */
+	if ((sdr_config->rx_file || sdr_config->tx_file) && sdr_configure_file(samplerate, have_unified_driver))
+		return 1;
+
+	/* no sdr selected -> return 0 */
+	if (!have_unified_driver && !have_split_driver)
+		return 0;
+
+	sdr_configure_unified_driver();
+
+	/* tx_only/rx_only cannot be combined with split_mode when using separate TX/RX devices.
+	 * However, we allow rx_only with rx-specific driver (e.g., --sdr-rx-soapy) and
+	 * tx_only with tx-specific driver (e.g., --sdr-tx-soapy) since that's a valid use case
+	 * for RX-only or TX-only SDR devices. */
+	if (sdr_config->split_mode)
+		sdr_configure_split_one_direction();
+
+	/* one name for one device: with split TX / RX devices it would mix their calibrations */
+	if (sdr_config->split_mode && sdr_config->calibration_id) {
+		fprintf(stderr, "--sdr-calibration-id names one device; with split TX / RX devices each is found by its serial (or USB port).\n");
+		return -EINVAL;
+	}
+
+	sdr_configure_check_split_options();
 
 	/* Check mutual exclusivity: unified vs split mode */
 	if (sdr_config->split_mode && sdr_config->device_args[0] != '\0') {
@@ -1346,68 +1668,15 @@ int sdr_configure(int samplerate)
 	}
 
 	/* Validate split mode has at least one device or driver */
-	if (sdr_config->split_mode) {
-		int have_tx = sdr_config->tx_device_args || sdr_config->tx_uhd || sdr_config->tx_soapy
-#ifdef HAVE_RPITX
-			|| sdr_config->tx_rpitx
-#endif
-			;
-		int have_rx = sdr_config->rx_device_args || sdr_config->rx_uhd || sdr_config->rx_soapy || sdr_config->rx_rtl;
-		if (!have_tx && !have_rx) {
-			fprintf(stderr, "Split mode requires at least --sdr-tx-device-args/--sdr-tx-uhd/--sdr-tx-soapy"
-#ifdef HAVE_RPITX
-				"/--sdr-tx-rpitx"
-#endif
-				" or --sdr-rx-device-args/--sdr-rx-uhd/--sdr-rx-soapy\n");
-			exit(EXIT_FAILURE);
-		}
-		/* Set empty device args if not specified (for auto-detect) */
-		if (!sdr_config->tx_device_args)
-			sdr_config->tx_device_args = "";
-		if (!sdr_config->rx_device_args)
-			sdr_config->rx_device_args = "";
-		/* NOTE: Split sample rate defaults are applied AFTER auto-selection below */
-		/* Resolve per-device parameters with unified fallback */
-		if (!sdr_config->tx_channel_given)
-			sdr_config->tx_channel = sdr_config->channel;
-		if (!sdr_config->rx_channel_given)
-			sdr_config->rx_channel = sdr_config->channel;
-		if (!sdr_config->tx_stream_args)
-			sdr_config->tx_stream_args = sdr_config->stream_args;
-		if (!sdr_config->rx_stream_args)
-			sdr_config->rx_stream_args = sdr_config->stream_args;
-		if (!sdr_config->tx_tune_args)
-			sdr_config->tx_tune_args = sdr_config->tune_args;
-		if (!sdr_config->rx_tune_args)
-			sdr_config->rx_tune_args = sdr_config->tune_args;
-		if (!sdr_config->tx_clock_source)
-			sdr_config->tx_clock_source = sdr_config->clock_source;
-		if (!sdr_config->rx_clock_source)
-			sdr_config->rx_clock_source = sdr_config->clock_source;
-		/* Resolve per-device driver selection */
-		if (!sdr_config->tx_uhd && !sdr_config->tx_soapy
-#ifdef HAVE_RPITX
-		    && !sdr_config->tx_rpitx
-#endif
-		) {
-			sdr_config->tx_uhd = sdr_config->uhd;
-			sdr_config->tx_soapy = sdr_config->soapy;
-#ifdef HAVE_RPITX
-			sdr_config->tx_rpitx = sdr_config->rpitx;
-#endif
-		}
-		if (!sdr_config->rx_uhd && !sdr_config->rx_soapy && !sdr_config->rx_rtl) {
-			sdr_config->rx_uhd = sdr_config->uhd;
-			sdr_config->rx_soapy = sdr_config->soapy;
-		}
-	}
+	if (sdr_config->split_mode)
+		sdr_configure_split_defaults();
 
 	if (sdr_config->samplerate == 0)
 		sdr_config->samplerate = samplerate;
 	if (sdr_config->bandwidth == 0.0)
 		sdr_config->bandwidth = (double)sdr_config->samplerate;
 
-	/* A rate the user gave wins, as upstream: --sdr-samplerate as given,
+	/* A rate the user gave wins: --sdr-samplerate as given,
 	 * else -s sets the SDR rate too (the line above). Auto-selection only
 	 * when neither was given. In split mode an unset TX/RX rate is the SDR
 	 * rate. */
@@ -1425,233 +1694,21 @@ int sdr_configure(int samplerate)
 
 	/* Auto-select sample rates if bandwidth hint is set and not already done */
 	if (sdr_config->bandwidth_hint_set && !sdr_config->auto_selection_done) {
-		sdr_rate_info_t rates = {0};
-		int have_rates = 0;
-		int selected_rate = 0;
-
 		LOGP(DSDR, LOGL_INFO, "Auto-selecting SDR sample rate based on bandwidth hint %.0f Hz\n",
 		     sdr_config->bandwidth_hint);
 
-		if (sdr_config->split_mode) {
-			/* Split mode: query TX and RX devices separately */
-			int tx_rate = 0, rx_rate = 0;
-#ifdef HAVE_SOAPY
-			sdr_rate_info_t bw_info = {0};
-#endif
-			double tx_bw = 0, rx_bw = 0;
-
-			/* If user specified -s, use that as DSP rate constraint so
-			 * both TX and RX SDR rates are >= DSP rate (and ideally
-			 * integer multiples of it). */
-#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
-			int split_dsp_rate = sdr_config->samplerate_given ? samplerate : 0;
-#endif
-
-			/* Query TX device */
-			if (sdr_config->tx_device_args && sdr_config->tx_device_args[0]) {
-#ifdef HAVE_SOAPY
-				if (!tx_rate && sdr_config->tx_soapy) {
-					double min_if_bw = 0;
-					LOGP(DSDR, LOGL_INFO, "Querying TX SoapySDR device...\n");
-					if (soapy_query_device_info(sdr_config->tx_device_args, 0, sdr_config->tx_channel, &rates, &bw_info) == 0) {
-						min_if_bw = bw_info.min_rate;
-						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, split_dsp_rate, &rates, sdr_device_rule(SDR_API_SOAPY, sdr_config->tx_device_args), &tx_rate) == 0) {
-							LOGP(DSDR, LOGL_INFO, "TX device: selected rate %d Hz\n", tx_rate);
-							if (bw_info.num_rates > 0 || bw_info.is_continuous) {
-								if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &tx_bw) == 0)
-									LOGP(DSDR, LOGL_INFO, "TX device: selected bandwidth %.0f Hz\n", tx_bw);
-							}
-						}
-						sdr_rate_info_free(&rates);
-					}
-					sdr_rate_info_free(&bw_info);
-				}
-#endif
-#ifdef HAVE_UHD
-				if (!tx_rate && sdr_config->tx_uhd) {
-					LOGP(DSDR, LOGL_INFO, "Querying TX UHD device for supported rates...\n");
-					if (uhd_query_sample_rates(sdr_config->tx_device_args, 0, sdr_config->tx_channel, &rates) == 0) {
-						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, sdr_device_rule(SDR_API_UHD, sdr_config->tx_device_args), &tx_rate) == 0)
-							LOGP(DSDR, LOGL_INFO, "TX device supports rate: %d Hz\n", tx_rate);
-						sdr_rate_info_free(&rates);
-					}
-				}
-#endif
-			}
-
-			/* Query RX device */
-			if (sdr_config->rx_device_args && sdr_config->rx_device_args[0]) {
-#ifdef HAVE_SOAPY
-				if (!rx_rate && sdr_config->rx_soapy) {
-					double min_if_bw = 0;
-					LOGP(DSDR, LOGL_INFO, "Querying RX SoapySDR device...\n");
-					if (soapy_query_device_info(sdr_config->rx_device_args, 1, sdr_config->rx_channel, &rates, &bw_info) == 0) {
-						min_if_bw = bw_info.min_rate;
-						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, split_dsp_rate, &rates, sdr_device_rule(SDR_API_SOAPY, sdr_config->rx_device_args), &rx_rate) == 0) {
-							LOGP(DSDR, LOGL_INFO, "RX device: selected rate %d Hz\n", rx_rate);
-							if (bw_info.num_rates > 0 || bw_info.is_continuous) {
-								if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &rx_bw) == 0)
-									LOGP(DSDR, LOGL_INFO, "RX device: selected bandwidth %.0f Hz\n", rx_bw);
-							}
-						}
-						sdr_rate_info_free(&rates);
-					}
-					sdr_rate_info_free(&bw_info);
-				}
-#endif
-#ifdef HAVE_UHD
-				if (!rx_rate && sdr_config->rx_uhd) {
-					LOGP(DSDR, LOGL_INFO, "Querying RX UHD device for supported rates...\n");
-					if (uhd_query_sample_rates(sdr_config->rx_device_args, 1, sdr_config->rx_channel, &rates) == 0) {
-						if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, sdr_device_rule(SDR_API_UHD, sdr_config->rx_device_args), &rx_rate) == 0)
-							LOGP(DSDR, LOGL_INFO, "RX device supports rate: %d Hz\n", rx_rate);
-						sdr_rate_info_free(&rates);
-					}
-				}
-#endif
-			}
-#ifdef HAVE_RTLSDR
-			/* the RTL's exact rates (no device args needed: the first stick) */
-			if (!rx_rate && sdr_config->rx_rtl && rtl_query_rates(&rates) == 0) {
-				if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, 0, split_dsp_rate, &rates, sdr_device_rule(SDR_API_RTL, NULL), &rx_rate) == 0)
-					LOGP(DSDR, LOGL_INFO, "RX device (RTL-SDR): selected rate %d Hz\n", rx_rate);
-				sdr_rate_info_free(&rates);
-			}
-#endif
-
-			/* Store auto-selected bandwidths for later use */
-			sdr_config->tx_auto_bandwidth = tx_bw;
-			sdr_config->rx_auto_bandwidth = rx_bw;
-
-			/* Set TX/RX rates if found */
-			if (tx_rate > 0 && sdr_config->tx_samplerate == 0)
-				sdr_config->tx_samplerate = tx_rate;
-			if (rx_rate > 0 && sdr_config->rx_samplerate == 0)
-				sdr_config->rx_samplerate = rx_rate;
-			/* the master rate below from the rates in use: a given
-			 * --sdr-tx/rx-samplerate, else the selected one */
-			if (sdr_config->tx_samplerate > 0)
-				tx_rate = sdr_config->tx_samplerate;
-			if (sdr_config->rx_samplerate > 0)
-				rx_rate = sdr_config->rx_samplerate;
-
-			/* Set master SDR rate for the sdr.c open check.
-			 * When user specified -s, DSP rate is fixed, so master rate
-			 * must be >= DSP rate.  Use the smaller of TX/RX (both are
-			 * already >= DSP rate thanks to split_dsp_rate constraint).
-			 * When user did NOT specify -s, DSP rate will be adjusted
-			 * to match, so use the smaller rate as before. */
-			if (tx_rate > 0 && rx_rate > 0) {
-				selected_rate = (tx_rate < rx_rate) ? tx_rate : rx_rate;
-				LOGP(DSDR, LOGL_NOTICE, "Split mode: TX=%d Hz, RX=%d Hz, DSP=%d Hz (no resample on %s path)\n",
-				     tx_rate, rx_rate, selected_rate, (tx_rate < rx_rate) ? "TX" : "RX");
-			} else if (tx_rate > 0) {
-				selected_rate = tx_rate;
-				LOGP(DSDR, LOGL_NOTICE, "Split mode: TX=%d Hz, DSP=%d Hz\n", tx_rate, selected_rate);
-			} else if (rx_rate > 0) {
-				selected_rate = rx_rate;
-				LOGP(DSDR, LOGL_NOTICE, "Split mode: RX=%d Hz, DSP=%d Hz\n", rx_rate, selected_rate);
-			}
-
-			if (selected_rate > 0)
-				sdr_config->samplerate = selected_rate;
-
-		} else {
-			/* Unified mode: query single device */
-#if defined(HAVE_UHD) || defined(HAVE_SOAPY)
-			const char *dev_args = sdr_config->device_args;
-#endif
-			sdr_rate_info_t bw_info = {0};
-			double min_if_bw = 0;
-			double auto_bw = 0;
-
-#ifdef HAVE_SOAPY
-			if (!have_rates && sdr_config->soapy) {
-				LOGP(DSDR, LOGL_INFO, "Querying SoapySDR device...\n");
-				have_rates = (soapy_query_device_info(dev_args, 0, sdr_config->channel, &rates, &bw_info) == 0);
-				if (have_rates)
-					min_if_bw = bw_info.min_rate;
-			}
-#endif
-#ifdef HAVE_UHD
-			if (!have_rates && sdr_config->uhd) {
-				LOGP(DSDR, LOGL_INFO, "Querying UHD device for supported rates...\n");
-				have_rates = (uhd_query_sample_rates(dev_args, 0, sdr_config->channel, &rates) == 0);
-			}
-#endif
-#ifdef HAVE_RTLSDR
-			if (!have_rates && sdr_config->rtl)
-				have_rates = (rtl_query_rates(&rates) == 0);
-#endif
-
-			if (have_rates) {
-				if (sdr_config->samplerate_given) {
-					/* User set -s: find SDR rate that is integer multiple of DSP rate */
-					LOGP(DSDR, LOGL_INFO, "User specified DSP rate %d Hz, finding compatible SDR rate\n", samplerate);
-					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, samplerate, &rates, sdr_config_device_rule(0), &selected_rate) == 0) {
-						sdr_config->samplerate = selected_rate;
-						LOGP(DSDR, LOGL_NOTICE, "Auto-selected SDR rate: %d Hz (oversample=%dx)\n",
-						     selected_rate, selected_rate / samplerate);
-#ifdef HAVE_SOAPY
-						/* Select optimal bandwidth >= required bandwidth */
-						if (bw_info.num_rates > 0 || bw_info.is_continuous) {
-							if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &auto_bw) == 0)
-								LOGP(DSDR, LOGL_INFO, "Selected bandwidth: %.0f Hz\n", auto_bw);
-						}
-#endif
-					}
-				} else {
-					/* User didn't set -s: find smallest supported SDR rate */
-					LOGP(DSDR, LOGL_INFO, "No explicit DSP rate (-s), finding smallest supported SDR rate\n");
-					if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, 0, &rates, sdr_config_device_rule(0), &selected_rate) == 0) {
-						sdr_config->samplerate = selected_rate;
-						LOGP(DSDR, LOGL_NOTICE, "Auto-selected SDR rate: %d Hz\n", selected_rate);
-						LOGP(DSDR, LOGL_NOTICE, "DSP rate will be adjusted to match (oversample=1, no resampling)\n");
-#ifdef HAVE_SOAPY
-						/* Select optimal bandwidth >= required bandwidth */
-						if (bw_info.num_rates > 0 || bw_info.is_continuous) {
-							if (soapy_select_bandwidth(sdr_config->bandwidth_hint, &bw_info, &auto_bw) == 0)
-								LOGP(DSDR, LOGL_INFO, "Selected bandwidth: %.0f Hz\n", auto_bw);
-						}
-#endif
-					}
-				}
-				sdr_rate_info_free(&rates);
-			} else {
-				LOGP(DSDR, LOGL_NOTICE, "Could not query device rates, using default rate %d Hz\n",
-				     sdr_config->samplerate);
-			}
-
-			/* Store auto-selected bandwidth (same for TX and RX in unified mode) */
-			sdr_config->tx_auto_bandwidth = auto_bw;
-			sdr_config->rx_auto_bandwidth = auto_bw;
-			sdr_rate_info_free(&bw_info);
-		}
+		if (sdr_config->split_mode)
+			sdr_configure_auto_rate_split(samplerate);
+		else
+			sdr_configure_auto_rate_unified(samplerate);
 
 		/* Mark auto-selection as done so we don't re-query on second sdr_configure() call */
 		sdr_config->auto_selection_done = 1;
 	}
 
 	/* Apply split mode sample rate defaults AFTER auto-selection (so they use auto-selected rate) */
-	if (sdr_config->split_mode) {
-		if (sdr_config->tx_samplerate == 0)
-			sdr_config->tx_samplerate = sdr_config->samplerate;
-		if (sdr_config->rx_samplerate == 0)
-			sdr_config->rx_samplerate = sdr_config->samplerate;
-		/* Use auto-selected bandwidth if available, else use samplerate */
-		if (sdr_config->tx_bandwidth == 0.0) {
-			if (sdr_config->tx_auto_bandwidth > 0)
-				sdr_config->tx_bandwidth = sdr_config->tx_auto_bandwidth;
-			else
-				sdr_config->tx_bandwidth = (double)sdr_config->tx_samplerate;
-		}
-		if (sdr_config->rx_bandwidth == 0.0) {
-			if (sdr_config->rx_auto_bandwidth > 0)
-				sdr_config->rx_bandwidth = sdr_config->rx_auto_bandwidth;
-			else
-				sdr_config->rx_bandwidth = (double)sdr_config->rx_samplerate;
-		}
-	}
+	if (sdr_config->split_mode)
+		sdr_configure_split_rates();
 
 	/* Update bandwidth to match final sample rate if not explicitly set */
 	if (sdr_config->bandwidth == (double)samplerate && sdr_config->samplerate != samplerate) {

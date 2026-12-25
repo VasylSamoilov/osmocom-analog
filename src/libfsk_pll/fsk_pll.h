@@ -44,9 +44,6 @@
 #define FSK_PLL_PHASE_LOCKED_RATE	0.045
 #define FSK_PLL_PHASE_UNLOCKED_RATE	0.050
 
-/* Maximum consecutive mid-symbol crossings before rejecting sync candidate */
-#define FSK_PLL_NONCONSEC_MAX_SYNC	10
-
 /* Maximum symbol periods with no zero crossings (timeout) */
 #define FSK_PLL_TIMEOUT_MAX		100
 

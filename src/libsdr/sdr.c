@@ -514,7 +514,6 @@ static double usable_half(const sdr_t *sdr, int tx)
  * the rate, flat to 0.1 dB; the HackRF 0.75 x, its only alias filter; the LimeSDR the span x 1.2,
  * at least 1.4 MHz), else the bandwidth configured (the rate, or one the device lists).
  * Only the UHD, SoapySDR and RTL-SDR opens set an analog bandwidth (rpitx has none). */
-#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
 #ifdef HAVE_RPITX
 /* the calibration store: rpitx is the Pi itself, named by the board's serial */
 static void rpitx_cal_device(void)
@@ -527,6 +526,7 @@ static void rpitx_cal_device(void)
 }
 #endif
 
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
 static double lo_bandwidth(const char *dir, double bw, int given, const sdr_lo_plan_t *p, int rate, const sdr_device_rule_t *rule, double span)
 {
 	double need = rate + 2.0 * fabs(p->lo_offset);
@@ -1145,6 +1145,772 @@ static int soapy_lo_check(sdr_t *sdr)
 }
 #endif
 
+/* The TX channels on the device: its centre frequency (off the channels where the device has a DC), each channel's
+ * offset and modulator. Returns -1 on failure */
+static int sdr_open_tx_channels(sdr_t *sdr, double *tx_frequency, int *am, int channels, double paging_frequency, int samplerate, double bandwidth, double modulation_index, int tx_file, double *tx_center_p)
+{
+	double tx_center_frequency = *tx_center_p;
+	int rc, c;
+
+	/* calculate required bandwidth (IQ rate) */
+
+	double tx_low_frequency = 0.0, tx_high_frequency = 0.0;
+	for (c = 0; c < channels; c++) {
+		sdr->chan[c].tx_frequency = tx_frequency[c];
+		if (c == 0 || sdr->chan[c].tx_frequency < tx_low_frequency)
+			tx_low_frequency = sdr->chan[c].tx_frequency;
+		if (c == 0 || sdr->chan[c].tx_frequency > tx_high_frequency)
+			tx_high_frequency = sdr->chan[c].tx_frequency;
+	}
+	if (sdr->paging_channel) {
+		sdr->chan[sdr->paging_channel].tx_frequency = paging_frequency;
+		if (sdr->chan[sdr->paging_channel].tx_frequency < tx_low_frequency)
+			tx_low_frequency = sdr->chan[sdr->paging_channel].tx_frequency;
+		if (sdr->chan[sdr->paging_channel].tx_frequency > tx_high_frequency)
+			tx_high_frequency = sdr->chan[sdr->paging_channel].tx_frequency;
+	}
+	tx_center_frequency = (tx_high_frequency + tx_low_frequency) / 2.0;
+
+	if (sdr_tx_is_rpitx()) {
+		int carriers = channels + (sdr->paging_channel ? 1 : 0);
+
+		if (carriers > 2) {
+			LOGP(DSDR, LOGL_ERROR, "rpitx can send one or two channels, not %d: it has one carrier that only moves in frequency.\n", carriers);
+			return -1;
+		}
+		for (c = 0; c < channels; c++) {
+			if (am[c])
+				LOGP(DSDR, LOGL_NOTICE, "rpitx cannot modulate the amplitude: AM channel %d only gets the carrier keyed on and off.\n", c);
+		}
+		if (carriers == 2) {
+			double spacing = tx_high_frequency - tx_low_frequency;
+			int tx_rate = sdr->tx_rate;
+
+			LOGP(DSDR, LOGL_NOTICE, "rpitx: two channels on one carrier (experimental, see docs/RPITX.md). The second channel at %.2f of the first one's level (--sdr-rpitx-ratio). The first channel should stay on (control channel), the second one may key on and off. One spacing on the far side of the first channel carries mixing products, keep it unused.\n", sdr_config->rpitx_ratio);
+			if (spacing > tx_rate / 3.0)
+				LOGP(DSDR, LOGL_NOTICE, "rpitx: the spacing of %.0f kHz is more than a third of the sample rate, mixing products fold back near the channels. Increase the sample rate.\n", spacing / 1e3);
+		}
+	}
+
+	/* prevent channel bandwidth from overlapping with the center frequency,
+	 * rpitx makes the carrier directly, it has no DC offset */
+	if (channels == 1 && !sdr->paging_channel && sdr_tx_is_rpitx()) {
+		LOGP(DSDR, LOGL_INFO, "rpitx: the carrier is the channel frequency.\n");
+	} else if (tx_file) {
+		/* an IQ file: no DC to keep off, the centre in the middle of the channels */
+		LOGP(DSDR, LOGL_INFO, "TX: the IQ file's centre %.6f MHz, in the middle of the channels.\n", tx_center_frequency / 1e6);
+	} else if (channels == 1 && !sdr->paging_channel) {
+		/* simple: just move off the center by two times half of the bandwidth */
+		tx_center_frequency -= 2.0 * bandwidth / 2.0;
+		/* Note: tx_low_frequency is kept at old center.
+		   Calculation of 'low_side' will become 0.
+		   This is correct, since there is no bandwidth
+		   below new center frequency.
+		 */
+		LOGP(DSDR, LOGL_INFO, "We shift center frequency %.0f KHz down (one channel bandwidth, the channel's edge half of it off the center), to prevent channel from overlapping with DC level.\n", bandwidth / 1e3);
+	} else {
+		/* find two channels that are aside the center */
+		double low_dist = 0, high_dist = 0, dist;
+		int low_c = -1, high_c = -1;
+		for (c = 0; c < channels; c++) {
+			dist = fabs(tx_center_frequency - sdr->chan[c].tx_frequency);
+			if (round(sdr->chan[c].tx_frequency) >= round(tx_center_frequency)) {
+				if (high_c < 0 || dist < high_dist) {
+					high_dist = dist;
+					high_c = c;
+				}
+			} else {
+				if (low_c < 0 || dist < low_dist) {
+					low_dist = dist;
+					low_c = c;
+				}
+			}
+		}
+		if (sdr->paging_channel) {
+			dist = fabs(tx_center_frequency - sdr->chan[sdr->paging_channel].tx_frequency);
+			if (round(sdr->chan[sdr->paging_channel].tx_frequency) >= round(tx_center_frequency)) {
+				if (high_c < 0 || dist < high_dist) {
+					high_dist = dist;
+					high_c = sdr->paging_channel;
+				}
+			} else {
+				if (low_c < 0 || dist < low_dist) {
+					low_dist = dist;
+					low_c = sdr->paging_channel;
+				}
+			}
+		}
+		/* new center = center of the two frequencies aside old center */
+		if (low_c >= 0 && high_c >= 0) {
+			tx_center_frequency =
+				((sdr->chan[low_c].tx_frequency) +
+				 (sdr->chan[high_c].tx_frequency)) / 2.0;
+			LOGP(DSDR, LOGL_INFO, "We move center frequency between the two channels in the middle, to prevent them from overlapping with DC level.\n");
+		}
+	}
+
+	/* show spectrum */
+	int tx_rate = sdr->tx_rate;
+	show_spectrum("TX", (double)tx_rate / 2.0, tx_center_frequency, tx_frequency, paging_frequency, channels);
+
+	/* range of TX */
+	double low_side, high_side, range;
+	low_side = (tx_center_frequency - tx_low_frequency) + bandwidth / 2.0;
+	high_side = (tx_high_frequency - tx_center_frequency) + bandwidth / 2.0;
+	range = ((low_side > high_side) ? low_side : high_side) * 2.0;
+	LOGP(DSDR, LOGL_INFO, "Total bandwidth (two sidebands) for all TX Frequencies: %.0f Hz\n", range);
+	sdr->span_tx = range;
+	if (range > 2.0 * usable_half(sdr, 1)) {
+		LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
+		LOGP(DSDR, LOGL_NOTICE, "The required bandwidth of %.0f Hz exceeds the usable %.0f Hz of the sample rate (%s).\n", range, 2.0 * usable_half(sdr, 1), sdr->rule_tx->name);
+		LOGP(DSDR, LOGL_NOTICE, "Please increase samplerate!\n");
+		LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
+		return -1;
+	}
+	LOGP(DSDR, LOGL_INFO, "Using center frequency: TX %.6f MHz\n", tx_center_frequency / 1e6);
+	lo_spur_notice("TX", &sdr->lo_tx, tx_center_frequency, sdr->tx_rate, tx_frequency, channels, bandwidth);
+	/* modulators at 0 Hz at the DSP rate, each channel's synthesizer
+	 * moves it to its offset at the SDR rate (the paging channel has
+	 * its own, so states stay continuous when a channel switches) */
+	for (c = 0; c < channels + (sdr->paging_channel ? 1 : 0); c++) {
+		double tx_offset = sdr->chan[c].tx_frequency - tx_center_frequency;
+
+		if (c < channels) {
+			sdr->chan[c].am = am[c];
+			if (am[c]) {
+				double gain, bias;
+				gain = modulation_index / 2.0;
+				bias = 1.0 - gain;
+				rc = am_mod_init(&sdr->chan[c].am_mod, samplerate, 0.0, sdr->amplitude * gain, sdr->amplitude * bias);
+			} else
+				rc = fm_mod_init(&sdr->chan[c].fm_mod, samplerate, 0.0, sdr_tx_amplitude(sdr, c, channels));
+		} else
+			rc = fm_mod_init(&sdr->chan[c].fm_mod, samplerate, 0.0, sdr_tx_amplitude(sdr, c, channels));
+		if (rc < 0)
+			return -1;
+		if (sdr->use_engine) {
+			/* registered with the engine by the caller */
+			sdr->chan[c].tx_offset = tx_offset;
+			LOGP(DSDR, LOGL_INFO, "TX %s %d: %.6f MHz, offset %+.1f kHz, filter bank\n",
+			     (c < channels) ? "channel" : "paging channel", c, sdr->chan[c].tx_frequency / 1e6, tx_offset / 1e3);
+			continue;
+		}
+		rc = channelizer_tx_init(&sdr->chan[c].tx_ch, sdr->tx_rate, samplerate, tx_offset, bandwidth, sdr->buffer_size);
+		if (rc < 0) {
+			LOGP(DSDR, LOGL_ERROR, "TX %s %.6f MHz: %s\n", (c < channels) ? "channel" : "paging channel", sdr->chan[c].tx_frequency / 1e6, channelizer_error());
+			return -1;
+		}
+		sdr->chan[c].tx_init = 1;
+		LOGP(DSDR, LOGL_INFO, "TX %s %d: %.6f MHz, offset %+.1f kHz, %d halfband stage(s) to %d S/s%s\n",
+		     (c < channels) ? "channel" : "paging channel", c, sdr->chan[c].tx_frequency / 1e6, tx_offset / 1e3,
+		     sdr->chan[c].tx_ch.hb_stages, sdr->chan[c].tx_ch.mid_rate, sdr->chan[c].tx_ch.use_resamp ? ", resampler" : "");
+	}
+	/* show gain */
+	LOGP(DSDR, LOGL_INFO, "Using gain: TX %.1f dB\n", sdr_config->tx_gain);
+
+	*tx_center_p = tx_center_frequency;
+	return 0;
+}
+
+/* The RX channels on the device: its centre frequency, each channel's offset and demodulator. Returns -1 on failure */
+static int sdr_open_rx_channels(sdr_t *sdr, double *rx_frequency, int *am, int channels, int samplerate, double bandwidth, double max_deviation, double max_modulation,
+				double modulation_index, int rx_file, double *rx_center_p)
+{
+	double rx_center_frequency = *rx_center_p;
+	int rc, c;
+
+	/* calculate required bandwidth (IQ rate) */
+	double rx_low_frequency = 0.0, rx_high_frequency = 0.0;
+	for (c = 0; c < channels; c++) {
+		sdr->chan[c].rx_frequency = rx_frequency[c];
+		if (c == 0 || sdr->chan[c].rx_frequency < rx_low_frequency)
+			rx_low_frequency = sdr->chan[c].rx_frequency;
+		if (c == 0 || sdr->chan[c].rx_frequency > rx_high_frequency)
+			rx_high_frequency = sdr->chan[c].rx_frequency;
+	}
+	rx_center_frequency = (rx_high_frequency + rx_low_frequency) / 2.0;
+
+	if (rx_file) {
+		/* an IQ file: its centre, the channels where they are (no DC to avoid) */
+		rx_center_frequency = sdr_file_rx_centre();
+		if (rx_low_frequency > rx_center_frequency)
+			rx_low_frequency = rx_center_frequency;
+		if (rx_high_frequency < rx_center_frequency)
+			rx_high_frequency = rx_center_frequency;
+		for (c = 0; c < channels; c++) {
+			if (file_band_check("RX channel", sdr->chan[c].rx_frequency, bandwidth / 2.0, 1) < 0)
+				return -1;
+		}
+	} else
+	/* prevent channel bandwidth from overlapping with the center frequency */
+	if (channels == 1) {
+		/* simple: just move off the center by two times half of the bandwidth */
+		rx_center_frequency -= 2.0 * bandwidth / 2.0;
+		/* Note: rx_low_frequency is kept at old center.
+		   Calculation of 'low_side' will become 0.
+		   This is correct, since there is no bandwidth
+		   below new center frequency.
+		 */
+		LOGP(DSDR, LOGL_INFO, "We shift center frequency %.0f KHz down (one channel bandwidth, the channel's edge half of it off the center), to prevent channel from overlapping with DC level.\n", bandwidth / 1e3);
+	} else {
+		/* find two channels that are aside the center */
+		double low_dist, high_dist, dist;
+		int low_c = -1, high_c = -1;
+		for (c = 0; c < channels; c++) {
+			dist = fabs(rx_center_frequency - sdr->chan[c].rx_frequency);
+			if (round(sdr->chan[c].rx_frequency) >= round(rx_center_frequency)) {
+				if (high_c < 0 || dist < high_dist) {
+					high_dist = dist;
+					high_c = c;
+				}
+			} else {
+				if (low_c < 0 || dist < low_dist) {
+					low_dist = dist;
+					low_c = c;
+				}
+			}
+		}
+		/* new center = center of the two frequencies aside old center */
+		if (low_c >= 0 && high_c >= 0) {
+			rx_center_frequency =
+				((sdr->chan[low_c].rx_frequency) +
+				 (sdr->chan[high_c].rx_frequency)) / 2.0;
+			LOGP(DSDR, LOGL_INFO, "We move center frequency between the two channels in the middle, to prevent them from overlapping with DC level.\n");
+		}
+	}
+
+	/* show spectrum */
+	int rx_rate = sdr->rx_rate;
+	show_spectrum("RX", (double)rx_rate / 2.0, rx_center_frequency, rx_frequency, 0.0, channels);
+
+	/* range of RX */
+	double low_side, high_side, range;
+	low_side = (rx_center_frequency - rx_low_frequency) + bandwidth / 2.0;
+	high_side = (rx_high_frequency - rx_center_frequency) + bandwidth / 2.0;
+	range = ((low_side > high_side) ? low_side : high_side) * 2.0;
+	LOGP(DSDR, LOGL_INFO, "Total bandwidth (two sidebands) for all RX Frequencies: %.0f Hz\n", range);
+	sdr->span_rx = range;
+	if (range > 2.0 * usable_half(sdr, 0)) {
+		LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
+		LOGP(DSDR, LOGL_NOTICE, "The required bandwidth of %.0f Hz exceeds the usable %.0f Hz of the sample rate (%s).\n", range, 2.0 * usable_half(sdr, 0), sdr->rule_rx->name);
+		LOGP(DSDR, LOGL_NOTICE, "Please increase samplerate!\n");
+		LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
+		return -1;
+	}
+	LOGP(DSDR, LOGL_INFO, "Using center frequency: RX %.6f MHz\n", rx_center_frequency / 1e6);
+	lo_spur_notice("RX", &sdr->lo_rx, rx_center_frequency, sdr->rx_rate, rx_frequency, channels, bandwidth);
+	/* each channel's channelizer takes it from its offset at the SDR rate
+	 * to 0 Hz at the DSP rate, the demodulators work at 0 Hz */
+	if (sdr_config->rx_clock_only)
+		LOGP(DSDR, LOGL_INFO, "RX: the stream as the TX's clock only: no channels, no demodulators.\n");
+	for (c = 0; c < channels && !sdr_config->rx_clock_only; c++) {
+		double rx_offset = sdr->chan[c].rx_frequency - rx_center_frequency;
+
+		sdr->chan[c].am = am[c];
+		if (am[c])
+			rc = am_demod_init(&sdr->chan[c].am_demod, samplerate, 0.0, bandwidth / 2.0, 1.0 / modulation_index); /* bandwidth is only one side band */
+		else
+			rc = rx_fm_init(sdr, c, samplerate, bandwidth); /* bandwidth are deviation and both sidebands */
+		if (rc < 0)
+			return -1;
+		sdr->chan[c].rx_offset = rx_offset;
+		if (sdr->use_engine) {
+			/* registered with the engine by the caller */
+			LOGP(DSDR, LOGL_INFO, "RX channel %d: %.6f MHz, offset %+.1f kHz, filter bank\n",
+			     c, sdr->chan[c].rx_frequency / 1e6, rx_offset / 1e3);
+			continue;
+		}
+		rc = channelizer_rx_init(&sdr->chan[c].rx_ch, sdr->rx_rate, samplerate, rx_offset, bandwidth, sdr->rx_max_in);
+		if (rc < 0) {
+			LOGP(DSDR, LOGL_ERROR, "RX channel %.6f MHz: %s\n", sdr->chan[c].rx_frequency / 1e6, channelizer_error());
+			return -1;
+		}
+		sdr->chan[c].rx_init = 1;
+		LOGP(DSDR, LOGL_INFO, "RX channel %d: %.6f MHz, offset %+.1f kHz, %d halfband stage(s) to %d S/s%s\n",
+		     c, sdr->chan[c].rx_frequency / 1e6, rx_offset / 1e3,
+		     sdr->chan[c].rx_ch.hb_stages, sdr->chan[c].rx_ch.mid_rate, sdr->chan[c].rx_ch.use_resamp ? ", resampler" : "");
+	}
+	/* show gain */
+	LOGP(DSDR, LOGL_INFO, "Using gain: RX %.1f dB\n", sdr_config->rx_gain);
+	/* init measurements display */
+	for (c = 0; c < channels; c++) {
+		sender_t *sender = get_sender_by_empfangsfrequenz(sdr->chan[c].rx_frequency);
+		if (!sender)
+			continue;
+		sdr->chan[c].dmp_rf_level = display_measurements_add(&sender->dispmeas, "RF Level", "%.1f dB", DISPLAY_MEAS_AVG, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
+		if (sdr->chan[c].dmp_rf_level)
+			sdr->chan[c].dmp_rf_level->of_sdr = 1;
+		if (!am[c]) {
+			sdr->chan[c].dmp_freq_offset = display_measurements_add(&sender->dispmeas, "Freq. Offset", "%+.2f KHz", DISPLAY_MEAS_AVG, DISPLAY_MEAS_CENTER, -max_modulation / 1000.0 * 2.0, max_modulation / 1000.0 * 2.0, 0.0);
+			if (sdr->chan[c].dmp_freq_offset)
+				sdr->chan[c].dmp_freq_offset->of_sdr = 1;
+			sdr->chan[c].dmp_deviation = display_measurements_add(&sender->dispmeas, "Deviation", "%.2f KHz", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_LEFT, 0.0, max_deviation / 1000.0 * 1.5, max_deviation / 1000.0);
+			if (sdr->chan[c].dmp_deviation)
+				sdr->chan[c].dmp_deviation->of_sdr = 1;
+		}
+	}
+
+	*rx_center_p = rx_center_frequency;
+	return 0;
+}
+
+/* The LO offset of each direction and the band's shift off the DC (a device of its own, not a backend's) */
+static void sdr_open_lo_plan(sdr_t *sdr, double *tx_frequency, double *rx_frequency, int channels, int samplerate, int rx_file, int tx_file)
+{
+	int split = sdr_config->split_mode;
+	int tx_given = split ? (sdr_config->tx_lo_offset_given || sdr_config->lo_offset_given) : sdr_config->lo_offset_given;
+	int rx_given = split ? (sdr_config->rx_lo_offset_given || sdr_config->lo_offset_given) : sdr_config->lo_offset_given;
+	double tx_off = (split && sdr_config->tx_lo_offset_given) ? sdr_config->tx_lo_offset : sdr_config->lo_offset;
+	double rx_off = (split && sdr_config->rx_lo_offset_given) ? sdr_config->rx_lo_offset : sdr_config->lo_offset;
+	int tx_uhd = split ? sdr_config->tx_uhd : sdr_config->uhd;
+	int rx_uhd = split ? sdr_config->rx_uhd : sdr_config->uhd;
+	int band = (!channels && !server_nmax) ? samplerate : 0;
+	/* SoapySDR: an offset given is handed over (and then taken as applied, so the analog
+	 * filter is widened with it); the automatic one only where a bandwidth given is wide
+	 * enough for it (the --limesdr presets: 15 MHz at 5 MS/s) - whether the device can
+	 * apply one is only known at open, and an unwidened filter tilts the band */
+	double tx_bw = (split && sdr_config->tx_bandwidth_given) ? sdr_config->tx_bandwidth : sdr_config->bandwidth;
+	double rx_bw = (split && sdr_config->rx_bandwidth_given) ? sdr_config->rx_bandwidth : sdr_config->bandwidth;
+	int tx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->tx_bandwidth_given);
+	int rx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->rx_bandwidth_given);
+	int tx_wide = tx_bw_given && tx_bw >= sdr->tx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->tx_rate));
+	int rx_wide = rx_bw_given && rx_bw >= sdr->rx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->rx_rate));
+	int tx_applies = tx_uhd || (!sdr_tx_is_rpitx() && (tx_given || tx_wide));
+	/* the RTL (librtlsdr) has no tuning stage after the LO: no offset applies */
+	int rx_rtl = split ? sdr_config->rx_rtl : sdr_config->rtl;
+	int rx_applies = !rx_rtl && (rx_uhd || rx_given || rx_wide);
+	int tx_fits = !sdr->rule_tx->uhd_mcr || sdr_uhd_lo_fits(sdr->tx_rate);
+	/* a SoapySDR device that did not apply the offset at the last open:
+	 * planned without (sdr_open()) */
+	if (sdr_lo_refused & 1)
+		tx_given = tx_applies = 0;
+	if (sdr_lo_refused & 2)
+		rx_given = rx_applies = 0;
+	int rx_fits = !sdr->rule_rx->uhd_mcr || sdr_uhd_lo_fits(sdr->rx_rate);
+
+	sdr_lo_plan(&sdr->lo_tx, sdr->tx_rate, tx_given, tx_off, tx_applies, sdr_tx_is_rpitx(), band, tx_fits, sdr_usable_half(sdr->rule_tx, sdr->tx_rate));
+	sdr_lo_plan(&sdr->lo_rx, sdr->rx_rate, rx_given, rx_off, rx_applies, 0, band, rx_fits, sdr_usable_half(sdr->rule_rx, sdr->rx_rate));
+	/* an IQ file: no LO, nothing to plan (the channels are where the file has them) */
+	if (rx_file) {
+		memset(&sdr->lo_rx, 0, sizeof(sdr->lo_rx));
+		rx_fits = 1;
+	}
+	if (tx_file) {
+		memset(&sdr->lo_tx, 0, sizeof(sdr->lo_tx));
+		tx_fits = 1;
+	}
+	/* the channel plans move a program's own channels off the DC (a narrow
+	 * strip), a band program's band too; a backend's clients and
+	 * osmoradio's stations stay where they are asked to be */
+	if (!tx_given && tx_frequency && !tx_fits)
+		LOGP(DSDR, LOGL_NOTICE, "TX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band (its DC: a few kHz at the centre frequency, keep channels off it; the IQ mirror of a strong channel about 42 dB down on the other side).\n", sdr->tx_rate, sdr->rule_tx->name);
+	if (!rx_given && rx_frequency && !rx_fits)
+		LOGP(DSDR, LOGL_NOTICE, "RX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band (its DC: a few kHz at the centre frequency, keep channels off it; the IQ mirror of a strong channel about 42 dB down on the other side).\n", sdr->rx_rate, sdr->rule_rx->name);
+	if (tx_frequency && !tx_file)
+		LOGP(DSDR, LOGL_INFO, "TX: LO offset %.0f Hz%s (%s)%s\n", sdr->lo_tx.lo_offset,
+		     sdr_tx_is_rpitx() ? "" : (sdr->lo_tx.lo_outside ? ": the LO outside the band sent" : ": the DC in the band sent, kept off the channels"),
+		     sdr_tx_is_rpitx() ? "rpitx: no LO" : (tx_given ? "given" : "automatic"),
+		     sdr->lo_tx.band_no_room ? "; no room to move the band off the DC, it stays at the centre" : "");
+	if (rx_frequency && !rx_file)
+		LOGP(DSDR, LOGL_INFO, "RX: LO offset %.0f Hz%s (%s)%s\n", sdr->lo_rx.lo_offset,
+		     sdr->lo_rx.lo_outside ? ": the LO outside the band received" : ": the DC in the band received, kept off the channels",
+		     rx_given ? "given" : "automatic",
+		     sdr->lo_rx.band_no_room ? "; no room to move the band off the DC, it stays at the centre" : "");
+	if ((sdr->lo_tx.band_no_room && !sdr_config->rx_only) || (sdr->lo_rx.band_no_room && !sdr_config->tx_only))
+		LOGP(DSDR, LOGL_NOTICE, "The band (%d S/s) is too wide for the SDR rate to move it off the DC: the DC is in the middle of it. A higher SDR rate, or an LO offset the device applies, avoids that.\n", samplerate);
+}
+
+/* The rings of the device threads and the work buffers. Returns -1 without memory */
+static int sdr_open_buffers(sdr_t *sdr)
+{
+	/* RX ring of SDR rate IQ, 4 x buffer_size of headroom for the main loop jitter */
+	if (!sdr_config->tx_only) {
+		LOGP(DSDR, LOGL_NOTICE, "Allocating RX thread buffers\n");
+		memset(&sdr->thread_read, 0, sizeof(sdr->thread_read));
+		sdr->thread_read.buffer_size = sdr->rx_max_in * 2 * 4 + 2;
+		sdr->thread_read.buffer = calloc(sdr->thread_read.buffer_size, sizeof(*sdr->thread_read.buffer));
+		sdr->thread_read.buffer2 = calloc(sdr->thread_read.buffer_size, sizeof(*sdr->thread_read.buffer2));
+		sdr->rx_lin = calloc(sdr->rx_max_in * 2, sizeof(*sdr->rx_lin));
+		sdr->rx_gap_zero = calloc(sdr->rx_max_in * 2, sizeof(*sdr->rx_gap_zero));
+		if (!sdr->thread_read.buffer || !sdr->thread_read.buffer2 || !sdr->rx_lin || !sdr->rx_gap_zero) {
+			LOGP(DSDR, LOGL_ERROR, "No mem!\n");
+			return -1;
+		}
+		sdr->thread_read.in = sdr->thread_read.out = 0;
+	} else
+		LOGP(DSDR, LOGL_INFO, "Skipping RX buffer allocation (TX-only mode)\n");
+	/* TX ring of SDR rate IQ. It holds 3 x buffer_size: sdr_get_tosend()
+	 * allows fill + tosend up to 2 x buffer_size (catch-up in time stamp
+	 * mode); the third is margin, device paced mode keeps the fill at
+	 * buffer_size, so the latency is unchanged. */
+	if (!sdr_config->rx_only) {
+		LOGP(DSDR, LOGL_NOTICE, "Allocating TX thread buffers\n");
+		memset(&sdr->thread_write, 0, sizeof(sdr->thread_write));
+		sdr->thread_write.buffer_size = sdr->tx_max_out * 2 * 3 + 2;
+		sdr->thread_write.buffer = calloc(sdr->thread_write.buffer_size, sizeof(*sdr->thread_write.buffer));
+		sdr->thread_write.buffer2 = calloc(sdr->tx_max_out * 2, sizeof(*sdr->thread_write.buffer2));
+		sdr->tx_sum = calloc(sdr->tx_max_out * 2, sizeof(*sdr->tx_sum));
+		if (!sdr->thread_write.buffer || !sdr->thread_write.buffer2 || !sdr->tx_sum) {
+			LOGP(DSDR, LOGL_ERROR, "No mem!\n");
+			return -1;
+		}
+		sdr->thread_write.in = sdr->thread_write.out = 0;
+	} else
+		LOGP(DSDR, LOGL_INFO, "Skipping TX buffer allocation (RX-only mode)\n");
+
+	/* alloc fm modulation buffers */
+	sdr->modbuff = calloc(sdr->buffer_size * 2, sizeof(*sdr->modbuff));
+	if (!sdr->modbuff) {
+		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
+		return -1;
+	}
+	sdr->modbuff_I = calloc(sdr->buffer_size, sizeof(*sdr->modbuff_I));
+	if (!sdr->modbuff_I) {
+		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
+		return -1;
+	}
+	sdr->modbuff_Q = calloc(sdr->buffer_size, sizeof(*sdr->modbuff_Q));
+	if (!sdr->modbuff_Q) {
+		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
+		return -1;
+	}
+	sdr->modbuff_carrier = calloc(sdr->buffer_size, sizeof(*sdr->modbuff_carrier));
+	if (!sdr->modbuff_carrier) {
+		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
+		return -1;
+	}
+	/* wave recording / playback of the IQ at the SDR rate */
+	{
+		int wmax = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
+
+		sdr->wavespl0 = calloc(wmax, sizeof(*sdr->wavespl0));
+		sdr->wavespl1 = calloc(wmax, sizeof(*sdr->wavespl1));
+	}
+	sdr->ch_i = calloc(sdr->buffer_size, sizeof(*sdr->ch_i));
+	sdr->ch_q = calloc(sdr->buffer_size, sizeof(*sdr->ch_q));
+	sdr->zero_power = calloc(sdr->buffer_size, sizeof(*sdr->zero_power));
+	sdr->zero_spl = calloc(sdr->buffer_size, sizeof(*sdr->zero_spl));
+	if (!sdr->wavespl0 || !sdr->wavespl1 || !sdr->ch_i || !sdr->ch_q || !sdr->zero_power || !sdr->zero_spl) {
+		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
+		return -1;
+	}
+
+	return 0;
+}
+
+/* Engine mode: the program's channels as one group of the engine. Returns -1 on failure */
+static int sdr_open_engine_group(sdr_t *sdr, double *tx_frequency, double *rx_frequency, int channels, int samplerate, int buffer_size)
+{
+	int c;
+
+	int ntx = tx_frequency ? channels + (sdr->paging_channel ? 1 : 0) : 0;
+	int nrx = (rx_frequency && !sdr_config->rx_clock_only) ? channels : 0, nbuf = (ntx > nrx) ? ntx : nrx;
+	double tx_off[SDR_ENGINE_MAX_CHAN], rx_off[SDR_ENGINE_MAX_CHAN];
+
+	if (nbuf > SDR_ENGINE_MAX_CHAN) {
+		LOGP(DSDR, LOGL_ERROR, "%d channels, the filter bank engine takes at most %d.\n", nbuf, SDR_ENGINE_MAX_CHAN);
+		return -1;
+	}
+	for (c = 0; c < ntx; c++)
+		tx_off[c] = sdr->chan[c].tx_offset;
+	for (c = 0; c < nrx; c++)
+		rx_off[c] = sdr->chan[c].rx_offset;
+	/* rings: 4 buffers of DSP samples; TX kept at one buffer (its latency) */
+	sdr->group = sdr_engine_group_add(&sdr->engine, samplerate, nrx, rx_off, ntx, tx_off,
+					  (int)ceil(4.0 * buffer_size * 1000.0 / samplerate) + 10, buffer_size);
+	if (!sdr->group) {
+		LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
+		return -1;
+	}
+	sdr->port = &sdr->group->port;
+	for (c = 0; c < ntx; c++)
+		sdr->chan[c].tx_init = 1;
+	for (c = 0; c < nrx; c++)
+		sdr->chan[c].rx_init = 1;
+	sdr->eng_i = calloc(nbuf, sizeof(*sdr->eng_i));
+	sdr->eng_q = calloc(nbuf, sizeof(*sdr->eng_q));
+	if (!sdr->eng_i || !sdr->eng_q) {
+		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
+		return -1;
+	}
+	sdr->eng_n = nbuf;
+	for (c = 0; c < nbuf; c++) {
+		sdr->eng_i[c] = calloc(buffer_size, sizeof(sample_t));
+		sdr->eng_q[c] = calloc(buffer_size, sizeof(sample_t));
+		if (!sdr->eng_i[c] || !sdr->eng_q[c]) {
+			LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
+			return -1;
+		}
+	}
+	/* TX latency of one buffer: the device a few blocks ahead
+	 * (at least 5 ms, 4 UHD packets), the group's ring the rest */
+	if (ntx) {
+		double adv = 0.005, buf = (double)buffer_size / samplerate;
+
+		if (4.0 * 2040 / sdr->tx_rate > adv)
+			adv = 4.0 * 2040 / sdr->tx_rate;
+		if (adv > buf / 2.0)
+			adv = buf / 2.0;
+		sdr->eng_advance = (int)(adv * sdr->tx_rate);
+		sdr->eng_ring_target = buffer_size - (int)(adv * samplerate);
+		LOGP(DSDR, LOGL_INFO, "TX latency %.1f ms: %.1f ms in the device, %.1f ms in the filter bank ring\n",
+		     buf * 1e3, adv * 1e3, (buf - adv) * 1e3);
+	}
+	for (c = 0; c < ntx; c++)
+		LOGP(DSDR, LOGL_INFO, "TX %s %d: filter bank sub-band %d\n", (c < channels) ? "channel" : "paging channel", c, sdr->group->tx[c].bin);
+	for (c = 0; c < nrx; c++)
+		LOGP(DSDR, LOGL_INFO, "RX channel %d: filter bank sub-band %d\n", c, sdr->group->rx[c].bin);
+
+	return 0;
+}
+
+/* The devices of both directions opened by their drivers: one device, or one per direction (split mode).
+ * Returns -1 on failure */
+static int sdr_open_devices(sdr_t *sdr, double actual_tx_center, double actual_rx_center)
+{
+	int rc;
+
+	if (sdr_config->split_mode) {
+		/* Split mode: open TX and RX devices independently, possibly with different drivers */
+#ifdef HAVE_UHD
+		if (sdr_config->tx_uhd) {
+			rc = uhd_open(sdr_config->tx_channel, sdr_config->tx_device_args, sdr_config->tx_stream_args, sdr_config->tx_tune_args, sdr_config->tx_antenna, NULL, sdr_config->tx_clock_source, actual_tx_center, 0.0, sdr->lo_tx.lo_offset, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, 0.0, lo_bandwidth("TX", sdr_config->tx_bandwidth, sdr_config->tx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx), 0.0, sdr_config->timestamps);
+			if (rc)
+				return -1;
+			tx_driver = 1;
+		}
+#endif
+#ifdef HAVE_SOAPY
+		if (sdr_config->tx_soapy) {
+			rc = soapy_open(sdr_config->tx_channel, sdr_config->tx_device_args, sdr_config->tx_stream_args, sdr_config->tx_tune_args, sdr_config->tx_antenna, NULL, sdr_config->tx_clock_source, actual_tx_center, 0.0, sdr->lo_tx.lo_offset, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, 0.0, lo_bandwidth("TX", sdr_config->tx_bandwidth, sdr_config->tx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx), 0.0, sdr_config->timestamps);
+			if (!rc)
+				rc = soapy_lo_check(sdr);
+			if (rc)
+				return -1;
+			tx_driver = 2;
+		}
+#endif
+#ifdef HAVE_RPITX
+		if (sdr_config->tx_rpitx) {
+			double rpitx_freq = actual_tx_center;
+
+			rpitx_cal_device();
+			if (sdr_config->tx_ppm != 0.0) {
+				rpitx_freq = actual_tx_center * (1.0 + sdr_config->tx_ppm / 1e6);
+				LOGP(DSDR, LOGL_INFO, "Applying TX PPM correction %.3f for rpitx: %.0f Hz -> %.0f Hz\n", sdr_config->tx_ppm, actual_tx_center, rpitx_freq);
+			}
+			rc = rpitx_open(rpitx_freq, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, sdr_config->rpitx_drive);
+			if (rc)
+				return -1;
+			tx_driver = 3;
+			rpitx_set_keying(sdr_config->rpitx_keying);
+		}
+#endif
+#ifdef HAVE_UHD
+		if (sdr_config->rx_uhd) {
+			rc = uhd_open(sdr_config->rx_channel, sdr_config->rx_device_args, sdr_config->rx_stream_args, sdr_config->rx_tune_args, NULL, sdr_config->rx_antenna, sdr_config->rx_clock_source, 0.0, actual_rx_center, sdr->lo_rx.lo_offset, (double)sdr_config->rx_samplerate, 0.0, sdr_config->rx_gain, 0.0, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr_config->timestamps);
+			if (rc)
+				return -1;
+			rx_driver = 1;
+		}
+#endif
+#ifdef HAVE_SOAPY
+		if (sdr_config->rx_soapy) {
+			rc = soapy_open(sdr_config->rx_channel, sdr_config->rx_device_args, sdr_config->rx_stream_args, sdr_config->rx_tune_args, NULL, sdr_config->rx_antenna, sdr_config->rx_clock_source, 0.0, actual_rx_center, sdr->lo_rx.lo_offset, (double)sdr_config->rx_samplerate, 0.0, sdr_config->rx_gain, 0.0, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr_config->timestamps);
+			if (!rc)
+				rc = soapy_lo_check(sdr);
+			if (rc)
+				return -1;
+			rx_driver = 2;
+		}
+#endif
+#ifdef HAVE_RTLSDR
+		if (sdr_config->rx_rtl) {
+			rc = rtl_open(sdr_config->rx_device_args, actual_rx_center, (double)sdr_config->rx_samplerate, sdr_config->rx_gain, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr->lo_rx.lo_offset);
+			if (rc)
+				return -1;
+			rx_driver = 4;
+		}
+#endif
+	} else {
+		/* Single-device mode (including TX-only / RX-only) */
+#ifdef HAVE_UHD
+		if (sdr_config->uhd) {
+			rc = uhd_open(sdr_config->channel, sdr_config->device_args, sdr_config->stream_args, sdr_config->tune_args, sdr_config->tx_antenna, sdr_config->rx_antenna, sdr_config->clock_source, actual_tx_center, actual_rx_center, (actual_rx_center != 0.0) ? sdr->lo_rx.lo_offset : sdr->lo_tx.lo_offset, sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rx_gain, unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 1), unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 0), sdr_config->timestamps);
+			if (rc)
+				return -1;
+			if (actual_tx_center != 0.0)
+				tx_driver = 1;
+			if (actual_rx_center != 0.0)
+				rx_driver = 1;
+		}
+#endif
+#ifdef HAVE_SOAPY
+		if (sdr_config->soapy) {
+			rc = soapy_open(sdr_config->channel, sdr_config->device_args, sdr_config->stream_args, sdr_config->tune_args, sdr_config->tx_antenna, sdr_config->rx_antenna, sdr_config->clock_source, actual_tx_center, actual_rx_center, (actual_rx_center != 0.0) ? sdr->lo_rx.lo_offset : sdr->lo_tx.lo_offset, sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rx_gain, unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 1), unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 0), sdr_config->timestamps);
+			if (!rc)
+				rc = soapy_lo_check(sdr);
+			if (rc)
+				return -1;
+			if (actual_tx_center != 0.0)
+				tx_driver = 2;
+			if (actual_rx_center != 0.0)
+				rx_driver = 2;
+		}
+#endif
+#ifdef HAVE_RPITX
+		if (sdr_config->rpitx) {
+			double rpitx_freq = actual_tx_center;
+
+			rpitx_cal_device();
+			if (sdr_config->tx_ppm != 0.0) {
+				rpitx_freq = actual_tx_center * (1.0 + sdr_config->tx_ppm / 1e6);
+				LOGP(DSDR, LOGL_INFO, "Applying TX PPM correction %.3f for rpitx: %.0f Hz -> %.0f Hz\n", sdr_config->tx_ppm, actual_tx_center, rpitx_freq);
+			}
+			rc = rpitx_open(rpitx_freq, (double)sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rpitx_drive);
+			if (rc)
+				return -1;
+			tx_driver = 3;
+			rpitx_set_keying(sdr_config->rpitx_keying);
+		}
+#endif
+#ifdef HAVE_RTLSDR
+		/* RX only (sdr_configure() made it so) */
+		if (sdr_config->rtl && actual_rx_center != 0.0) {
+			rc = rtl_open(sdr_config->device_args, actual_rx_center, (double)sdr_config->samplerate, sdr_config->rx_gain, unified_bandwidth(sdr, 0, 1, 0), sdr->lo_rx.lo_offset);
+			if (rc)
+				return -1;
+			rx_driver = 4;
+		}
+#endif
+	}
+
+	return 0;
+}
+
+/* The SDR rate of each direction against the DSP rate, the largest block of each, the device rules. Returns -1 on failure */
+static int sdr_open_rates(sdr_t *sdr, int samplerate, int buffer_size, int channels)
+{
+	/* SDR rate of each direction (split mode: each device its own) */
+	sdr->tx_rate = (sdr_config->split_mode && sdr_config->tx_samplerate) ? sdr_config->tx_samplerate : sdr_config->samplerate;
+	sdr->rx_rate = (sdr_config->split_mode && sdr_config->rx_samplerate) ? sdr_config->rx_samplerate : sdr_config->samplerate;
+	/* on a backend the SDR rate is its own: here only DSP rate samples */
+	if (sdr_config->backend)
+		sdr->tx_rate = sdr->rx_rate = samplerate;
+	if (sdr->tx_rate < samplerate || sdr->rx_rate < samplerate) {
+		LOGP(DSDR, LOGL_ERROR, "The SDR sample rate (TX %d, RX %d) must be at least the DSP sample rate %d (-s).\n", sdr->tx_rate, sdr->rx_rate, samplerate);
+		return -1;
+	}
+	/* a live radio: a resampler of many phases takes seconds and a GB to
+	 * design (1083333 against 270833: 5 s, 1.1 GB a direction). Refused,
+	 * naming a rate that does. (osmoconvert, offline, may take its time.) */
+	for (int d = 0; d < 2; d++) {
+		int r = d ? sdr->rx_rate : sdr->tx_rate;
+		int ph = channelizer_phases(r, samplerate);
+
+		if (ph > SDR_MAX_PHASES) {
+			int m = (int)((double)r / samplerate + 0.5);
+
+			LOGP(DSDR, LOGL_ERROR, "%s: the SDR rate %d and the DSP rate %d have no small ratio (the resampler would need %d phases, at most %d): an SDR rate of a whole multiple of the DSP rate (%d) does.\n",
+			     d ? "RX" : "TX", r, samplerate, ph, SDR_MAX_PHASES, (m < 1 ? 1 : m) * samplerate);
+			return -1;
+		}
+	}
+	if (sdr->tx_rate % samplerate)
+		LOGP(DSDR, LOGL_NOTICE, "TX: SDR rate %d is not an integer multiple of the DSP rate %d: rational resampling (an integer multiple is cheaper).\n", sdr->tx_rate, samplerate);
+	if (sdr->rx_rate % samplerate && sdr->rx_rate != sdr->tx_rate)
+		LOGP(DSDR, LOGL_NOTICE, "RX: SDR rate %d is not an integer multiple of the DSP rate %d: rational resampling (an integer multiple is cheaper).\n", sdr->rx_rate, samplerate);
+	sdr->rx_max_in = rate_max(buffer_size, samplerate, sdr->rx_rate);
+	sdr->tx_max_out = rate_max(buffer_size, samplerate, sdr->tx_rate);
+	sdr->rx_rate_open = sdr->rx_rate;
+	/* what each direction's device carries (sdr_lo.c) */
+	sdr->rule_tx = sdr_config_device_rule(1);
+	sdr->rule_rx = sdr_config_device_rule(0);
+	/* the span the channels take is set with their range (the channel plans); a band: its rate */
+	sdr->span_tx = sdr->span_rx = channels ? 0.0 : (double)samplerate;
+
+	return 0;
+}
+
+/* A backend's device: the engine without channels of its own, for up to server_nmax channels of the programs.
+ * Returns -1 on failure */
+static int sdr_open_server_engine(sdr_t *sdr, double *tx_frequency, double *rx_frequency, int samplerate, int buffer_size, int rx_file, double *tx_center, double *rx_center)
+{
+	double tx_center_frequency = *tx_center, rx_center_frequency = *rx_center;
+	int rc;
+	int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = rx_frequency ? sdr->rx_rate : 0;
+	int max_block = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
+
+	if (tx_frequency)
+		tx_center_frequency = tx_frequency[0];
+	if (rx_frequency)
+		rx_center_frequency = rx_frequency[0];
+	/* an IQ file: its centre (the bands' offsets from it, sdr_device_centre()) */
+	if (rx_frequency && rx_file) {
+		if (fabs(rx_center_frequency - sdr_file_rx_centre()) >= 0.5)
+			LOGP(DSDR, LOGL_NOTICE, "RX: the centre is the IQ file's %.6f MHz, not %.6f MHz.\n", sdr_file_rx_centre() / 1e6, rx_center_frequency / 1e6);
+		rx_center_frequency = sdr_file_rx_centre();
+	}
+	if (sdr_tx_is_rpitx()) {
+		LOGP(DSDR, LOGL_ERROR, "SDR backend: rpitx makes its own carrier, it cannot carry the programs' channels.\n");
+		return -1;
+	}
+	if ((tx_r && !sdr_engine_bins(tx_r, samplerate, server_nmax)) || (rx_r && !sdr_engine_bins(rx_r, samplerate, server_nmax))) {
+		LOGP(DSDR, LOGL_ERROR, "SDR backend: no filter bank fits SDR rate %d / %d and DSP rate %d (sub-bands must be wider than the DSP rate).\n", tx_r, rx_r, samplerate);
+		return -1;
+	}
+	rc = sdr_engine_init(&sdr->engine, rx_r, tx_r, samplerate, server_nmax, max_block);
+	if (rc < 0) {
+		LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
+		return -1;
+	}
+	sdr->use_engine = 1;
+	/* TX: the device a few blocks ahead, as in engine mode */
+	if (tx_r) {
+		double adv = 0.005, buf = (double)buffer_size / samplerate;
+
+		if (4.0 * 2040 / sdr->tx_rate > adv)
+			adv = 4.0 * 2040 / sdr->tx_rate;
+		if (adv > buf / 2.0)
+			adv = buf / 2.0;
+		sdr->eng_advance = (int)(adv * sdr->tx_rate);
+	}
+	LOGP(DSDR, LOGL_INFO, "SDR backend: filter banks for up to %d TX channels at DSP rates up to %d, centre TX %.6f MHz, RX %.6f MHz\n",
+	     server_nmax, samplerate, tx_center_frequency / 1e6, rx_center_frequency / 1e6);
+	*tx_center = tx_center_frequency;
+	*rx_center = rx_center_frequency;
+
+	return 0;
+}
+
+/* Engine mode: the filter banks of the program's channels, where they pay off. Returns -1 on failure */
+static int sdr_open_engine(sdr_t *sdr, double *tx_frequency, double *rx_frequency, int channels, int samplerate)
+{
+	int rc;
+	int ntx = channels + (sdr->paging_channel ? 1 : 0);
+	/* RX as the clock only: no RX filter bank */
+	int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = (rx_frequency && !sdr_config->rx_clock_only) ? sdr->rx_rate : 0;
+
+	if (!sdr_tx_is_rpitx() && sdr_engine_wanted(tx_r, rx_r, samplerate, ntx)) {
+		int max_block = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
+
+		rc = sdr_engine_init(&sdr->engine, rx_r, tx_r, samplerate, ntx, max_block);
+		if (rc < 0) {
+			LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
+			return -1;
+		}
+		sdr->use_engine = 1;
+		if (tx_r)
+			LOGP(DSDR, LOGL_INFO, "TX filter bank: %d sub-bands of %.1f kHz at %d S/s, %d taps per branch\n",
+			     sdr->engine.bank_tx.m, (double)tx_r / sdr->engine.bank_tx.m / 1e3, pfb_bin_rate(&sdr->engine.bank_tx), sdr->engine.bank_tx.t);
+		if (rx_r)
+			LOGP(DSDR, LOGL_INFO, "RX filter bank: %d sub-bands of %.1f kHz at %d S/s, %d taps per branch\n",
+			     sdr->engine.bank_rx.m, (double)rx_r / sdr->engine.bank_rx.m / 1e3, pfb_bin_rate(&sdr->engine.bank_rx), sdr->engine.bank_rx.t);
+	}
+
+	return 0;
+}
+
 static void *sdr_open_internal(int direction, const char *device, double *tx_frequency, double *rx_frequency, int *am, int channels, double paging_frequency, int samplerate, int buffer_size, double interval, double max_deviation, double max_modulation, double modulation_index)
 {
 	sdr_t *sdr;
@@ -1153,7 +1919,6 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	int rx_file = sdr_file_rx_active();	/* the RX device is an IQ file: its centre, no LO plan */
 	int tx_file = (sdr_config->tx_file != NULL);	/* the TX device is an IQ file: no LO plan, no DC */
 	int rc;
-	int c;
 
 	(void)direction;
 	(void)device;
@@ -1177,184 +1942,18 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	sdr->interval = interval;
 	sdr->threads = 1; /* always required, because write may block */
 
-	/* SDR rate of each direction (split mode: each device its own) */
-	sdr->tx_rate = (sdr_config->split_mode && sdr_config->tx_samplerate) ? sdr_config->tx_samplerate : sdr_config->samplerate;
-	sdr->rx_rate = (sdr_config->split_mode && sdr_config->rx_samplerate) ? sdr_config->rx_samplerate : sdr_config->samplerate;
-	/* on a backend the SDR rate is its own: here only DSP rate samples */
-	if (sdr_config->backend)
-		sdr->tx_rate = sdr->rx_rate = samplerate;
-	if (sdr->tx_rate < samplerate || sdr->rx_rate < samplerate) {
-		LOGP(DSDR, LOGL_ERROR, "The SDR sample rate (TX %d, RX %d) must be at least the DSP sample rate %d (-s).\n", sdr->tx_rate, sdr->rx_rate, samplerate);
+	if (sdr_open_rates(sdr, samplerate, buffer_size, channels) < 0)
 		goto error;
-	}
-	/* a live radio: a resampler of many phases takes seconds and a GB to
-	 * design (1083333 against 270833: 5 s, 1.1 GB a direction; osmo-bts
-	 * gave up on osmo-trx meanwhile). Refused, naming a rate that does.
-	 * (osmoconvert, offline, may take its time.) */
-	for (int d = 0; d < 2; d++) {
-		int r = d ? sdr->rx_rate : sdr->tx_rate;
-		int ph = channelizer_phases(r, samplerate);
-
-		if (ph > SDR_MAX_PHASES) {
-			int m = (int)((double)r / samplerate + 0.5);
-
-			LOGP(DSDR, LOGL_ERROR, "%s: the SDR rate %d and the DSP rate %d have no small ratio (the resampler would need %d phases, at most %d): an SDR rate of a whole multiple of the DSP rate (%d) does.\n",
-			     d ? "RX" : "TX", r, samplerate, ph, SDR_MAX_PHASES, (m < 1 ? 1 : m) * samplerate);
-			goto error;
-		}
-	}
-	if (sdr->tx_rate % samplerate)
-		LOGP(DSDR, LOGL_NOTICE, "TX: SDR rate %d is not an integer multiple of the DSP rate %d: rational resampling (an integer multiple is cheaper).\n", sdr->tx_rate, samplerate);
-	if (sdr->rx_rate % samplerate && sdr->rx_rate != sdr->tx_rate)
-		LOGP(DSDR, LOGL_NOTICE, "RX: SDR rate %d is not an integer multiple of the DSP rate %d: rational resampling (an integer multiple is cheaper).\n", sdr->rx_rate, samplerate);
-	sdr->rx_max_in = rate_max(buffer_size, samplerate, sdr->rx_rate);
-	sdr->tx_max_out = rate_max(buffer_size, samplerate, sdr->tx_rate);
-	sdr->rx_rate_open = sdr->rx_rate;
-	/* what each direction's device carries (sdr_lo.c) */
-	sdr->rule_tx = sdr_config_device_rule(1);
-	sdr->rule_rx = sdr_config_device_rule(0);
-	/* the span the channels take is set with their range below; a band: its rate */
-	sdr->span_tx = sdr->span_rx = channels ? 0.0 : (double)samplerate;
 
 	/* the LO offset and the band's shift off the DC, per direction
 	 * (sdr_lo.c): UHD applies an LO offset (its DSP moves the signal
 	 * back); SoapySDR only knows at open whether it can, so the band is
 	 * kept off the DC as without; rpitx has no LO */
-	if (!sdr_config->backend) {
-		int split = sdr_config->split_mode;
-		int tx_given = split ? (sdr_config->tx_lo_offset_given || sdr_config->lo_offset_given) : sdr_config->lo_offset_given;
-		int rx_given = split ? (sdr_config->rx_lo_offset_given || sdr_config->lo_offset_given) : sdr_config->lo_offset_given;
-		double tx_off = (split && sdr_config->tx_lo_offset_given) ? sdr_config->tx_lo_offset : sdr_config->lo_offset;
-		double rx_off = (split && sdr_config->rx_lo_offset_given) ? sdr_config->rx_lo_offset : sdr_config->lo_offset;
-		int tx_uhd = split ? sdr_config->tx_uhd : sdr_config->uhd;
-		int rx_uhd = split ? sdr_config->rx_uhd : sdr_config->uhd;
-		int band = (!channels && !server_nmax) ? samplerate : 0;
-		/* SoapySDR: an offset given is handed over (and then taken as applied, so the analog
-		 * filter is widened with it); the automatic one only where a bandwidth given is wide
-		 * enough for it (the --limesdr presets: 15 MHz at 5 MS/s) - whether the device can
-		 * apply one is only known at open, and an unwidened filter tilts the band */
-		double tx_bw = (split && sdr_config->tx_bandwidth_given) ? sdr_config->tx_bandwidth : sdr_config->bandwidth;
-		double rx_bw = (split && sdr_config->rx_bandwidth_given) ? sdr_config->rx_bandwidth : sdr_config->bandwidth;
-		int tx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->tx_bandwidth_given);
-		int rx_bw_given = sdr_config->bandwidth_given || (split && sdr_config->rx_bandwidth_given);
-		int tx_wide = tx_bw_given && tx_bw >= sdr->tx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->tx_rate));
-		int rx_wide = rx_bw_given && rx_bw >= sdr->rx_rate + 2.0 * fabs(sdr_lo_offset_auto(sdr->rx_rate));
-		int tx_applies = tx_uhd || (!sdr_tx_is_rpitx() && (tx_given || tx_wide));
-		/* the RTL (librtlsdr) has no tuning stage after the LO: no offset applies */
-		int rx_rtl = split ? sdr_config->rx_rtl : sdr_config->rtl;
-		int rx_applies = !rx_rtl && (rx_uhd || rx_given || rx_wide);
-		int tx_fits = !sdr->rule_tx->uhd_mcr || sdr_uhd_lo_fits(sdr->tx_rate);
-		/* a SoapySDR device that did not apply the offset at the last open:
-		 * planned without (sdr_open()) */
-		if (sdr_lo_refused & 1)
-			tx_given = tx_applies = 0;
-		if (sdr_lo_refused & 2)
-			rx_given = rx_applies = 0;
-		int rx_fits = !sdr->rule_rx->uhd_mcr || sdr_uhd_lo_fits(sdr->rx_rate);
+	if (!sdr_config->backend)
+		sdr_open_lo_plan(sdr, tx_frequency, rx_frequency, channels, samplerate, rx_file, tx_file);
 
-		sdr_lo_plan(&sdr->lo_tx, sdr->tx_rate, tx_given, tx_off, tx_applies, sdr_tx_is_rpitx(), band, tx_fits, sdr_usable_half(sdr->rule_tx, sdr->tx_rate));
-		sdr_lo_plan(&sdr->lo_rx, sdr->rx_rate, rx_given, rx_off, rx_applies, 0, band, rx_fits, sdr_usable_half(sdr->rule_rx, sdr->rx_rate));
-		/* an IQ file: no LO, nothing to plan (the channels are where the file has them) */
-		if (rx_file) {
-			memset(&sdr->lo_rx, 0, sizeof(sdr->lo_rx));
-			rx_fits = 1;
-		}
-		if (tx_file) {
-			memset(&sdr->lo_tx, 0, sizeof(sdr->lo_tx));
-			tx_fits = 1;
-		}
-		/* the channel placement below moves a program's own channels off the DC (a narrow
-		 * strip, under 2 kHz on the B210), a band program's band too; a backend's clients and
-		 * osmoradio's stations stay where they are asked to be */
-		if (!tx_given && tx_frequency && !tx_fits)
-			LOGP(DSDR, LOGL_NOTICE, "TX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band (its DC: a few kHz at the centre frequency, keep channels off it; the IQ mirror of a strong channel about 42 dB down on the other side).\n", sdr->tx_rate, sdr->rule_tx->name);
-		if (!rx_given && rx_frequency && !rx_fits)
-			LOGP(DSDR, LOGL_NOTICE, "RX: %d S/s is above the master clock / 4 of the device (%s): no LO offset, the LO in the middle of the band (its DC: a few kHz at the centre frequency, keep channels off it; the IQ mirror of a strong channel about 42 dB down on the other side).\n", sdr->rx_rate, sdr->rule_rx->name);
-		if (tx_frequency && !tx_file)
-			LOGP(DSDR, LOGL_INFO, "TX: LO offset %.0f Hz%s (%s)%s\n", sdr->lo_tx.lo_offset,
-			     sdr_tx_is_rpitx() ? "" : (sdr->lo_tx.lo_outside ? ": the LO outside the band sent" : ": the DC in the band sent, kept off the channels"),
-			     sdr_tx_is_rpitx() ? "rpitx: no LO" : (tx_given ? "given" : "automatic"),
-			     sdr->lo_tx.band_no_room ? "; no room to move the band off the DC, it stays at the centre" : "");
-		if (rx_frequency && !rx_file)
-			LOGP(DSDR, LOGL_INFO, "RX: LO offset %.0f Hz%s (%s)%s\n", sdr->lo_rx.lo_offset,
-			     sdr->lo_rx.lo_outside ? ": the LO outside the band received" : ": the DC in the band received, kept off the channels",
-			     rx_given ? "given" : "automatic",
-			     sdr->lo_rx.band_no_room ? "; no room to move the band off the DC, it stays at the centre" : "");
-		if ((sdr->lo_tx.band_no_room && !sdr_config->rx_only) || (sdr->lo_rx.band_no_room && !sdr_config->tx_only))
-			LOGP(DSDR, LOGL_NOTICE, "The band (%d S/s) is too wide for the SDR rate to move it off the DC: the DC is in the middle of it. A higher SDR rate, or an LO offset the device applies, avoids that.\n", samplerate);
-	}
-
-	/* RX ring of SDR rate IQ, 4 x buffer_size of headroom for the main loop jitter */
-	if (!sdr_config->tx_only) {
-		LOGP(DSDR, LOGL_NOTICE, "Allocating RX thread buffers\n");
-		memset(&sdr->thread_read, 0, sizeof(sdr->thread_read));
-		sdr->thread_read.buffer_size = sdr->rx_max_in * 2 * 4 + 2;
-		sdr->thread_read.buffer = calloc(sdr->thread_read.buffer_size, sizeof(*sdr->thread_read.buffer));
-		sdr->thread_read.buffer2 = calloc(sdr->thread_read.buffer_size, sizeof(*sdr->thread_read.buffer2));
-		sdr->rx_lin = calloc(sdr->rx_max_in * 2, sizeof(*sdr->rx_lin));
-		sdr->rx_gap_zero = calloc(sdr->rx_max_in * 2, sizeof(*sdr->rx_gap_zero));
-		if (!sdr->thread_read.buffer || !sdr->thread_read.buffer2 || !sdr->rx_lin || !sdr->rx_gap_zero) {
-			LOGP(DSDR, LOGL_ERROR, "No mem!\n");
-			goto error;
-		}
-		sdr->thread_read.in = sdr->thread_read.out = 0;
-	} else
-		LOGP(DSDR, LOGL_INFO, "Skipping RX buffer allocation (TX-only mode)\n");
-	/* TX ring of SDR rate IQ. It holds 3 x buffer_size: sdr_get_tosend()
-	 * allows fill + tosend up to 2 x buffer_size (catch-up in time stamp
-	 * mode); the third is margin, device paced mode keeps the fill at
-	 * buffer_size, so the latency is unchanged. */
-	if (!sdr_config->rx_only) {
-		LOGP(DSDR, LOGL_NOTICE, "Allocating TX thread buffers\n");
-		memset(&sdr->thread_write, 0, sizeof(sdr->thread_write));
-		sdr->thread_write.buffer_size = sdr->tx_max_out * 2 * 3 + 2;
-		sdr->thread_write.buffer = calloc(sdr->thread_write.buffer_size, sizeof(*sdr->thread_write.buffer));
-		sdr->thread_write.buffer2 = calloc(sdr->tx_max_out * 2, sizeof(*sdr->thread_write.buffer2));
-		sdr->tx_sum = calloc(sdr->tx_max_out * 2, sizeof(*sdr->tx_sum));
-		if (!sdr->thread_write.buffer || !sdr->thread_write.buffer2 || !sdr->tx_sum) {
-			LOGP(DSDR, LOGL_ERROR, "No mem!\n");
-			goto error;
-		}
-		sdr->thread_write.in = sdr->thread_write.out = 0;
-	} else
-		LOGP(DSDR, LOGL_INFO, "Skipping TX buffer allocation (RX-only mode)\n");
-
-	/* alloc fm modulation buffers */
-	sdr->modbuff = calloc(sdr->buffer_size * 2, sizeof(*sdr->modbuff));
-	if (!sdr->modbuff) {
-		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
+	if (sdr_open_buffers(sdr) < 0)
 		goto error;
-	}
-	sdr->modbuff_I = calloc(sdr->buffer_size, sizeof(*sdr->modbuff_I));
-	if (!sdr->modbuff_I) {
-		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
-		goto error;
-	}
-	sdr->modbuff_Q = calloc(sdr->buffer_size, sizeof(*sdr->modbuff_Q));
-	if (!sdr->modbuff_Q) {
-		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
-		goto error;
-	}
-	sdr->modbuff_carrier = calloc(sdr->buffer_size, sizeof(*sdr->modbuff_carrier));
-	if (!sdr->modbuff_carrier) {
-		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
-		goto error;
-	}
-	/* wave recording / playback of the IQ at the SDR rate */
-	{
-		int wmax = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
-
-		sdr->wavespl0 = calloc(wmax, sizeof(*sdr->wavespl0));
-		sdr->wavespl1 = calloc(wmax, sizeof(*sdr->wavespl1));
-	}
-	sdr->ch_i = calloc(sdr->buffer_size, sizeof(*sdr->ch_i));
-	sdr->ch_q = calloc(sdr->buffer_size, sizeof(*sdr->ch_q));
-	sdr->zero_power = calloc(sdr->buffer_size, sizeof(*sdr->zero_power));
-	sdr->zero_spl = calloc(sdr->buffer_size, sizeof(*sdr->zero_spl));
-	if (!sdr->wavespl0 || !sdr->wavespl1 || !sdr->ch_i || !sdr->ch_q || !sdr->zero_power || !sdr->zero_spl) {
-		LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
-		goto error;
-	}
 
 	/* special case where we use a paging frequency */
 	if (paging_frequency) {
@@ -1402,45 +2001,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	/* a backend's device: the engine without channels of its own; the
 	 * DSP rate given is the highest the programs may use */
 	if (server_nmax && !channels) {
-		int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = rx_frequency ? sdr->rx_rate : 0;
-		int max_block = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
-
-		if (tx_frequency)
-			tx_center_frequency = tx_frequency[0];
-		if (rx_frequency)
-			rx_center_frequency = rx_frequency[0];
-		/* an IQ file: its centre (the bands' offsets from it, sdr_device_centre()) */
-		if (rx_frequency && rx_file) {
-			if (fabs(rx_center_frequency - sdr_file_rx_centre()) >= 0.5)
-				LOGP(DSDR, LOGL_NOTICE, "RX: the centre is the IQ file's %.6f MHz, not %.6f MHz.\n", sdr_file_rx_centre() / 1e6, rx_center_frequency / 1e6);
-			rx_center_frequency = sdr_file_rx_centre();
-		}
-		if (sdr_tx_is_rpitx()) {
-			LOGP(DSDR, LOGL_ERROR, "SDR backend: rpitx makes its own carrier, it cannot carry the programs' channels.\n");
+		if (sdr_open_server_engine(sdr, tx_frequency, rx_frequency, samplerate, buffer_size, rx_file, &tx_center_frequency, &rx_center_frequency) < 0)
 			goto error;
-		}
-		if ((tx_r && !sdr_engine_bins(tx_r, samplerate, server_nmax)) || (rx_r && !sdr_engine_bins(rx_r, samplerate, server_nmax))) {
-			LOGP(DSDR, LOGL_ERROR, "SDR backend: no filter bank fits SDR rate %d / %d and DSP rate %d (sub-bands must be wider than the DSP rate).\n", tx_r, rx_r, samplerate);
-			goto error;
-		}
-		rc = sdr_engine_init(&sdr->engine, rx_r, tx_r, samplerate, server_nmax, max_block);
-		if (rc < 0) {
-			LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
-			goto error;
-		}
-		sdr->use_engine = 1;
-		/* TX: the device a few blocks ahead, as in engine mode */
-		if (tx_r) {
-			double adv = 0.005, buf = (double)buffer_size / samplerate;
-
-			if (4.0 * 2040 / sdr->tx_rate > adv)
-				adv = 4.0 * 2040 / sdr->tx_rate;
-			if (adv > buf / 2.0)
-				adv = buf / 2.0;
-			sdr->eng_advance = (int)(adv * sdr->tx_rate);
-		}
-		LOGP(DSDR, LOGL_INFO, "SDR backend: filter banks for up to %d TX channels at DSP rates up to %d, centre TX %.6f MHz, RX %.6f MHz\n",
-		     server_nmax, samplerate, tx_center_frequency / 1e6, rx_center_frequency / 1e6);
 	} else
 	if (tx_frequency && !channels) {
 		/* channels = 0: the caller's IQ is the whole band around its
@@ -1458,186 +2020,11 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 
 	/* engine mode: the filter banks run in the device threads; the channels
 	 * are registered as one group after their offsets are known (below) */
-	if (channels) {
-		int ntx = channels + (sdr->paging_channel ? 1 : 0);
-		/* RX as the clock only: no RX filter bank */
-		int tx_r = tx_frequency ? sdr->tx_rate : 0, rx_r = (rx_frequency && !sdr_config->rx_clock_only) ? sdr->rx_rate : 0;
+	if (channels && sdr_open_engine(sdr, tx_frequency, rx_frequency, channels, samplerate) < 0)
+		goto error;
 
-		if (!sdr_tx_is_rpitx() && sdr_engine_wanted(tx_r, rx_r, samplerate, ntx)) {
-			int max_block = (sdr->rx_max_in > sdr->tx_max_out) ? sdr->rx_max_in : sdr->tx_max_out;
-
-			rc = sdr_engine_init(&sdr->engine, rx_r, tx_r, samplerate, ntx, max_block);
-			if (rc < 0) {
-				LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
-				goto error;
-			}
-			sdr->use_engine = 1;
-			if (tx_r)
-				LOGP(DSDR, LOGL_INFO, "TX filter bank: %d sub-bands of %.1f kHz at %d S/s, %d taps per branch\n",
-				     sdr->engine.bank_tx.m, (double)tx_r / sdr->engine.bank_tx.m / 1e3, pfb_bin_rate(&sdr->engine.bank_tx), sdr->engine.bank_tx.t);
-			if (rx_r)
-				LOGP(DSDR, LOGL_INFO, "RX filter bank: %d sub-bands of %.1f kHz at %d S/s, %d taps per branch\n",
-				     sdr->engine.bank_rx.m, (double)rx_r / sdr->engine.bank_rx.m / 1e3, pfb_bin_rate(&sdr->engine.bank_rx), sdr->engine.bank_rx.t);
-		}
-	}
-
-	if (tx_frequency && channels) {
-		/* calculate required bandwidth (IQ rate) */
-
-		double tx_low_frequency = 0.0, tx_high_frequency = 0.0;
-		for (c = 0; c < channels; c++) {
-			sdr->chan[c].tx_frequency = tx_frequency[c];
-			if (c == 0 || sdr->chan[c].tx_frequency < tx_low_frequency)
-				tx_low_frequency = sdr->chan[c].tx_frequency;
-			if (c == 0 || sdr->chan[c].tx_frequency > tx_high_frequency)
-				tx_high_frequency = sdr->chan[c].tx_frequency;
-		}
-		if (sdr->paging_channel) {
-			sdr->chan[sdr->paging_channel].tx_frequency = paging_frequency;
-			if (sdr->chan[sdr->paging_channel].tx_frequency < tx_low_frequency)
-				tx_low_frequency = sdr->chan[sdr->paging_channel].tx_frequency;
-			if (sdr->chan[sdr->paging_channel].tx_frequency > tx_high_frequency)
-				tx_high_frequency = sdr->chan[sdr->paging_channel].tx_frequency;
-		}
-		tx_center_frequency = (tx_high_frequency + tx_low_frequency) / 2.0;
-
-		if (sdr_tx_is_rpitx()) {
-			int carriers = channels + (sdr->paging_channel ? 1 : 0);
-
-			if (carriers > 2) {
-				LOGP(DSDR, LOGL_ERROR, "rpitx can send one or two channels, not %d: it has one carrier that only moves in frequency.\n", carriers);
-				goto error;
-			}
-			for (c = 0; c < channels; c++) {
-				if (am[c])
-					LOGP(DSDR, LOGL_NOTICE, "rpitx cannot modulate the amplitude: AM channel %d only gets the carrier keyed on and off.\n", c);
-			}
-			if (carriers == 2) {
-				double spacing = tx_high_frequency - tx_low_frequency;
-				int tx_rate = sdr->tx_rate;
-
-				LOGP(DSDR, LOGL_NOTICE, "rpitx: two channels on one carrier (experimental, see docs/RPITX.md). The second channel at %.2f of the first one's level (--sdr-rpitx-ratio). The first channel should stay on (control channel), the second one may key on and off. One spacing on the far side of the first channel carries mixing products, keep it unused.\n", sdr_config->rpitx_ratio);
-				if (spacing > tx_rate / 3.0)
-					LOGP(DSDR, LOGL_NOTICE, "rpitx: the spacing of %.0f kHz is more than a third of the sample rate, mixing products fold back near the channels. Increase the sample rate.\n", spacing / 1e3);
-			}
-		}
-
-		/* prevent channel bandwidth from overlapping with the center frequency,
-		 * rpitx makes the carrier directly, it has no DC offset */
-		if (channels == 1 && !sdr->paging_channel && sdr_tx_is_rpitx()) {
-			LOGP(DSDR, LOGL_INFO, "rpitx: the carrier is the channel frequency.\n");
-		} else if (tx_file) {
-			/* an IQ file: no DC to keep off, the centre in the middle of the channels */
-			LOGP(DSDR, LOGL_INFO, "TX: the IQ file's centre %.6f MHz, in the middle of the channels.\n", tx_center_frequency / 1e6);
-		} else if (channels == 1 && !sdr->paging_channel) {
-			/* simple: just move off the center by two times half of the bandwidth */
-			tx_center_frequency -= 2.0 * bandwidth / 2.0;
-			/* Note: tx_low_frequency is kept at old center.
-			   Calculation of 'low_side' will become 0.
-			   This is correct, since there is no bandwidth
-			   below new center frequency.
-			 */
-			LOGP(DSDR, LOGL_INFO, "We shift center frequency %.0f KHz down (one channel bandwidth, the channel's edge half of it off the center), to prevent channel from overlapping with DC level.\n", bandwidth / 1e3);
-		} else {
-			/* find two channels that are aside the center */
-			double low_dist = 0, high_dist = 0, dist;
-			int low_c = -1, high_c = -1;
-			for (c = 0; c < channels; c++) {
-				dist = fabs(tx_center_frequency - sdr->chan[c].tx_frequency);
-				if (round(sdr->chan[c].tx_frequency) >= round(tx_center_frequency)) {
-					if (high_c < 0 || dist < high_dist) {
-						high_dist = dist;
-						high_c = c;
-					}
-				} else {
-					if (low_c < 0 || dist < low_dist) {
-						low_dist = dist;
-						low_c = c;
-					}
-				}
-			}
-			if (sdr->paging_channel) {
-				dist = fabs(tx_center_frequency - sdr->chan[sdr->paging_channel].tx_frequency);
-				if (round(sdr->chan[sdr->paging_channel].tx_frequency) >= round(tx_center_frequency)) {
-					if (high_c < 0 || dist < high_dist) {
-						high_dist = dist;
-						high_c = sdr->paging_channel;
-					}
-				} else {
-					if (low_c < 0 || dist < low_dist) {
-						low_dist = dist;
-						low_c = sdr->paging_channel;
-					}
-				}
-			}
-			/* new center = center of the two frequencies aside old center */
-			if (low_c >= 0 && high_c >= 0) {
-				tx_center_frequency =
-					((sdr->chan[low_c].tx_frequency) +
-					 (sdr->chan[high_c].tx_frequency)) / 2.0;
-				LOGP(DSDR, LOGL_INFO, "We move center frequency between the two channels in the middle, to prevent them from overlapping with DC level.\n");
-			}
-		}
-
-		/* show spectrum */
-		int tx_rate = sdr->tx_rate;
-		show_spectrum("TX", (double)tx_rate / 2.0, tx_center_frequency, tx_frequency, paging_frequency, channels);
-
-		/* range of TX */
-		double low_side, high_side, range;
-		low_side = (tx_center_frequency - tx_low_frequency) + bandwidth / 2.0;
-		high_side = (tx_high_frequency - tx_center_frequency) + bandwidth / 2.0;
-		range = ((low_side > high_side) ? low_side : high_side) * 2.0;
-		LOGP(DSDR, LOGL_INFO, "Total bandwidth (two sidebands) for all TX Frequencies: %.0f Hz\n", range);
-		sdr->span_tx = range;
-		if (range > 2.0 * usable_half(sdr, 1)) {
-			LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
-			LOGP(DSDR, LOGL_NOTICE, "The required bandwidth of %.0f Hz exceeds the usable %.0f Hz of the sample rate (%s).\n", range, 2.0 * usable_half(sdr, 1), sdr->rule_tx->name);
-			LOGP(DSDR, LOGL_NOTICE, "Please increase samplerate!\n");
-			LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
-			goto error;
-		}
-		LOGP(DSDR, LOGL_INFO, "Using center frequency: TX %.6f MHz\n", tx_center_frequency / 1e6);
-		lo_spur_notice("TX", &sdr->lo_tx, tx_center_frequency, sdr->tx_rate, tx_frequency, channels, bandwidth);
-		/* modulators at 0 Hz at the DSP rate, each channel's synthesizer
-		 * moves it to its offset at the SDR rate (the paging channel has
-		 * its own, so states stay continuous when a channel switches) */
-		for (c = 0; c < channels + (sdr->paging_channel ? 1 : 0); c++) {
-			double tx_offset = sdr->chan[c].tx_frequency - tx_center_frequency;
-
-			if (c < channels) {
-				sdr->chan[c].am = am[c];
-				if (am[c]) {
-					double gain, bias;
-					gain = modulation_index / 2.0;
-					bias = 1.0 - gain;
-					rc = am_mod_init(&sdr->chan[c].am_mod, samplerate, 0.0, sdr->amplitude * gain, sdr->amplitude * bias);
-				} else
-					rc = fm_mod_init(&sdr->chan[c].fm_mod, samplerate, 0.0, sdr_tx_amplitude(sdr, c, channels));
-			} else
-				rc = fm_mod_init(&sdr->chan[c].fm_mod, samplerate, 0.0, sdr_tx_amplitude(sdr, c, channels));
-			if (rc < 0)
-				goto error;
-			if (sdr->use_engine) {
-				/* registered with the engine below */
-				sdr->chan[c].tx_offset = tx_offset;
-				LOGP(DSDR, LOGL_INFO, "TX %s %d: %.6f MHz, offset %+.1f kHz, filter bank\n",
-				     (c < channels) ? "channel" : "paging channel", c, sdr->chan[c].tx_frequency / 1e6, tx_offset / 1e3);
-				continue;
-			}
-			rc = channelizer_tx_init(&sdr->chan[c].tx_ch, sdr->tx_rate, samplerate, tx_offset, bandwidth, sdr->buffer_size);
-			if (rc < 0) {
-				LOGP(DSDR, LOGL_ERROR, "TX %s %.6f MHz: %s\n", (c < channels) ? "channel" : "paging channel", sdr->chan[c].tx_frequency / 1e6, channelizer_error());
-				goto error;
-			}
-			sdr->chan[c].tx_init = 1;
-			LOGP(DSDR, LOGL_INFO, "TX %s %d: %.6f MHz, offset %+.1f kHz, %d halfband stage(s) to %d S/s%s\n",
-			     (c < channels) ? "channel" : "paging channel", c, sdr->chan[c].tx_frequency / 1e6, tx_offset / 1e3,
-			     sdr->chan[c].tx_ch.hb_stages, sdr->chan[c].tx_ch.mid_rate, sdr->chan[c].tx_ch.use_resamp ? ", resampler" : "");
-		}
-		/* show gain */
-		LOGP(DSDR, LOGL_INFO, "Using gain: TX %.1f dB\n", sdr_config->tx_gain);
-	}
+	if (tx_frequency && channels && sdr_open_tx_channels(sdr, tx_frequency, am, channels, paging_frequency, samplerate, bandwidth, modulation_index, tx_file, &tx_center_frequency) < 0)
+		goto error;
 
 	if (rx_frequency && !channels && !server_nmax && rx_file) {
 		/* an IQ file: the band where the file has it (its offset from the file's centre) */
@@ -1655,201 +2042,13 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		if (sdr->lo_rx.band_shift != 0.0)
 			LOGP(DSDR, LOGL_INFO, "RX: the band %+.1f kHz off the centre %.6f MHz (off the DC)\n", sdr->lo_rx.band_shift / 1e3, rx_center_frequency / 1e6);
 	}
-	if (rx_frequency && channels) {
-		/* calculate required bandwidth (IQ rate) */
-		double rx_low_frequency = 0.0, rx_high_frequency = 0.0;
-		for (c = 0; c < channels; c++) {
-			sdr->chan[c].rx_frequency = rx_frequency[c];
-			if (c == 0 || sdr->chan[c].rx_frequency < rx_low_frequency)
-				rx_low_frequency = sdr->chan[c].rx_frequency;
-			if (c == 0 || sdr->chan[c].rx_frequency > rx_high_frequency)
-				rx_high_frequency = sdr->chan[c].rx_frequency;
-		}
-		rx_center_frequency = (rx_high_frequency + rx_low_frequency) / 2.0;
-
-		if (rx_file) {
-			/* an IQ file: its centre, the channels where they are (no DC to avoid) */
-			rx_center_frequency = sdr_file_rx_centre();
-			if (rx_low_frequency > rx_center_frequency)
-				rx_low_frequency = rx_center_frequency;
-			if (rx_high_frequency < rx_center_frequency)
-				rx_high_frequency = rx_center_frequency;
-			for (c = 0; c < channels; c++) {
-				if (file_band_check("RX channel", sdr->chan[c].rx_frequency, bandwidth / 2.0, 1) < 0)
-					goto error;
-			}
-		} else
-		/* prevent channel bandwidth from overlapping with the center frequency */
-		if (channels == 1) {
-			/* simple: just move off the center by two times half of the bandwidth */
-			rx_center_frequency -= 2.0 * bandwidth / 2.0;
-			/* Note: rx_low_frequency is kept at old center.
-			   Calculation of 'low_side' will become 0.
-			   This is correct, since there is no bandwidth
-			   below new center frequency.
-			 */
-			LOGP(DSDR, LOGL_INFO, "We shift center frequency %.0f KHz down (one channel bandwidth, the channel's edge half of it off the center), to prevent channel from overlapping with DC level.\n", bandwidth / 1e3);
-		} else {
-			/* find two channels that are aside the center */
-			double low_dist, high_dist, dist;
-			int low_c = -1, high_c = -1;
-			for (c = 0; c < channels; c++) {
-				dist = fabs(rx_center_frequency - sdr->chan[c].rx_frequency);
-				if (round(sdr->chan[c].rx_frequency) >= round(rx_center_frequency)) {
-					if (high_c < 0 || dist < high_dist) {
-						high_dist = dist;
-						high_c = c;
-					}
-				} else {
-					if (low_c < 0 || dist < low_dist) {
-						low_dist = dist;
-						low_c = c;
-					}
-				}
-			}
-			/* new center = center of the two frequencies aside old center */
-			if (low_c >= 0 && high_c >= 0) {
-				rx_center_frequency =
-					((sdr->chan[low_c].rx_frequency) +
-					 (sdr->chan[high_c].rx_frequency)) / 2.0;
-				LOGP(DSDR, LOGL_INFO, "We move center frequency between the two channels in the middle, to prevent them from overlapping with DC level.\n");
-			}
-		}
-
-		/* show spectrum */
-		int rx_rate = sdr->rx_rate;
-		show_spectrum("RX", (double)rx_rate / 2.0, rx_center_frequency, rx_frequency, 0.0, channels);
-
-		/* range of RX */
-		double low_side, high_side, range;
-		low_side = (rx_center_frequency - rx_low_frequency) + bandwidth / 2.0;
-		high_side = (rx_high_frequency - rx_center_frequency) + bandwidth / 2.0;
-		range = ((low_side > high_side) ? low_side : high_side) * 2.0;
-		LOGP(DSDR, LOGL_INFO, "Total bandwidth (two sidebands) for all RX Frequencies: %.0f Hz\n", range);
-		sdr->span_rx = range;
-		if (range > 2.0 * usable_half(sdr, 0)) {
-			LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
-			LOGP(DSDR, LOGL_NOTICE, "The required bandwidth of %.0f Hz exceeds the usable %.0f Hz of the sample rate (%s).\n", range, 2.0 * usable_half(sdr, 0), sdr->rule_rx->name);
-			LOGP(DSDR, LOGL_NOTICE, "Please increase samplerate!\n");
-			LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
-			goto error;
-		}
-		LOGP(DSDR, LOGL_INFO, "Using center frequency: RX %.6f MHz\n", rx_center_frequency / 1e6);
-		lo_spur_notice("RX", &sdr->lo_rx, rx_center_frequency, sdr->rx_rate, rx_frequency, channels, bandwidth);
-		/* each channel's channelizer takes it from its offset at the SDR rate
-		 * to 0 Hz at the DSP rate, the demodulators work at 0 Hz */
-		if (sdr_config->rx_clock_only)
-			LOGP(DSDR, LOGL_INFO, "RX: the stream as the TX's clock only: no channels, no demodulators.\n");
-		for (c = 0; c < channels && !sdr_config->rx_clock_only; c++) {
-			double rx_offset = sdr->chan[c].rx_frequency - rx_center_frequency;
-
-			sdr->chan[c].am = am[c];
-			if (am[c])
-				rc = am_demod_init(&sdr->chan[c].am_demod, samplerate, 0.0, bandwidth / 2.0, 1.0 / modulation_index); /* bandwidth is only one side band */
-			else
-				rc = rx_fm_init(sdr, c, samplerate, bandwidth); /* bandwidth are deviation and both sidebands */
-			if (rc < 0)
-				goto error;
-			sdr->chan[c].rx_offset = rx_offset;
-			if (sdr->use_engine) {
-				/* registered with the engine below */
-				LOGP(DSDR, LOGL_INFO, "RX channel %d: %.6f MHz, offset %+.1f kHz, filter bank\n",
-				     c, sdr->chan[c].rx_frequency / 1e6, rx_offset / 1e3);
-				continue;
-			}
-			rc = channelizer_rx_init(&sdr->chan[c].rx_ch, sdr->rx_rate, samplerate, rx_offset, bandwidth, sdr->rx_max_in);
-			if (rc < 0) {
-				LOGP(DSDR, LOGL_ERROR, "RX channel %.6f MHz: %s\n", sdr->chan[c].rx_frequency / 1e6, channelizer_error());
-				goto error;
-			}
-			sdr->chan[c].rx_init = 1;
-			LOGP(DSDR, LOGL_INFO, "RX channel %d: %.6f MHz, offset %+.1f kHz, %d halfband stage(s) to %d S/s%s\n",
-			     c, sdr->chan[c].rx_frequency / 1e6, rx_offset / 1e3,
-			     sdr->chan[c].rx_ch.hb_stages, sdr->chan[c].rx_ch.mid_rate, sdr->chan[c].rx_ch.use_resamp ? ", resampler" : "");
-		}
-		/* show gain */
-		LOGP(DSDR, LOGL_INFO, "Using gain: RX %.1f dB\n", sdr_config->rx_gain);
-		/* init measurements display */
-		for (c = 0; c < channels; c++) {
-			sender_t *sender = get_sender_by_empfangsfrequenz(sdr->chan[c].rx_frequency);
-			if (!sender)
-				continue;
-			sdr->chan[c].dmp_rf_level = display_measurements_add(&sender->dispmeas, "RF Level", "%.1f dB", DISPLAY_MEAS_AVG, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
-			if (sdr->chan[c].dmp_rf_level)
-				sdr->chan[c].dmp_rf_level->of_sdr = 1;
-			if (!am[c]) {
-				sdr->chan[c].dmp_freq_offset = display_measurements_add(&sender->dispmeas, "Freq. Offset", "%+.2f KHz", DISPLAY_MEAS_AVG, DISPLAY_MEAS_CENTER, -max_modulation / 1000.0 * 2.0, max_modulation / 1000.0 * 2.0, 0.0);
-				if (sdr->chan[c].dmp_freq_offset)
-					sdr->chan[c].dmp_freq_offset->of_sdr = 1;
-				sdr->chan[c].dmp_deviation = display_measurements_add(&sender->dispmeas, "Deviation", "%.2f KHz", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_LEFT, 0.0, max_deviation / 1000.0 * 1.5, max_deviation / 1000.0);
-				if (sdr->chan[c].dmp_deviation)
-					sdr->chan[c].dmp_deviation->of_sdr = 1;
-			}
-		}
-	}
+	if (rx_frequency && channels && sdr_open_rx_channels(sdr, rx_frequency, am, channels, samplerate, bandwidth, max_deviation, max_modulation, modulation_index, rx_file, &rx_center_frequency) < 0)
+		goto error;
 
 	/* engine mode: the program's channels as one group (a backend's
 	 * device has none, its programs register theirs) */
-	if (sdr->use_engine && channels) {
-		int ntx = tx_frequency ? channels + (sdr->paging_channel ? 1 : 0) : 0;
-		int nrx = (rx_frequency && !sdr_config->rx_clock_only) ? channels : 0, nbuf = (ntx > nrx) ? ntx : nrx;
-		double tx_off[SDR_ENGINE_MAX_CHAN], rx_off[SDR_ENGINE_MAX_CHAN];
-
-		if (nbuf > SDR_ENGINE_MAX_CHAN) {
-			LOGP(DSDR, LOGL_ERROR, "%d channels, the filter bank engine takes at most %d.\n", nbuf, SDR_ENGINE_MAX_CHAN);
-			goto error;
-		}
-		for (c = 0; c < ntx; c++)
-			tx_off[c] = sdr->chan[c].tx_offset;
-		for (c = 0; c < nrx; c++)
-			rx_off[c] = sdr->chan[c].rx_offset;
-		/* rings: 4 buffers of DSP samples; TX kept at one buffer (the
-		 * latency as before) */
-		sdr->group = sdr_engine_group_add(&sdr->engine, samplerate, nrx, rx_off, ntx, tx_off,
-						  (int)ceil(4.0 * buffer_size * 1000.0 / samplerate) + 10, buffer_size);
-		if (!sdr->group) {
-			LOGP(DSDR, LOGL_ERROR, "Filter bank engine: %s\n", sdr_engine_error());
-			goto error;
-		}
-		sdr->port = &sdr->group->port;
-		for (c = 0; c < ntx; c++)
-			sdr->chan[c].tx_init = 1;
-		for (c = 0; c < nrx; c++)
-			sdr->chan[c].rx_init = 1;
-		sdr->eng_i = calloc(nbuf, sizeof(*sdr->eng_i));
-		sdr->eng_q = calloc(nbuf, sizeof(*sdr->eng_q));
-		if (!sdr->eng_i || !sdr->eng_q) {
-			LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
-			goto error;
-		}
-		sdr->eng_n = nbuf;
-		for (c = 0; c < nbuf; c++) {
-			sdr->eng_i[c] = calloc(buffer_size, sizeof(sample_t));
-			sdr->eng_q[c] = calloc(buffer_size, sizeof(sample_t));
-			if (!sdr->eng_i[c] || !sdr->eng_q[c]) {
-				LOGP(DSDR, LOGL_ERROR, "NO MEM!\n");
-				goto error;
-			}
-		}
-		/* TX latency as before (one buffer): the device a few blocks ahead
-		 * (at least 5 ms, 4 UHD packets), the group's ring the rest */
-		if (ntx) {
-			double adv = 0.005, buf = (double)buffer_size / samplerate;
-
-			if (4.0 * 2040 / sdr->tx_rate > adv)
-				adv = 4.0 * 2040 / sdr->tx_rate;
-			if (adv > buf / 2.0)
-				adv = buf / 2.0;
-			sdr->eng_advance = (int)(adv * sdr->tx_rate);
-			sdr->eng_ring_target = buffer_size - (int)(adv * samplerate);
-			LOGP(DSDR, LOGL_INFO, "TX latency %.1f ms: %.1f ms in the device, %.1f ms in the filter bank ring\n",
-			     buf * 1e3, adv * 1e3, (buf - adv) * 1e3);
-		}
-		for (c = 0; c < ntx; c++)
-			LOGP(DSDR, LOGL_INFO, "TX %s %d: filter bank sub-band %d\n", (c < channels) ? "channel" : "paging channel", c, sdr->group->tx[c].bin);
-		for (c = 0; c < nrx; c++)
-			LOGP(DSDR, LOGL_INFO, "RX channel %d: filter bank sub-band %d\n", c, sdr->group->rx[c].bin);
-	}
+	if (sdr->use_engine && channels && sdr_open_engine_group(sdr, tx_frequency, rx_frequency, channels, samplerate, buffer_size) < 0)
+		goto error;
 
 	if (rx_frequency && !channels && !server_nmax && !sdr_config->rx_clock_only) {
 		/* channels = 0: the whole usable band around the centre to the caller */
@@ -1912,120 +2111,9 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 	/* the calibration store: the drivers report their devices as they open them */
 	sdr_cal_reset();
 
-	if (sdr_config->split_mode) {
-		/* Split mode: open TX and RX devices independently, possibly with different drivers */
-#ifdef HAVE_UHD
-		if (sdr_config->tx_uhd) {
-			rc = uhd_open(sdr_config->tx_channel, sdr_config->tx_device_args, sdr_config->tx_stream_args, sdr_config->tx_tune_args, sdr_config->tx_antenna, NULL, sdr_config->tx_clock_source, actual_tx_center, 0.0, sdr->lo_tx.lo_offset, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, 0.0, lo_bandwidth("TX", sdr_config->tx_bandwidth, sdr_config->tx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx), 0.0, sdr_config->timestamps);
-			if (rc)
-				goto error;
-			tx_driver = 1;
-		}
-#endif
-#ifdef HAVE_SOAPY
-		if (sdr_config->tx_soapy) {
-			rc = soapy_open(sdr_config->tx_channel, sdr_config->tx_device_args, sdr_config->tx_stream_args, sdr_config->tx_tune_args, sdr_config->tx_antenna, NULL, sdr_config->tx_clock_source, actual_tx_center, 0.0, sdr->lo_tx.lo_offset, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, 0.0, lo_bandwidth("TX", sdr_config->tx_bandwidth, sdr_config->tx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_tx, sdr->tx_rate, sdr->rule_tx, sdr->span_tx), 0.0, sdr_config->timestamps);
-			if (!rc)
-				rc = soapy_lo_check(sdr);
-			if (rc)
-				goto error;
-			tx_driver = 2;
-		}
-#endif
-#ifdef HAVE_RPITX
-		if (sdr_config->tx_rpitx) {
-			double rpitx_freq = actual_tx_center;
+	if (sdr_open_devices(sdr, actual_tx_center, actual_rx_center) < 0)
+		goto error;
 
-			rpitx_cal_device();
-			if (sdr_config->tx_ppm != 0.0) {
-				rpitx_freq = actual_tx_center * (1.0 + sdr_config->tx_ppm / 1e6);
-				LOGP(DSDR, LOGL_INFO, "Applying TX PPM correction %.3f for rpitx: %.0f Hz -> %.0f Hz\n", sdr_config->tx_ppm, actual_tx_center, rpitx_freq);
-			}
-			rc = rpitx_open(rpitx_freq, (double)sdr_config->tx_samplerate, sdr_config->tx_gain, sdr_config->rpitx_drive);
-			if (rc)
-				goto error;
-			tx_driver = 3;
-			rpitx_set_keying(sdr_config->rpitx_keying);
-		}
-#endif
-#ifdef HAVE_UHD
-		if (sdr_config->rx_uhd) {
-			rc = uhd_open(sdr_config->rx_channel, sdr_config->rx_device_args, sdr_config->rx_stream_args, sdr_config->rx_tune_args, NULL, sdr_config->rx_antenna, sdr_config->rx_clock_source, 0.0, actual_rx_center, sdr->lo_rx.lo_offset, (double)sdr_config->rx_samplerate, 0.0, sdr_config->rx_gain, 0.0, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr_config->timestamps);
-			if (rc)
-				goto error;
-			rx_driver = 1;
-		}
-#endif
-#ifdef HAVE_SOAPY
-		if (sdr_config->rx_soapy) {
-			rc = soapy_open(sdr_config->rx_channel, sdr_config->rx_device_args, sdr_config->rx_stream_args, sdr_config->rx_tune_args, NULL, sdr_config->rx_antenna, sdr_config->rx_clock_source, 0.0, actual_rx_center, sdr->lo_rx.lo_offset, (double)sdr_config->rx_samplerate, 0.0, sdr_config->rx_gain, 0.0, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr_config->timestamps);
-			if (!rc)
-				rc = soapy_lo_check(sdr);
-			if (rc)
-				goto error;
-			rx_driver = 2;
-		}
-#endif
-#ifdef HAVE_RTLSDR
-		if (sdr_config->rx_rtl) {
-			rc = rtl_open(sdr_config->rx_device_args, actual_rx_center, (double)sdr_config->rx_samplerate, sdr_config->rx_gain, lo_bandwidth("RX", sdr_config->rx_bandwidth, sdr_config->rx_bandwidth_given || sdr_config->bandwidth_given, &sdr->lo_rx, sdr->rx_rate, sdr->rule_rx, sdr->span_rx), sdr->lo_rx.lo_offset);
-			if (rc)
-				goto error;
-			rx_driver = 4;
-		}
-#endif
-	} else {
-		/* Single-device mode (including TX-only / RX-only): existing dispatch */
-#ifdef HAVE_UHD
-		if (sdr_config->uhd) {
-			rc = uhd_open(sdr_config->channel, sdr_config->device_args, sdr_config->stream_args, sdr_config->tune_args, sdr_config->tx_antenna, sdr_config->rx_antenna, sdr_config->clock_source, actual_tx_center, actual_rx_center, (actual_rx_center != 0.0) ? sdr->lo_rx.lo_offset : sdr->lo_tx.lo_offset, sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rx_gain, unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 1), unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 0), sdr_config->timestamps);
-			if (rc)
-				goto error;
-			if (actual_tx_center != 0.0)
-				tx_driver = 1;
-			if (actual_rx_center != 0.0)
-				rx_driver = 1;
-		}
-#endif
-#ifdef HAVE_SOAPY
-		if (sdr_config->soapy) {
-			rc = soapy_open(sdr_config->channel, sdr_config->device_args, sdr_config->stream_args, sdr_config->tune_args, sdr_config->tx_antenna, sdr_config->rx_antenna, sdr_config->clock_source, actual_tx_center, actual_rx_center, (actual_rx_center != 0.0) ? sdr->lo_rx.lo_offset : sdr->lo_tx.lo_offset, sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rx_gain, unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 1), unified_bandwidth(sdr, actual_tx_center != 0.0, actual_rx_center != 0.0, 0), sdr_config->timestamps);
-			if (!rc)
-				rc = soapy_lo_check(sdr);
-			if (rc)
-				goto error;
-			if (actual_tx_center != 0.0)
-				tx_driver = 2;
-			if (actual_rx_center != 0.0)
-				rx_driver = 2;
-		}
-#endif
-#ifdef HAVE_RPITX
-		if (sdr_config->rpitx) {
-			double rpitx_freq = actual_tx_center;
-
-			rpitx_cal_device();
-			if (sdr_config->tx_ppm != 0.0) {
-				rpitx_freq = actual_tx_center * (1.0 + sdr_config->tx_ppm / 1e6);
-				LOGP(DSDR, LOGL_INFO, "Applying TX PPM correction %.3f for rpitx: %.0f Hz -> %.0f Hz\n", sdr_config->tx_ppm, actual_tx_center, rpitx_freq);
-			}
-			rc = rpitx_open(rpitx_freq, (double)sdr_config->samplerate, sdr_config->tx_gain, sdr_config->rpitx_drive);
-			if (rc)
-				goto error;
-			tx_driver = 3;
-			rpitx_set_keying(sdr_config->rpitx_keying);
-		}
-#endif
-#ifdef HAVE_RTLSDR
-		/* RX only (sdr_configure() made it so) */
-		if (sdr_config->rtl && actual_rx_center != 0.0) {
-			rc = rtl_open(sdr_config->device_args, actual_rx_center, (double)sdr_config->samplerate, sdr_config->rx_gain, unified_bandwidth(sdr, 0, 1, 0), sdr->lo_rx.lo_offset);
-			if (rc)
-				goto error;
-			rx_driver = 4;
-		}
-#endif
-	}
 	/* an IQ file as a direction's device (the other one live, split mode, or a file too) */
 	if (rx_file && rx_frequency) {
 		rx_driver = 8;
@@ -3121,14 +3209,127 @@ int sdr_rx_clock_fit(double *ppm, double *se_ppm, double *span_s, int *points)
 	return rc;
 }
 
+/* A read of the RX device, by its driver, with the bias when it is on. Returns the samples (count: as it was, when no driver reads) */
+static int sdr_rx_device_receive(sdr_t *sdr, int num, int count)
+{
+#ifdef HAVE_UHD
+	if (rx_driver == 1)
+		count = uhd_receive(sdr->thread_read.buffer2, num);
+#endif
+#ifdef HAVE_SOAPY
+	if (rx_driver == 2)
+		count = soapy_receive(sdr->thread_read.buffer2, num);
+#endif
+#ifdef HAVE_RTLSDR
+	if (rx_driver == 4) {
+		count = rtl_receive(sdr->thread_read.buffer2, num);
+		if (count > 0)
+			sdr_status_hw_rx_accumulate(sdr->thread_read.buffer2, count);
+	}
+#endif
+	if (rx_driver == 8) {
+		int n = num;
+
+		/* fast: only what the channels' rings take (nothing dropped); the call also
+		 * takes the groups' changes, at the end too (a group removed waits for it) */
+		if (sdr->use_engine) {
+			int room = sdr_engine_rx_room(&sdr->engine);
+
+			if (n > room && sdr_file_fast())
+				n = room;
+		}
+		count = sdr_file_rx_receive(sdr->thread_read.buffer2, n);
+	}
+	if (count > 0 && __atomic_load_n(&bias.on, __ATOMIC_ACQUIRE))
+		sdr_bias(sdr->thread_read.buffer2, count);
+
+	return count;
+}
+
+/* What the device delivered into the ring (engine mode: into the channels, the ring takes what fits), samples lost
+ * before it as zeros. Returns the samples that went into the ring */
+static int sdr_rx_store(sdr_t *sdr, int count, int num, int space, long *rxclk_lost_p)
+{
+	int in, s, ss;
+
+	in = sdr->thread_read.in;
+
+	if (sdr->use_engine) {
+		/* the lost samples as zeros (the timeline stays
+		 * continuous), then the packet, into the channels */
+		long gap = sdr_rx_take_gap();
+
+		if (gap > 0)
+			*rxclk_lost_p += gap;
+		while (gap > 0) {
+			int n = (gap > sdr->rx_max_in) ? sdr->rx_max_in : (int)gap;
+
+			memset(sdr->rx_gap_zero, 0, sizeof(float) * 2 * n);
+			sdr_engine_rx_feed(&sdr->engine, sdr->rx_gap_zero, n);
+			gap -= n;
+		}
+		sdr_engine_rx_feed(&sdr->engine, sdr->thread_read.buffer2, count);
+		/* the raw ring: what fits (status, displays) */
+		if (count > space / 2)
+			count = space / 2;
+	} else
+	/* Samples lost before this packet (device overflow), measured
+	 * from device time stamps: insert the same number of zero
+	 * samples, so the sample timeline seen by the DSP stays
+	 * continuous (a fade of the right length, no time jump for
+	 * PLLs and symbol timing). Limited by the free ring space. */
+	{
+		long gap = sdr_rx_take_gap();
+
+		if (gap > 0)
+			*rxclk_lost_p += gap;
+		if (gap > 0) {
+			long room = num - count;	/* free ring space after this packet */
+			long fill_n = (gap < room) ? gap : room;
+			float z[1024];
+
+			if (fill_n < gap)
+				LOGP(DSDR, LOGL_ERROR, "RX gap of %ld samples, ring has room for %ld: %ld samples skipped\n",
+				     gap, fill_n, gap - fill_n);
+			while (fill_n > 0) {
+				int n = (fill_n > 512) ? 512 : (int)fill_n;
+
+				memset(z, 0, sizeof(float) * n * 2);
+				for (s = 0, ss = 0; s < n; s++) {
+					sdr->thread_read.buffer[in++] = z[ss++];
+					sdr->thread_read.buffer[in++] = z[ss++];
+					in %= sdr->thread_read.buffer_size;
+				}
+				fill_n -= n;
+			}
+		}
+	}
+
+	/* into the ring: up to its end, the rest from its start */
+	{
+		int first = (sdr->thread_read.buffer_size - in) / 2;
+
+		if (first > count)
+			first = count;
+		/* the volatile only orders the index updates (with
+		 * __sync_synchronize); the samples are plain copies */
+		memcpy((float *)sdr->thread_read.buffer + in, sdr->thread_read.buffer2, first * 2 * sizeof(float));
+		memcpy((float *)sdr->thread_read.buffer, sdr->thread_read.buffer2 + first * 2, (count - first) * 2 * sizeof(float));
+		in = (in + count * 2) % sdr->thread_read.buffer_size;
+	}
+	__sync_synchronize();  /* Memory barrier to ensure writes are visible */
+	sdr->thread_read.in = in;
+
+	return count;
+}
+
 static void *sdr_read_child(void *arg)
 {
 	sdr_t *sdr = (sdr_t *)arg;
 	rxclk_state_t rxclk_st;
 	long rxclk_lost = 0;
 	int num, count = 0;
-	int space, in;
-	int s, ss;
+	int space;
 
 	sdr_priority_streaming();
 	/* The ring takes the SDR rate IQ as received; sdr_read() channelizes it. */
@@ -3169,36 +3370,7 @@ static void *sdr_read_child(void *arg)
 		if (num > sdr->rx_max_in)
 			num = sdr->rx_max_in;
 		if (num) {
-#ifdef HAVE_UHD
-			if (rx_driver == 1)
-				count = uhd_receive(sdr->thread_read.buffer2, num);
-#endif
-#ifdef HAVE_SOAPY
-			if (rx_driver == 2)
-				count = soapy_receive(sdr->thread_read.buffer2, num);
-#endif
-#ifdef HAVE_RTLSDR
-			if (rx_driver == 4) {
-				count = rtl_receive(sdr->thread_read.buffer2, num);
-				if (count > 0)
-					sdr_status_hw_rx_accumulate(sdr->thread_read.buffer2, count);
-			}
-#endif
-			if (rx_driver == 8) {
-				int n = num;
-
-				/* fast: only what the channels' rings take (nothing dropped); the call also
-				 * takes the groups' changes, at the end too (a group removed waits for it) */
-				if (sdr->use_engine) {
-					int room = sdr_engine_rx_room(&sdr->engine);
-
-					if (n > room && sdr_file_fast())
-						n = room;
-				}
-				count = sdr_file_rx_receive(sdr->thread_read.buffer2, n);
-			}
-			if (count > 0 && __atomic_load_n(&bias.on, __ATOMIC_ACQUIRE))
-				sdr_bias(sdr->thread_read.buffer2, count);
+			count = sdr_rx_device_receive(sdr, num, count);
 			got = count;
 			/* IQ wave at the SDR rate: the recording keeps what goes into the ring */
 			if (count > 0)
@@ -3208,73 +3380,7 @@ static void *sdr_read_child(void *arg)
 #ifdef DEBUG_BUFFER
 				printf("Thread read %d samples from SDR and writes them to read buffer.\n", count);
 #endif
-				in = sdr->thread_read.in;
-
-				if (sdr->use_engine) {
-					/* the lost samples as zeros (the timeline stays
-					 * continuous), then the packet, into the channels */
-					long gap = sdr_rx_take_gap();
-
-					if (gap > 0)
-						rxclk_lost += gap;
-					while (gap > 0) {
-						int n = (gap > sdr->rx_max_in) ? sdr->rx_max_in : (int)gap;
-
-						memset(sdr->rx_gap_zero, 0, sizeof(float) * 2 * n);
-						sdr_engine_rx_feed(&sdr->engine, sdr->rx_gap_zero, n);
-						gap -= n;
-					}
-					sdr_engine_rx_feed(&sdr->engine, sdr->thread_read.buffer2, count);
-					/* the raw ring: what fits (status, displays) */
-					if (count > space / 2)
-						count = space / 2;
-				} else
-				/* Samples lost before this packet (device overflow), measured
-				 * from device time stamps: insert the same number of zero
-				 * samples, so the sample timeline seen by the DSP stays
-				 * continuous (a fade of the right length, no time jump for
-				 * PLLs and symbol timing). Limited by the free ring space. */
-				{
-					long gap = sdr_rx_take_gap();
-
-					if (gap > 0)
-						rxclk_lost += gap;
-					if (gap > 0) {
-						long room = num - count;	/* free ring space after this packet */
-						long fill_n = (gap < room) ? gap : room;
-						float z[1024];
-
-						if (fill_n < gap)
-							LOGP(DSDR, LOGL_ERROR, "RX gap of %ld samples, ring has room for %ld: %ld samples skipped\n",
-							     gap, fill_n, gap - fill_n);
-						while (fill_n > 0) {
-							int n = (fill_n > 512) ? 512 : (int)fill_n;
-
-							memset(z, 0, sizeof(float) * n * 2);
-							for (s = 0, ss = 0; s < n; s++) {
-								sdr->thread_read.buffer[in++] = z[ss++];
-								sdr->thread_read.buffer[in++] = z[ss++];
-								in %= sdr->thread_read.buffer_size;
-							}
-							fill_n -= n;
-						}
-					}
-				}
-
-				/* into the ring: up to its end, the rest from its start */
-				{
-					int first = (sdr->thread_read.buffer_size - in) / 2;
-
-					if (first > count)
-						first = count;
-					/* the volatile only orders the index updates (with
-					 * __sync_synchronize); the samples are plain copies */
-					memcpy((float *)sdr->thread_read.buffer + in, sdr->thread_read.buffer2, first * 2 * sizeof(float));
-					memcpy((float *)sdr->thread_read.buffer, sdr->thread_read.buffer2 + first * 2, (count - first) * 2 * sizeof(float));
-					in = (in + count * 2) % sdr->thread_read.buffer_size;
-				}
-				__sync_synchronize();  /* Memory barrier to ensure writes are visible */
-				sdr->thread_read.in = in;
+				count = sdr_rx_store(sdr, count, num, space, &rxclk_lost);
 			} else {
 				thr_zero_count++;
 			}
@@ -3285,6 +3391,7 @@ static void *sdr_read_child(void *arg)
 		if (rx_driver == 8 && sdr_file_rx_ended() && !rx_file_all_in) {
 			__sync_synchronize();
 			rx_file_all_in = 1;
+			sdr->engine.rx_more = 0;
 		}
 
 		/* the host clock: the samples of this read (and those lost before it) */
@@ -3439,6 +3546,7 @@ int sdr_start(void *inst)
 		if (rx_driver != 0) {
 			sdr->thread_read.running = 1;
 			sdr->thread_read.exit = 0;
+			sdr->engine.rx_more = (rx_driver == 8 && sdr_file_fast());
 			rc = pthread_create(&tid, NULL, sdr_read_child, inst);
 			if (rc < 0) {
 				sdr->thread_read.running = 0;
@@ -3455,14 +3563,90 @@ int sdr_start(void *inst)
 	return 0;
 }
 
+/* The buffers, channels, recordings and the engine of an instance released, then the instance itself */
+static void sdr_close_free(sdr_t *sdr)
+{
+	free(sdr->modbuff);
+	free(sdr->modbuff_I);
+	free(sdr->modbuff_Q);
+	free(sdr->modbuff_carrier);
+	free(sdr->wavespl0);
+	free(sdr->wavespl1);
+	free(sdr->ch_i);
+	free(sdr->ch_q);
+	free(sdr->zero_power);
+	free(sdr->zero_spl);
+	free(sdr->rx_lin);
+	free(sdr->rx_gap_zero);
+	free(sdr->tx_sum);
+	record_stop(0, 1);
+	record_stop(1, 1);
+	if (sdr->chan) {
+		int c;
+
+		for (c = 0; c < sdr->channels + (sdr->paging_channel ? 1 : 0); c++) {
+			fm_mod_exit(&sdr->chan[c].fm_mod);
+			if (c < sdr->channels) {
+				fm_demod_exit(&sdr->chan[c].fm_demod);
+				if (sdr->chan[c].rx_fir_on)
+					resamp_exit(&sdr->chan[c].rx_fir);
+				sdr->chan[c].rx_fir_on = 0;
+				free(sdr->chan[c].rx_off_sum);
+				sdr->chan[c].rx_off_sum = NULL;
+				am_mod_exit(&sdr->chan[c].am_mod);
+				am_demod_exit(&sdr->chan[c].am_demod);
+			}
+			if (sdr->chan[c].rx_init && !sdr->use_engine)
+				channelizer_exit(&sdr->chan[c].rx_ch);
+			if (sdr->chan[c].tx_init && !sdr->use_engine)
+				channelizer_exit(&sdr->chan[c].tx_ch);
+		}
+		free(sdr->chan);
+	}
+	if (sdr->band_rx_init)
+		channelizer_exit(&sdr->band_rx);
+	if (sdr->band_tx_init)
+		channelizer_exit(&sdr->band_tx);
+	/* the device threads are stopped: the engine and its group go;
+	 * on a backend the registration ends with the connection */
+	if (sdr->use_client)
+		sdr_client_close(&sdr->client);
+	else if (sdr->use_engine)
+		sdr_engine_exit(&sdr->engine);
+	if (sdr->eng_i) {
+		int b;
+
+		for (b = 0; b < sdr->eng_n; b++) {
+			free(sdr->eng_i[b]);
+			free(sdr->eng_q[b]);
+		}
+	}
+	free(sdr->eng_i);
+	free(sdr->eng_q);
+	free(sdr);
+}
+
+/* An IQ file as the TX device: the samples still in the ring are written before the TX thread stops */
+static void sdr_close_drain_tx_file(sdr_t *sdr)
+{
+	while (!sdr->thread_write.exit && !sdr_file_tx_ended() && sdr->thread_write.in != sdr->thread_write.out) {
+		usleep(100);
+		__sync_synchronize();
+	}
+}
+
 void sdr_close(void *inst)
 {
 	sdr_t *sdr = (sdr_t *)inst;
 
 	LOGP(DSDR, LOGL_DEBUG, "Close SDR device\n");
 
+	if (!sdr)
+		return;
 	if (sdr->threads) {
 		if (sdr->thread_write.running) {
+			if (tx_driver == 8 && !sdr->use_engine)
+				sdr_close_drain_tx_file(sdr);
 			LOGP(DSDR, LOGL_DEBUG, "Thread sending exit!\n");
 			sdr->thread_write.running = 0;
 			while (sdr->thread_write.exit == 0)
@@ -3513,67 +3697,8 @@ void sdr_close(void *inst)
 	rx_driver = 0;
 	memset(front_end, 0, sizeof(front_end));
 
-	if (sdr) {
-		free(sdr->modbuff);
-		free(sdr->modbuff_I);
-		free(sdr->modbuff_Q);
-		free(sdr->modbuff_carrier);
-		free(sdr->wavespl0);
-		free(sdr->wavespl1);
-		free(sdr->ch_i);
-		free(sdr->ch_q);
-		free(sdr->zero_power);
-		free(sdr->zero_spl);
-		free(sdr->rx_lin);
-		free(sdr->rx_gap_zero);
-		free(sdr->tx_sum);
-		record_stop(0, 1);
-		record_stop(1, 1);
-		if (sdr->chan) {
-			int c;
-
-			for (c = 0; c < sdr->channels + (sdr->paging_channel ? 1 : 0); c++) {
-				fm_mod_exit(&sdr->chan[c].fm_mod);
-				if (c < sdr->channels) {
-					fm_demod_exit(&sdr->chan[c].fm_demod);
-					if (sdr->chan[c].rx_fir_on)
-						resamp_exit(&sdr->chan[c].rx_fir);
-					sdr->chan[c].rx_fir_on = 0;
-					free(sdr->chan[c].rx_off_sum);
-					sdr->chan[c].rx_off_sum = NULL;
-					am_mod_exit(&sdr->chan[c].am_mod);
-					am_demod_exit(&sdr->chan[c].am_demod);
-				}
-				if (sdr->chan[c].rx_init && !sdr->use_engine)
-					channelizer_exit(&sdr->chan[c].rx_ch);
-				if (sdr->chan[c].tx_init && !sdr->use_engine)
-					channelizer_exit(&sdr->chan[c].tx_ch);
-			}
-			free(sdr->chan);
-		}
-		if (sdr->band_rx_init)
-			channelizer_exit(&sdr->band_rx);
-		if (sdr->band_tx_init)
-			channelizer_exit(&sdr->band_tx);
-		/* the device threads are stopped: the engine and its group go;
-		 * on a backend the registration ends with the connection */
-		if (sdr->use_client)
-			sdr_client_close(&sdr->client);
-		else if (sdr->use_engine)
-			sdr_engine_exit(&sdr->engine);
-		if (sdr->eng_i) {
-			int b;
-
-			for (b = 0; b < sdr->eng_n; b++) {
-				free(sdr->eng_i[b]);
-				free(sdr->eng_q[b]);
-			}
-		}
-		free(sdr->eng_i);
-		free(sdr->eng_q);
-		free(sdr);
-		sdr = NULL;
-	}
+	if (sdr)
+		sdr_close_free(sdr);
 
 	display_spectrum_exit();
 }
@@ -3585,6 +3710,142 @@ static double get_time(void)
 	clock_gettime(CLOCK_REALTIME, &tv);
 
 	return (double)tv.tv_sec + (double)tv.tv_nsec / 1000000000.0;
+}
+
+/* The channels, each modulated at 0 Hz and moved to its offset, summed at the SDR rate into buff (engine mode: their
+ * DSP rate samples go to the group's TX ring). Returns the number of SDR rate samples made */
+static int sdr_write_channels(sdr_t *sdr, sample_t **samples, uint8_t **power, int num, int *on, int channels, float *buff)
+{
+	int c, s;
+	int n, total = -1;
+
+	for (c = 0; c < channels + (sdr->paging_channel ? 1 : 0); c++) {
+		sdr_chan_t *ch = &sdr->chan[c];
+
+		memset(sdr->modbuff, 0, sizeof(*sdr->modbuff) * num * 2);
+		if (c == sdr->paging_channel && sdr->paging_channel) {
+			/* the paging channel carries the channel switched to it; else
+			 * it runs without carrier, so its states stay continuous */
+			int pc;
+
+			for (pc = 0; pc < channels; pc++)
+				if (on[pc])
+					break;
+			if (pc < channels)
+				fm_modulate_complex(&ch->fm_mod, samples[pc], power[pc], num, sdr->modbuff);
+			else
+				fm_modulate_complex(&ch->fm_mod, sdr->zero_spl, sdr->zero_power, num, sdr->modbuff);
+		} else if (on[c] && sdr->paging_channel) {
+			/* switched to the paging channel: this one without carrier */
+			fm_modulate_complex(&ch->fm_mod, sdr->zero_spl, sdr->zero_power, num, sdr->modbuff);
+		} else if (ch->am)
+			am_modulate_complex(&ch->am_mod, samples[c], power[c], num, sdr->modbuff);
+		else
+			fm_modulate_complex(&ch->fm_mod, samples[c], power[c], num, sdr->modbuff);
+		for (s = 0; s < num; s++) {
+			sdr->ch_i[s] = sdr->modbuff[2 * s];
+			sdr->ch_q[s] = sdr->modbuff[2 * s + 1];
+		}
+		if (sdr->use_engine) {
+			/* the channel's DSP samples, a row of all channels goes
+			 * into the group's TX ring below */
+			memcpy(sdr->eng_i[c], sdr->ch_i, num * sizeof(*sdr->ch_i));
+			memcpy(sdr->eng_q[c], sdr->ch_q, num * sizeof(*sdr->ch_q));
+			continue;
+		}
+		n = channelizer_tx_process(&ch->tx_ch, sdr->ch_i, sdr->ch_q, num, buff);
+		if (total >= 0 && n != total)
+			LOGP(DSDR, LOGL_ERROR, "TX synthesizers out of step (%d / %d samples), please fix!\n", n, total);
+		total = n;
+	}
+	if (sdr->use_engine) {
+		double chan_tx_freq[SDR_STATUS_MAX_CHANNELS];
+		int written = sdr_port_write(sdr->port, sdr->eng_i, sdr->eng_q, num);
+
+		if (written < num)
+			LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow (%d of %d DSP samples fit)!\n", written, num);
+		/* the channels' state; the IQ levels count in the TX thread */
+		for (c = 0; c < channels && c < SDR_STATUS_MAX_CHANNELS; c++)
+			chan_tx_freq[c] = sdr->chan[c].tx_frequency;
+		sdr_status_tx_accumulate(NULL, 0, power, num, channels, sdr->amplitude, chan_tx_freq);
+		/* a TX file read fast without an RX file: the clock follows what is sent */
+		if (tx_driver == 8 && rx_driver != 8)
+			sdr_file_clock_advance(num, sdr->samplerate);
+		return num;
+	}
+	return total;
+}
+
+/* The caller's IQ of the whole band at the SDR rate into buff (on a backend: to its ring at the DSP rate).
+ * Returns the number of SDR rate samples made */
+static int sdr_write_band(sdr_t *sdr, sample_t **samples, int num, float *buff)
+{
+	int s;
+	/* channels = 0: the caller's IQ (interleaved float) is the whole band */
+	float *in = (float *)samples;
+
+	if (sdr->band_client) {
+		/* on the backend: the channel's rows at its level (1 / N max
+		 * of full scale, as every channel there) */
+		int written;
+
+		for (s = 0; s < num; s++) {
+			sdr->eng_i[0][s] = in[2 * s] * sdr->amplitude;
+			sdr->eng_q[0][s] = in[2 * s + 1] * sdr->amplitude;
+		}
+		written = sdr_port_write(sdr->port, sdr->eng_i, sdr->eng_q, num);
+		if (written < num)
+			LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow (%d of %d DSP samples fit)!\n", written, num);
+		return num;
+	}
+	for (s = 0; s < num; s++) {
+		sdr->ch_i[s] = in[2 * s];
+		sdr->ch_q[s] = in[2 * s + 1];
+	}
+	return channelizer_tx_process(&sdr->band_tx, sdr->ch_i, sdr->ch_q, num, buff);
+}
+
+/* The SDR rate IQ (sent pairs) into the ring of the TX thread */
+static void sdr_write_ring(sdr_t *sdr, float *buff, int sent)
+{
+	/* store data towards SDR in ring buffer */
+	int fill, space, in;
+
+	fill = (sdr->thread_write.in - sdr->thread_write.out + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
+	space = (sdr->thread_write.out - sdr->thread_write.in + sdr->thread_write.buffer_size - 2 + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
+
+	/* debug fill level */
+	if (fill > sdr->thread_write.max_fill)
+		sdr->thread_write.max_fill = fill;
+	if (sdr->thread_write.max_fill_timer == 0.0)
+		sdr->thread_write.max_fill_timer = get_time();
+	if (get_time() - sdr->thread_write.max_fill_timer > 1.0) {
+		sdr->thread_write.max_fill = 0;
+		sdr->thread_write.max_fill_timer += 1.0;
+	}
+
+	/* the ring holds SDR rate samples */
+	if (space < sent * 2) {
+		LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow!\n");
+		sent = space / 2;
+	}
+#ifdef DEBUG_BUFFER
+	printf("Writing %d samples to write buffer.\n", sent);
+#endif
+	in = sdr->thread_write.in;
+	{
+		int first = (sdr->thread_write.buffer_size - in) / 2;	/* IQ pairs up to the end of the ring */
+
+		if (first > sent)
+			first = sent;
+		/* the ring's volatile only orders the index updates (with
+		 * __sync_synchronize); the samples are plain copies */
+		memcpy((float *)sdr->thread_write.buffer + in, buff, first * 2 * sizeof(*buff));
+		memcpy((float *)sdr->thread_write.buffer, buff + first * 2, (sent - first) * 2 * sizeof(*buff));
+		in = (in + sent * 2) % sdr->thread_write.buffer_size;
+	}
+	__sync_synchronize();
+	sdr->thread_write.in = in;
 }
 
 int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum paging_signal __attribute__((unused)) *paging_signal, int *on, int channels)
@@ -3621,86 +3882,13 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 	} else
 		memset(buff, 0, sizeof(*buff) * 2 * channelizer_tx_max(channels ? &sdr->chan[0].tx_ch : &sdr->band_tx, num));
 	if (channels) {
-		int n, total = -1;
-
-		for (c = 0; c < channels + (sdr->paging_channel ? 1 : 0); c++) {
-			sdr_chan_t *ch = &sdr->chan[c];
-
-			memset(sdr->modbuff, 0, sizeof(*sdr->modbuff) * num * 2);
-			if (c == sdr->paging_channel && sdr->paging_channel) {
-				/* the paging channel carries the channel switched to it; else
-				 * it runs without carrier, so its states stay continuous */
-				int pc;
-
-				for (pc = 0; pc < channels; pc++)
-					if (on[pc])
-						break;
-				if (pc < channels)
-					fm_modulate_complex(&ch->fm_mod, samples[pc], power[pc], num, sdr->modbuff);
-				else
-					fm_modulate_complex(&ch->fm_mod, sdr->zero_spl, sdr->zero_power, num, sdr->modbuff);
-			} else if (on[c] && sdr->paging_channel) {
-				/* switched to the paging channel: this one without carrier */
-				fm_modulate_complex(&ch->fm_mod, sdr->zero_spl, sdr->zero_power, num, sdr->modbuff);
-			} else if (ch->am)
-				am_modulate_complex(&ch->am_mod, samples[c], power[c], num, sdr->modbuff);
-			else
-				fm_modulate_complex(&ch->fm_mod, samples[c], power[c], num, sdr->modbuff);
-			for (s = 0; s < num; s++) {
-				sdr->ch_i[s] = sdr->modbuff[2 * s];
-				sdr->ch_q[s] = sdr->modbuff[2 * s + 1];
-			}
-			if (sdr->use_engine) {
-				/* the channel's DSP samples, a row of all channels goes
-				 * into the group's TX ring below */
-				memcpy(sdr->eng_i[c], sdr->ch_i, num * sizeof(*sdr->ch_i));
-				memcpy(sdr->eng_q[c], sdr->ch_q, num * sizeof(*sdr->ch_q));
-				continue;
-			}
-			n = channelizer_tx_process(&ch->tx_ch, sdr->ch_i, sdr->ch_q, num, buff);
-			if (total >= 0 && n != total)
-				LOGP(DSDR, LOGL_ERROR, "TX synthesizers out of step (%d / %d samples), please fix!\n", n, total);
-			total = n;
-		}
-		if (sdr->use_engine) {
-			double chan_tx_freq[SDR_STATUS_MAX_CHANNELS];
-			int written = sdr_port_write(sdr->port, sdr->eng_i, sdr->eng_q, num);
-
-			if (written < num)
-				LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow (%d of %d DSP samples fit)!\n", written, num);
-			/* the channels' state; the IQ levels count in the TX thread */
-			for (c = 0; c < channels && c < SDR_STATUS_MAX_CHANNELS; c++)
-				chan_tx_freq[c] = sdr->chan[c].tx_frequency;
-			sdr_status_tx_accumulate(NULL, 0, power, num, channels, sdr->amplitude, chan_tx_freq);
-			/* a TX file read fast without an RX file: the clock follows what is sent */
-			if (tx_driver == 8 && rx_driver != 8)
-				sdr_file_clock_advance(num, sdr->samplerate);
+		sent = sdr_write_channels(sdr, samples, power, num, on, channels, buff);
+		if (sdr->use_engine)
 			return num;
-		}
-		sent = total;
 	} else {
-		/* channels = 0: the caller's IQ (interleaved float) is the whole band */
-		float *in = (float *)samples;
-
-		if (sdr->band_client) {
-			/* on the backend: the channel's rows at its level (1 / N max
-			 * of full scale, as every channel there) */
-			int written;
-
-			for (s = 0; s < num; s++) {
-				sdr->eng_i[0][s] = in[2 * s] * sdr->amplitude;
-				sdr->eng_q[0][s] = in[2 * s + 1] * sdr->amplitude;
-			}
-			written = sdr_port_write(sdr->port, sdr->eng_i, sdr->eng_q, num);
-			if (written < num)
-				LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow (%d of %d DSP samples fit)!\n", written, num);
+		sent = sdr_write_band(sdr, samples, num, buff);
+		if (sdr->band_client)
 			return num;
-		}
-		for (s = 0; s < num; s++) {
-			sdr->ch_i[s] = in[2 * s];
-			sdr->ch_q[s] = in[2 * s + 1];
-		}
-		sent = channelizer_tx_process(&sdr->band_tx, sdr->ch_i, sdr->ch_q, num, buff);
 	}
 	/* keep the sum within the range of the device (all carriers at full level) */
 	for (s = 0; s < sent * 2; s++)
@@ -3716,46 +3904,8 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 		sdr_status_tx_iq_accumulate(buff, sent);
 
 	record_iq(1, buff, sent, sdr->wavespl0, sdr->wavespl1);
-	if (sdr->threads) {
-		/* store data towards SDR in ring buffer */
-		int fill, space, in;
-
-		fill = (sdr->thread_write.in - sdr->thread_write.out + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
-		space = (sdr->thread_write.out - sdr->thread_write.in + sdr->thread_write.buffer_size - 2 + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
-
-		/* debug fill level */
-		if (fill > sdr->thread_write.max_fill)
-			sdr->thread_write.max_fill = fill;
-		if (sdr->thread_write.max_fill_timer == 0.0)
-			sdr->thread_write.max_fill_timer = get_time();
-		if (get_time() - sdr->thread_write.max_fill_timer > 1.0) {
-			sdr->thread_write.max_fill = 0;
-			sdr->thread_write.max_fill_timer += 1.0;
-		}
-
-		/* the ring holds SDR rate samples */
-		if (space < sent * 2) {
-			LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow!\n");
-			sent = space / 2;
-		}
-#ifdef DEBUG_BUFFER
-		printf("Writing %d samples to write buffer.\n", sent);
-#endif
-		in = sdr->thread_write.in;
-		{
-			int first = (sdr->thread_write.buffer_size - in) / 2;	/* IQ pairs up to the end of the ring */
-
-			if (first > sent)
-				first = sent;
-			/* the ring's volatile only orders the index updates (with
-			 * __sync_synchronize); the samples are plain copies */
-			memcpy((float *)sdr->thread_write.buffer + in, buff, first * 2 * sizeof(*buff));
-			memcpy((float *)sdr->thread_write.buffer, buff + first * 2, (sent - first) * 2 * sizeof(*buff));
-			in = (in + sent * 2) % sdr->thread_write.buffer_size;
-		}
-		__sync_synchronize();
-		sdr->thread_write.in = in;
-	}
+	if (sdr->threads)
+		sdr_write_ring(sdr, buff, sent);
 
 	/* a TX file written fast without an RX file: the clock follows what is sent */
 	if (tx_driver == 8 && rx_driver != 8)
@@ -3827,12 +3977,132 @@ void sdr_set_channel_tap(void (*tap)(int channel, const float *iq, int num))
 	channel_tap = tap;
 }
 
+/* The channels of a read: each one from the SDR rate IQ (or the engine's rows), demodulated, its levels measured.
+ * Returns the samples per channel */
+static int sdr_read_channels(sdr_t *sdr, sample_t **samples, int num, int channels, double *rf_level_db, float *lin, int take, int all_in)
+{
+	int count = 0, c, s;
+
+	int rows = 0;
+
+	/* engine mode: the rows the device RX thread made, all channels */
+	if (sdr->use_engine) {
+		double now = get_time();
+
+		rows = sdr_port_read(sdr->port, sdr->eng_i, sdr->eng_q, num);
+		if (all_in && rows < num)
+			rx_file_drained = 1;
+		/* the engine's faults, once a second when they change */
+		if (now - sdr->eng_report >= 1.0) {
+			long missing = sdr->port->view->tx_missing, dropped = sdr->port->view->rx_dropped;
+
+			if (missing != sdr->eng_missing || dropped != sdr->eng_dropped)
+				LOGP(DSDR, LOGL_ERROR, "Filter bank engine: TX rows missing %ld, RX rows dropped %ld in the last %.1f s (total %ld / %ld)\n",
+				     missing - sdr->eng_missing, dropped - sdr->eng_dropped, now - sdr->eng_report, missing, dropped);
+			sdr->eng_missing = missing;
+			sdr->eng_dropped = dropped;
+			sdr->eng_report = now;
+		}
+	}
+	for (c = 0; c < channels; c++) {
+		sdr_chan_t *ch = &sdr->chan[c];
+		int n;
+
+		if (sdr->use_engine) {
+			n = rows;
+			memcpy(sdr->ch_i, sdr->eng_i[c], n * sizeof(*sdr->ch_i));
+			memcpy(sdr->ch_q, sdr->eng_q[c], n * sizeof(*sdr->ch_q));
+		} else
+			n = channelizer_rx_process(&ch->rx_ch, lin, take, num, sdr->ch_i, sdr->ch_q);
+		if (c == 0)
+			count = n;
+		else if (n != count)
+			LOGP(DSDR, LOGL_ERROR, "RX channelizers out of step (%d / %d samples), please fix!\n", n, count);
+		for (s = 0; s < n; s++) {
+			sdr->modbuff[2 * s] = sdr->ch_i[s];
+			sdr->modbuff[2 * s + 1] = sdr->ch_q[s];
+		}
+		if (channel_tap)
+			channel_tap(c, sdr->modbuff, n);
+		if (rf_level_db)
+			rf_level_db[c] = NAN;
+		if (ch->am)
+			am_demodulate_complex(&ch->am_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q, sdr->modbuff_carrier);
+		else {
+			fm_demodulate_complex(&ch->fm_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q);
+			if (ch->rx_off_sum)
+				rx_off_feed(ch, samples[c], n);
+		}
+		sender_t *sender = get_sender_by_empfangsfrequenz(ch->rx_frequency);
+		if (!sender || !n)
+			continue;
+		double min, max, avg;
+		avg = 0.0;
+		for (s = 0; s < n; s++) {
+			/* average the square length of vector */
+			avg += sdr->modbuff_I[s] * sdr->modbuff_I[s] + sdr->modbuff_Q[s] * sdr->modbuff_Q[s];
+		}
+		avg = sqrt(avg / (double)n); /* RMS */
+		avg = log10(avg) * 20;
+		display_measurements_update(ch->dmp_rf_level, avg, 0.0);
+		if (rf_level_db)
+			rf_level_db[c] = avg;
+		if (!ch->am) {
+			min = 0.0;
+			max = 0.0;
+			avg = 0.0;
+			for (s = 0; s < n; s++) {
+				avg += samples[c][s];
+				if (s == 0 || samples[c][s] > max)
+					max = samples[c][s];
+				if (s == 0 || samples[c][s] < min)
+					min = samples[c][s];
+			}
+			avg /= (double)n;
+			display_measurements_update(ch->dmp_freq_offset, avg / 1000.0, 0.0);
+			/* use half min and max, because we want the deviation above/below (+-) center frequency. */
+			display_measurements_update(ch->dmp_deviation, min / 2.0 / 1000.0, max / 2.0 / 1000.0);
+			sdr_status_rx_chan_update(c, rf_level_db ? rf_level_db[c] : avg, avg, max - min, ch->rx_frequency);
+		}
+	}
+
+	return count;
+}
+
+/* A read without channels: the whole band as interleaved float. Returns the samples */
+static int sdr_read_band(sdr_t *sdr, sample_t **samples, int num, float *lin, int take)
+{
+	int count, s;
+
+	/* channels = 0: the whole band, interleaved float to the caller */
+	float *o = (float *)samples;
+
+	if (sdr->band_client) {
+		/* on the backend: the channel's rows */
+		count = sdr->port->n_rx ? sdr_port_read(sdr->port, sdr->eng_i, sdr->eng_q, num) : 0;
+		for (s = 0; s < count; s++) {
+			o[2 * s] = sdr->eng_i[0][s];
+			o[2 * s + 1] = sdr->eng_q[0][s];
+		}
+	} else if (sdr->band_rx_pass) {
+		/* in the caller's buffer already */
+		count = take;
+	} else {
+		count = channelizer_rx_process(&sdr->band_rx, lin, take, num, sdr->ch_i, sdr->ch_q);
+		for (s = 0; s < count; s++) {
+			o[2 * s] = sdr->ch_i[s];
+			o[2 * s + 1] = sdr->ch_q[s];
+		}
+	}
+
+	return count;
+}
+
 int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_level_db)
 {
 	sdr_t *sdr = (sdr_t *)inst;
 	float *lin = sdr->rx_lin;
 	int count = 0, avail, need, take, used = 0, out, all_in;
-	int c, s;
 
 	/* on a backend: once a second, is it still there? Gone: the program
 	 * ends (-EPERM: the sender loop quits) */
@@ -3912,111 +4182,10 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 	}
 	used = take;
 
-	if (channels) {
-		int rows = 0;
-
-		/* engine mode: the rows the device RX thread made, all channels */
-		if (sdr->use_engine) {
-			double now = get_time();
-
-			rows = sdr_port_read(sdr->port, sdr->eng_i, sdr->eng_q, num);
-			if (all_in && rows < num)
-				rx_file_drained = 1;
-			/* the engine's faults, once a second when they change */
-			if (now - sdr->eng_report >= 1.0) {
-				long missing = sdr->port->view->tx_missing, dropped = sdr->port->view->rx_dropped;
-
-				if (missing != sdr->eng_missing || dropped != sdr->eng_dropped)
-					LOGP(DSDR, LOGL_ERROR, "Filter bank engine: TX rows missing %ld, RX rows dropped %ld in the last %.1f s (total %ld / %ld)\n",
-					     missing - sdr->eng_missing, dropped - sdr->eng_dropped, now - sdr->eng_report, missing, dropped);
-				sdr->eng_missing = missing;
-				sdr->eng_dropped = dropped;
-				sdr->eng_report = now;
-			}
-		}
-		for (c = 0; c < channels; c++) {
-			sdr_chan_t *ch = &sdr->chan[c];
-			int n;
-
-			if (sdr->use_engine) {
-				n = rows;
-				memcpy(sdr->ch_i, sdr->eng_i[c], n * sizeof(*sdr->ch_i));
-				memcpy(sdr->ch_q, sdr->eng_q[c], n * sizeof(*sdr->ch_q));
-			} else
-				n = channelizer_rx_process(&ch->rx_ch, lin, take, num, sdr->ch_i, sdr->ch_q);
-			if (c == 0)
-				count = n;
-			else if (n != count)
-				LOGP(DSDR, LOGL_ERROR, "RX channelizers out of step (%d / %d samples), please fix!\n", n, count);
-			for (s = 0; s < n; s++) {
-				sdr->modbuff[2 * s] = sdr->ch_i[s];
-				sdr->modbuff[2 * s + 1] = sdr->ch_q[s];
-			}
-			if (channel_tap)
-				channel_tap(c, sdr->modbuff, n);
-			if (rf_level_db)
-				rf_level_db[c] = NAN;
-			if (ch->am)
-				am_demodulate_complex(&ch->am_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q, sdr->modbuff_carrier);
-			else {
-				fm_demodulate_complex(&ch->fm_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q);
-				if (ch->rx_off_sum)
-					rx_off_feed(ch, samples[c], n);
-			}
-			sender_t *sender = get_sender_by_empfangsfrequenz(ch->rx_frequency);
-			if (!sender || !n)
-				continue;
-			double min, max, avg;
-			avg = 0.0;
-			for (s = 0; s < n; s++) {
-				/* average the square length of vector */
-				avg += sdr->modbuff_I[s] * sdr->modbuff_I[s] + sdr->modbuff_Q[s] * sdr->modbuff_Q[s];
-			}
-			avg = sqrt(avg / (double)n); /* RMS */
-			avg = log10(avg) * 20;
-			display_measurements_update(ch->dmp_rf_level, avg, 0.0);
-			if (rf_level_db)
-				rf_level_db[c] = avg;
-			if (!ch->am) {
-				min = 0.0;
-				max = 0.0;
-				avg = 0.0;
-				for (s = 0; s < n; s++) {
-					avg += samples[c][s];
-					if (s == 0 || samples[c][s] > max)
-						max = samples[c][s];
-					if (s == 0 || samples[c][s] < min)
-						min = samples[c][s];
-				}
-				avg /= (double)n;
-				display_measurements_update(ch->dmp_freq_offset, avg / 1000.0, 0.0);
-				/* use half min and max, because we want the deviation above/below (+-) center frequency. */
-				display_measurements_update(ch->dmp_deviation, min / 2.0 / 1000.0, max / 2.0 / 1000.0);
-				sdr_status_rx_chan_update(c, rf_level_db ? rf_level_db[c] : avg, avg, max - min, ch->rx_frequency);
-			}
-		}
-	} else {
-		/* channels = 0: the whole band, interleaved float to the caller */
-		float *o = (float *)samples;
-
-		if (sdr->band_client) {
-			/* on the backend: the channel's rows */
-			count = sdr->port->n_rx ? sdr_port_read(sdr->port, sdr->eng_i, sdr->eng_q, num) : 0;
-			for (s = 0; s < count; s++) {
-				o[2 * s] = sdr->eng_i[0][s];
-				o[2 * s + 1] = sdr->eng_q[0][s];
-			}
-		} else if (sdr->band_rx_pass) {
-			/* in the caller's buffer already */
-			count = take;
-		} else {
-			count = channelizer_rx_process(&sdr->band_rx, lin, take, num, sdr->ch_i, sdr->ch_q);
-			for (s = 0; s < count; s++) {
-				o[2 * s] = sdr->ch_i[s];
-				o[2 * s + 1] = sdr->ch_q[s];
-			}
-		}
-	}
+	if (channels)
+		count = sdr_read_channels(sdr, samples, num, channels, rf_level_db, lin, take, all_in);
+	else
+		count = sdr_read_band(sdr, samples, num, lin, take);
 
 	/* the ring advances by what the channelizers took */
 	sdr->thread_read.out = (sdr->thread_read.out + 2 * used) % sdr->thread_read.buffer_size;
@@ -4447,6 +4616,14 @@ int sdr_get_tosend(void *inst, int buffer_size)
 			LOGP(DSDR, LOGL_NOTICE, "TX pacing: device sample clock (send backpressure), ring target %d samples (%.1f ms)\n",
 			     buffer_size, 1000.0 * buffer_size / sdr->samplerate);
 			logged = 1;
+		}
+		/* an IQ file written fast: whole buffers, each after the TX thread has taken the last */
+		if (tx_driver == 8 && sdr_file_fast()) {
+			while (fill > 0 && !sdr->thread_write.exit && !sdr_file_tx_ended()) {
+				usleep(50);
+				__sync_synchronize();
+				fill = (sdr->thread_write.in - sdr->thread_write.out + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
+			}
 		}
 		/* the ring holds SDR rate samples */
 		count = buffer_size - (int)ceil(fill / 2 * ratio);

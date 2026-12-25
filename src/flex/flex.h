@@ -14,34 +14,22 @@
 #define FLEX_RX_POLARITIES	2
 #define FLEX_POL_NORMAL		0
 #define FLEX_POL_INVERTED	1
-#define FLEX_RX_MAX_SUBFRAMES	4	/* max num_transmissions */
 
-/* Per-subframe storage for one copy of a repeated transmission.
- * Stores only the subframe-local words (sf_words), not the full 88. */
+/* What a subframe has, received up to 4 times with multiple transmission (STD-43A 3.4.2) */
 typedef struct flex_rx_subframe {
-	uint32_t		words[FLEX_WORDS_PER_FRAME];	/* sf_words decoded words (max 44 for 2x) */
-	enum flex_word_status	status[FLEX_WORDS_PER_FRAME];	/* sf_words BCH statuses */
-	int			word_count;			/* actual subframe word count */
-	int			received;			/* 1 = this copy has data */
-	int			copy_index;			/* which transmission (0=1st, 1=2nd, ...) */
-	int			clean;				/* 1 = all words CLEAN or CORRECTED */
-	int			uncorrectable_count;		/* number of UNCORRECTABLE words */
+	int			used;
+	uint32_t		first;		/* frame of the first transmission, 0-1919 */
+	int			decoded;
+	int			num_words;	/* 44, 29 or 22 */
+	int			wait;		/* frames from the first transmission to the last repeat */
+	int			baud, levels;	/* of the symbols */
+	uint32_t		words[FLEX_SUBFRAME_WORDS_2X];		/* of each word the best copy */
+	enum flex_word_status	status[FLEX_SUBFRAME_WORDS_2X];
 } flex_rx_subframe_t;
 
-/* Subframe store for one phase's worth of repeated transmissions.
- * Accumulates N copies of the same subframe content across frames,
- * combines best-of per word, and releases when complete or timed out. */
-typedef struct flex_rx_subframe_store {
-	flex_rx_subframe_t	subframes[FLEX_RX_MAX_SUBFRAMES];
-	int			num_expected;		/* fiw_num_transmissions (2/3/4) */
-	int			num_received;		/* count of received copies */
-	int			sf_words;		/* words per subframe (44/29/22) */
-	int			decoded;		/* 1 = already decoded (early release) */
-	uint32_t		base_frame;		/* frame number of first subframe */
-	uint32_t		base_cycle;		/* cycle of first subframe */
-	uint32_t		timeout_frame;		/* absolute frame for timeout */
-	int			active;			/* 1 = accumulating subframes */
-} flex_rx_subframe_store_t;
+/* Subframes that are kept, by the frame of the first transmission.  The last repeat is up to 384 frames after it; the number
+ * divides the 1920 frames of an hour. */
+#define FLEX_RX_SUBFRAMES	480
 
 /* Message history for RX duplicates and retransmissions (Req 17-18): as a
  * pager, the last FLEX_RX_MSG_BACKLOG messages of each capcode, within the
@@ -279,6 +267,16 @@ typedef struct flex_inflight_frag {
 	int		active;			/* 1 = in progress */
 } flex_inflight_frag_t;
 
+/* The first subframe of a frame, kept to be repeated with multiple transmission (STD-43A 3.4.2) */
+typedef struct flex_tx_subframe {
+	int			used;
+	uint32_t		number;			/* number of the frame, see flex_frame_time_t */
+	uint32_t		words[FLEX_MAX_PHASES][FLEX_SUBFRAME_WORDS_2X];
+} flex_tx_subframe_t;
+
+/* The last repeat is up to 3 * 128 frames after the first transmission */
+#define FLEX_TX_SUBFRAMES	(FLEX_MAX_TRANSMISSIONS * 128)
+
 /* Per-polarity TX scheduling state container */
 typedef struct flex_tx_polarity {
 	/* Message queue (singly-linked list) */
@@ -399,7 +397,7 @@ typedef struct flex {
 	int			ers_cycles_override;	/* -1 = auto, >0 = manual override */
 	int			no_ers;			/* skip ERS in single-shot mode */
 	int			chan_setup_enabled;	/* BIW channel setup emission */
-	int			hack_nonstandard_decoders; /* block-boundary fixup for PDW/multimon-ng */
+	int			hack_nonstandard_decoders; /* change idle words at block ends, for decoders that stop there */
 	int			no_message_numbering;	/* the network does not number the messages: N 0 (or apart
 						 * from the other messages of the address in progress), R=0 */
 	int			max_message_number;	/* largest message number of the network, 0-63 */
@@ -426,34 +424,9 @@ typedef struct flex {
 	int			td_collapse;		/* -1=use system collapse (default),
 						 * 5, 6, or 7 = TD Collapse override */
 
-	/* Per-slot repeat state for multi-transmission scheduling (§3.4.2).
-	 *
-	 * The 88-word frame has N subframe slots (N = num_transmissions).
-	 * Each slot carries independent content.  The same content in a
-	 * slot is retransmitted N times across N frames in the repeat unit.
-	 * Slot position = copy number for that content group.
-	 *
-	 * Scheduling flow per frame:
-	 *   1. For each slot: if slot_copy > 0 and < num_transmissions,
-	 *      re-emit cached content (next copy).  Increment slot_copy.
-	 *   2. For free slots (slot_copy == 0 or == num_transmissions):
-	 *      pick messages from queue, encode into subframe, cache.
-	 *      Set slot_copy = 1.
-	 *   3. If no messages for a free slot: emit idle BIW.
-	 *   4. If all slots idle and queue empty: can switch to non-repeat.
-	 *   5. Assemble N subframes into 88-word frame at their offsets.
-	 *
-	 * slot_copy[i]:
-	 *   0 = free (no content, emit idle)
-	 *   1..N = copy number transmitted so far
-	 *   When slot_copy reaches num_transmissions, slot becomes free.
-	 *
-	 * slot_content[i]: cached encoded subframe words (sf_words long).
-	 *   Stored after first encoding so copies 2..N are identical
-	 *   ("the same bit stream" per spec). */
-	int			slot_copy[FLEX_RX_MAX_SUBFRAMES];
-	uint32_t		slot_content[FLEX_RX_MAX_SUBFRAMES][FLEX_WORDS_PER_FRAME];
-	int			slot_content_words[FLEX_RX_MAX_SUBFRAMES];
+	flex_tx_subframe_t	*tx_subframes;		/* FLEX_TX_SUBFRAMES entries, by the number of the frame; NULL with
+							 * single transmission */
+	uint32_t		tx_repeat_until;	/* number of the frame with the last repeat of a message */
 
 	/* Parameter change guard (§3.4.2).
 	 *
@@ -617,7 +590,7 @@ typedef struct flex {
 		int		afc_initialized;	/* 1 after AFC setup on first audio */
 		struct fm_demod	*fm_demod;		/* cached pointer to FM demodulator (any backend) */
 
-		/* PLL-based symbol timing recovery (per multimon-ng buildSymbol) */
+		/* PLL-based symbol timing recovery */
 		int		sample_freq;		/* audio sample rate (e.g. 48000) */
 		int64_t		pll_phase;		/* phase accumulator */
 		int		pll_locked;		/* 1 = locked to signal */
@@ -710,6 +683,7 @@ typedef struct flex {
 		uint32_t	fiw_roaming;		/* n: 1=roaming allowed */
 		uint32_t	fiw_repeat;		/* r: 1=multiple transmission active */
 		uint32_t	fiw_traffic;		/* t3-t0: depends on r value */
+		uint32_t	multiple_known;		/* a bit for each t3-t0 that FIWs without bit errors had with multiple transmission */
 
 		/* Multiple transmission state (Spec Section 3.4.2).
 		 *
@@ -834,7 +808,7 @@ typedef struct flex {
 		 */
 #define FLEX_VOTE_THRESHOLD	3
 #define FLEX_VOTE_RING		8
-		struct {
+		struct flex_rx_biw {
 			uint32_t	local_id;
 			uint32_t	coverage;
 			uint32_t	country;
@@ -912,7 +886,7 @@ typedef struct flex {
 #define FLEX_REASM_SLOTS	16	/* max concurrent reassembly streams */
 #define FLEX_REASM_MAX_LEN	4096	/* max reassembled message length */
 #define FLEX_REASM_TIMEOUT	64	/* frames before expiry */
-		struct {
+		struct flex_reasm_slot {
 			uint64_t	capcode;
 			int		msg_num;	/* N field (0-63) */
 			int		r_flag;		/* R field from initial fragment */
@@ -946,18 +920,18 @@ typedef struct flex {
 			int		active;		/* 1 = in progress */
 		} reasm[FLEX_RX_POLARITIES][FLEX_REASM_SLOTS];
 
-		/* Subframe combining state (Req 15-16).
-		 * Per-phase storage for word-level results across repeated subframes.
-		 * Only active when fiw_num_transmissions > 1.
-		 * Key: (cycle, frame%repeat_interval, phase, collapse parameters).
-		 * No message awareness — all 88 words benefit regardless of capcode. */
-		flex_rx_subframe_store_t subframe_store[FLEX_RX_POLARITIES][FLEX_MAX_PHASES];
+		/* Subframes of multiple transmission, FLEX_RX_SUBFRAMES for each phase of each polarity; NULL until it is received */
+		flex_rx_subframe_t	*subframes;
+		uint32_t		stored_frame;	/* number of the last frame, 0-1919 */
+		int			frame_follows;	/* the frame before had a number shortly before the one of this frame */
+		int			collapse_known;
+		int			system_collapse;	/* from block information word 1, 0-7 */
 
 		/* Message history for retransmission detection (Req 17-18).
 		 * Stores recently decoded messages keyed by (capcode, N, vec_type, phase)
 		 * with validation fields (word_count, frag_count, is_long, blocking)
 		 * for duplicate suppression and cross-retransmission word recovery.
-		 * This is a separate structure from the subframe_store — it operates
+		 * This is a separate structure from the subframes — it operates
 		 * at the message layer after parsing, not at the frame/physical layer. */
 		flex_rx_msg_entry_t msg_history[FLEX_RX_POLARITIES][FLEX_RX_MSG_HISTORY_MAX];
 		flex_rx_msg_entry_t *msg_history_match;	/* the stored copy found by the last retransmission check */
@@ -994,6 +968,7 @@ void flex_trigger_ers(flex_t *flex);
 
 /* Frame buffer management */
 int flex_get_next_frame(flex_t *flex);
+int flex_repeats_pending(const flex_t *flex);
 
 /* Scan and loopback support */
 int flex_scan_or_loopback(flex_t *flex);

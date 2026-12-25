@@ -25,6 +25,7 @@
 #include <errno.h>
 #include <inttypes.h>
 #include <signal.h>
+#include <ctype.h>
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <fcntl.h>
@@ -305,6 +306,8 @@ void print_help(const char *arg0)
 	printf("        Multiple transmission count (subframe repeat).\n");
 	printf("        1=single (default), 2/3/4=subframe repeat.\n");
 	printf("        Subframe words: 2x=44, 3x=29, 4x=22. Requires --network.\n");
+	printf("        Requires --collapse. All messages have the same speed (1600, or the one of\n");
+	printf("        --speed) and the same polarity.\n");
 	printf("    --td-collapse <5|6|7>\n");
 	printf("        TD Collapse cycle override for multiple transmission.\n");
 	printf("        Overrides system --collapse for repeat interval calculation.\n");
@@ -426,7 +429,7 @@ void print_help(const char *arg0)
 	printf("        Special: timezone,<code>,,  — show offset for zone code 0-31\n");
 	printf("        Special: sysmsg,<type>,lsb=<target> method=<m>,<message>  — send system message via\n");
 	printf("          Operator Messaging Address.\n");
-	printf("          type: alpha, numeric, special, hex, tone (not secure)\n");
+	printf("          type: alpha, numeric, special, hex (not secure, not tone)\n");
 	printf("          lsb= target audience (name or 0-15, default all):\n");
 	printf("            all(0) home(1) roaming(2) ssid(3) time(4)\n");
 	printf("            ssidchange(14) sysevent(15)\n");
@@ -460,8 +463,6 @@ void print_help(const char *arg0)
 	printf("          sysmsg,alpha,,System maintenance at 03:00 UTC\n");
 	printf("          sysmsg,alpha,lsb=home,Home area update\n");
 	printf("          sysmsg,numeric,,31415926\n");
-	printf("          sysmsg,tone,lsb=ssidchange,\n");
-	printf("          sysmsg,tone,,\n");
 	printf("\n");
 	printf("    Valid capcode ranges:\n");
 	printf("        Short:  %" PRIu64 "–%" PRIu64 " (1 address word, 21-bit d0-d20)\n",
@@ -1314,353 +1315,240 @@ static void parse_fifo_options(const char *opts, int opts_len, flex_page_opts_t 
 	}
 }
 
-/* Process a single FIFO line: capcode,type,options,message */
+/* "status,0,,": log the settings and the groups that are set up */
+static void fifo_status(const flex_t *flex)
+{
+	const flex_msg_t *msg;
+	char td_collapse[16] = "system";
+	int pol, s, m, any = 0, queue = 0;
+
+	for (msg = flex->msg_list; msg; msg = msg->next)
+		queue++;
+	if (flex->td_collapse >= 0)
+		snprintf(td_collapse, sizeof(td_collapse), "%d", flex->td_collapse);
+	LOGP(DFLEX, LOGL_NOTICE,
+	     "FIFO: System status: collapse=%d num_tx=%d td_collapse=%s queue=%d last=C%u/F%u\n",
+	     flex->collapse, flex->num_transmissions, td_collapse, queue,
+	     flex->sched_last_cycle, flex->sched_last_frame);
+
+	LOGP(DFLEX, LOGL_NOTICE, "FIFO: Temp group assignments (16 slots):\n");
+	for (pol = 0; pol < FLEX_RX_POLARITIES; pol++) {
+		for (s = 0; s < FLEX_TEMP_ADDR_SLOTS; s++) {
+			if (!flex->rx.temp_addr_map[pol][s].active || flex->rx.temp_addr_map[pol][s].count <= 0)
+				continue;
+			LOGP(DFLEX, LOGL_NOTICE,
+			     "  group=%d members=%d target_frame=%u setup=C%u/F%u:",
+			     s, flex->rx.temp_addr_map[pol][s].count,
+			     flex->rx.temp_addr_map[pol][s].target_frame,
+			     flex->rx.temp_addr_map[pol][s].setup_cycle,
+			     flex->rx.temp_addr_map[pol][s].setup_frame);
+			for (m = 0; m < flex->rx.temp_addr_map[pol][s].count; m++)
+				LOGP(DFLEX, LOGL_NOTICE,
+				     " %" PRIu64,
+				     flex->rx.temp_addr_map[pol][s].capcodes[m]);
+			LOGP(DFLEX, LOGL_NOTICE, "\n");
+			any = 1;
+		}
+	}
+	if (!any)
+		LOGP(DFLEX, LOGL_NOTICE, "  (no active RX assignments)\n");
+
+	any = 0;
+	LOGP(DFLEX, LOGL_NOTICE, "FIFO: TX temp group slots (16 slots of each polarity):\n");
+	for (pol = 0; pol < FLEX_TX_POLARITIES; pol++) {
+		for (s = 0; s < FLEX_TEMP_ADDR_SLOTS; s++) {
+			if (flex->tx_pol[pol].tx_temp[s].state == FLEX_TG_FREE)
+				continue;
+			LOGP(DFLEX, LOGL_NOTICE,
+			     "  slot=%d polarity=%s state=%s frame=%u members=%d:",
+			     s, (pol == FLEX_POL_INVERTED) ? "inverted" : "normal",
+			     (flex->tx_pol[pol].tx_temp[s].state == FLEX_TG_SETUP) ? "SETUP" : "DELIVERY",
+			     flex->tx_pol[pol].tx_temp[s].target_frame,
+			     flex->tx_pol[pol].tx_temp[s].count);
+			for (m = 0; m < flex->tx_pol[pol].tx_temp[s].count; m++)
+				LOGP(DFLEX, LOGL_NOTICE,
+				     " %" PRIu64, flex->tx_pol[pol].tx_temp[s].capcodes[m]);
+			LOGP(DFLEX, LOGL_NOTICE, "\n");
+			any = 1;
+		}
+	}
+	if (!any)
+		LOGP(DFLEX, LOGL_NOTICE, "  (no active TX slots)\n");
+}
+
+/* "timezone,<code>,,": log the offset of a zone code (0-31), or of all with the code "0", "list" or none */
+static void fifo_timezone(const char *zone)
+{
+	char text[20];
+	uint32_t i;
+	int code;
+
+	if (zone[0] == '\0' || !strcmp(zone, "0") || !strcasecmp(zone, "list")) {
+		LOGP(DFLEX, LOGL_NOTICE, "FIFO: Timezone conversion table (32 entries, 5-bit Z4..Z0):\n");
+		for (i = 0; i < FLEX_TZ_ENTRIES; i++) {
+			if (i == FLEX_TZ_RESERVED)
+				LOGP(DFLEX, LOGL_NOTICE, "  zone=%2u (reserved)\n", i);
+			else
+				LOGP(DFLEX, LOGL_NOTICE, "  zone=%2u %s\n", i, flex_tz_format(flex_tz_table[i], text, sizeof(text)));
+		}
+		return;
+	}
+
+	code = atoi(zone);
+	if (code < 0 || code >= (int)FLEX_TZ_ENTRIES)
+		LOGP(DFLEX, LOGL_ERROR, "FIFO: timezone code %d out of range (0-31).\n", code);
+	else if (code == (int)FLEX_TZ_RESERVED)
+		LOGP(DFLEX, LOGL_NOTICE, "FIFO: timezone zone=%d (reserved).\n", code);
+	else
+		LOGP(DFLEX, LOGL_NOTICE, "FIFO: timezone zone=%d %s (%+d min)\n",
+		     code, flex_tz_format(flex_tz_table[code], text, sizeof(text)), flex_tz_table[code]);
+}
+
+/* The type of a system message.  Returns 0, or -1 if it is not allowed. */
+static int sysmsg_type(const char *name, enum flex_msg_type *type)
+{
+	static const struct { const char *name; enum flex_msg_type type; } types[] = {
+		{ "alpha", FLEX_MSG_TYPE_ALPHA },
+		{ "numeric", FLEX_MSG_TYPE_NUMERIC },
+		{ "special", FLEX_MSG_TYPE_SPECIAL_NUM },
+		{ "hex", FLEX_MSG_TYPE_HEX },
+		{ "tone", FLEX_MSG_TYPE_TONE },	/* flex_page_system() refuses it with the reason */
+	};
+	size_t i;
+
+	if (!name[0] || strlen(name) >= 32) {
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "FIFO: sysmsg requires type. Format: sysmsg,<type>,lsb=<target>,<message>\n"
+		     "  Types: alpha, numeric, special, hex\n"
+		     "  lsb: all(0) home(1) roaming(2) ssid(3) time(4) ssidchange(14) sysevent(15)\n");
+		return -1;
+	}
+	for (i = 0; i < sizeof(types) / sizeof(types[0]); i++) {
+		if (!strcasecmp(name, types[i].name)) {
+			*type = types[i].type;
+			return 0;
+		}
+	}
+	if (!strcasecmp(name, "secure"))
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "FIFO: sysmsg type=secure rejected — "
+		     "Secure vectors not allowed for system messages (§3.9.2).\n");
+	else
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "FIFO: sysmsg invalid type '%s' — "
+		     "use alpha, numeric, special or hex.\n", name);
+	return -1;
+}
+
+/* The audience of a system message: a name or the last 4 bits of the Operator Messaging Address */
+static int sysmsg_audience(const char *value)
+{
+	static const struct { const char *name; int lsb; } names[] = {
+		{ "all", FLEX_OPER_MSG_ALL_PAGERS },
+		{ "home", FLEX_OPER_MSG_HOME },
+		{ "roaming", FLEX_OPER_MSG_ROAMING },
+		{ "ssid", FLEX_OPER_MSG_SSID },
+		{ "time", FLEX_OPER_MSG_TIME },
+		{ "ssidchange", FLEX_OPER_MSG_SSID_CHANGE },
+		{ "sysevent", FLEX_OPER_MSG_SYS_EVENT },
+	};
+	size_t length = strcspn(value, " "), i;
+
+	for (i = 0; i < sizeof(names) / sizeof(names[0]); i++) {
+		if (strlen(names[i].name) == length && !strncasecmp(value, names[i].name, length))
+			return names[i].lsb;
+	}
+	return atoi(value);
+}
+
+/* "sysmsg,<type>,lsb=<audience> method=<a|b|c>,<message>": send a system message */
+static void fifo_sysmsg(const char *type_name, const char *options, const char *msg, int msg_length)
+{
+	const char *value;
+	enum flex_msg_type type;
+	int lsb = FLEX_OPER_MSG_ALL_PAGERS;
+	char method = 'b', why[256];
+
+	if (sysmsg_type(type_name, &type) < 0)
+		return;
+	value = strstr(options, "lsb=");
+	if (value)
+		lsb = sysmsg_audience(value + 4);
+	value = strstr(options, "method=");
+	if (value) {
+		method = tolower((unsigned char)value[7]);
+		if (method < 'a' || method > 'c') {
+			LOGP(DFLEX, LOGL_NOTICE,
+			     "FIFO: sysmsg invalid method='%c'"
+			     " — use a, b, or c.\n", value[7]);
+			return;
+		}
+	}
+	if (flex_page_system(lsb, type, method, msg, msg_length, why, sizeof(why)) < 0)
+		LOGP(DFLEX, LOGL_NOTICE, "FIFO: %s.\n", why);
+}
+
+/* A line of the message FIFO: capcode,type,options,message.  Commands have their name in place of the capcode. */
 static void fifo_process_line(const char *text, int text_length)
 {
-	char capcode_string[text_length + 1];
-	char type_string[text_length + 1];
+	flex_t *flex = (flex_t *)sender_head;
+	char line[text_length + 1];
 	char msg_buf[text_length * 4 + 1];	/* Kanji: 4 hex digits a byte at most */
-	char why[256];
+	char *field[4], why[256];
 	flex_page_opts_t opts;
-	int message_length = 0, rc;
-	int j;
-	int comma_count = 0;
-	int comma1 = -1, comma2 = -1, comma3 = -1;
+	int message_length = 0, rc, i;
 
 	if (!tx) {
 		LOGP(DFLEX, LOGL_ERROR, "Failed to send message, transmitter is not enabled!\n");
 		return;
 	}
 
-	/* Count commas and record positions */
-	for (j = 0; j < text_length; j++) {
-		if (text[j] == ',') {
-			comma_count++;
-			if (comma_count == 1)
-				comma1 = j;
-			else if (comma_count == 2)
-				comma2 = j;
-			else if (comma_count == 3) {
-				comma3 = j;
-				break; /* stop at third comma */
-			}
-		}
-	}
-
-	if (comma_count < 3) {
-		LOGP(DFLEX, LOGL_NOTICE, "Given message MUST be in the format: capcode,type,options,message\n");
-		return;
-	}
-
-	/* Extract capcode field (before first comma) */
-	memcpy(capcode_string, text, comma1);
-	capcode_string[comma1] = '\0';
-
-	/* === ERS command: "ers,0,," ===
-	 * Triggers an Emergency Re-Synchronization burst.
-	 * Format: ers,0,,
-	 * Duration is calculated from collapse value (ERS cycles).
-	 *
-	 * Polarity is irrelevant for ERS: each cycle is BS+Ar+BS_inv+Ar_inv,
-	 * so inverting all bits (= flipping polarity) just shifts the
-	 * continuous stream by half a cycle.  Pagers of either polarity
-	 * will detect the re-sync pattern. */
-	if (!strcasecmp(capcode_string, "ers")) {
-		flex_t *flex = (flex_t *)sender_head;
-
-		if (!flex) {
-			LOGP(DFLEX, LOGL_ERROR, "No transmitter instance for ERS command.\n");
+	/* The message may have commas, the fields before it not */
+	memcpy(line, text, text_length);
+	line[text_length] = '\0';
+	field[0] = line;
+	for (i = 1; i < 4; i++) {
+		field[i] = memchr(field[i - 1], ',', line + text_length - field[i - 1]);
+		if (!field[i]) {
+			LOGP(DFLEX, LOGL_NOTICE, "Given message MUST be in the format: capcode,type,options,message\n");
 			return;
 		}
+		*field[i]++ = '\0';
+	}
 
+	if (!strcasecmp(field[0], "timezone")) {
+		fifo_timezone(field[1]);
+		return;
+	}
+	if (!strcasecmp(field[0], "ers") || !strcasecmp(field[0], "status") || !strcasecmp(field[0], "sysmsg")) {
+		if (!flex) {
+			LOGP(DFLEX, LOGL_ERROR, "No transmitter instance for %s command.\n", field[0]);
+			return;
+		}
+	}
+	if (!strcasecmp(field[0], "ers")) {
 		LOGP(DFLEX, LOGL_INFO, "FIFO: ERS command.\n");
 		flex_trigger_ers(flex);
 		return;
 	}
-
-	/* === Status command: "status,0,," ===
-	 * Dumps current temporary group assignments (persistent across frames).
-	 * Assignments persist until group message delivery completes or
-	 * 128-frame timeout (~2 minutes).
-	 * 16 group slots, each can have multiple members. */
-	if (!strcasecmp(capcode_string, "status")) {
-		flex_t *flex = (flex_t *)sender_head;
-		int pol, s, m, any = 0;
-
-		if (!flex) {
-			LOGP(DFLEX, LOGL_ERROR, "No instance for status command.\n");
-			return;
-		}
-
-		/* System config summary */
-		{
-			flex_msg_t *qm;
-			int q_total = 0;
-			for (qm = flex->msg_list; qm; qm = qm->next)
-				q_total++;
-			LOGP(DFLEX, LOGL_NOTICE,
-			     "FIFO: System status: collapse=%d num_tx=%d td_collapse=%s queue=%d last=C%u/F%u\n",
-			     flex->collapse,
-			     flex->num_transmissions,
-			     flex->td_collapse >= 0 ?
-			       (flex->td_collapse == 5 ? "5" :
-			        flex->td_collapse == 6 ? "6" : "7") :
-			       "system",
-			     q_total,
-			     flex->sched_last_cycle, flex->sched_last_frame);
-		}
-
-		LOGP(DFLEX, LOGL_NOTICE, "FIFO: Temp group assignments (16 slots):\n");
-		for (pol = 0; pol < FLEX_RX_POLARITIES; pol++) {
-			for (s = 0; s < FLEX_TEMP_ADDR_SLOTS; s++) {
-				if (!flex->rx.temp_addr_map[pol][s].active)
-					continue;
-				int cnt = flex->rx.temp_addr_map[pol][s].count;
-				if (cnt > 0) {
-					LOGP(DFLEX, LOGL_NOTICE,
-					     "  group=%d members=%d target_frame=%u setup=C%u/F%u:",
-					     s, cnt,
-					     flex->rx.temp_addr_map[pol][s].target_frame,
-					     flex->rx.temp_addr_map[pol][s].setup_cycle,
-					     flex->rx.temp_addr_map[pol][s].setup_frame);
-					for (m = 0; m < cnt; m++)
-						LOGP(DFLEX, LOGL_NOTICE,
-						     " %" PRIu64,
-						     flex->rx.temp_addr_map[pol][s].capcodes[m]);
-					LOGP(DFLEX, LOGL_NOTICE, "\n");
-					any = 1;
-				}
-			}
-		}
-		if (!any)
-			LOGP(DFLEX, LOGL_NOTICE, "  (no active RX assignments)\n");
-
-		/* TX temp group slots */
-		any = 0;
-		LOGP(DFLEX, LOGL_NOTICE, "FIFO: TX temp group slots (16 slots of each polarity):\n");
-		for (pol = 0; pol < FLEX_TX_POLARITIES; pol++) {
-			for (s = 0; s < FLEX_TEMP_ADDR_SLOTS; s++) {
-				const char *state = "SETUP";
-
-				if (flex->tx_pol[pol].tx_temp[s].state == FLEX_TG_FREE)
-					continue;
-				if (flex->tx_pol[pol].tx_temp[s].state != FLEX_TG_SETUP)
-					state = "DELIVERY";
-				LOGP(DFLEX, LOGL_NOTICE,
-				     "  slot=%d polarity=%s state=%s frame=%u members=%d:",
-				     s, (pol == FLEX_POL_INVERTED) ? "inverted" : "normal", state,
-				     flex->tx_pol[pol].tx_temp[s].target_frame,
-				     flex->tx_pol[pol].tx_temp[s].count);
-				for (m = 0; m < flex->tx_pol[pol].tx_temp[s].count; m++)
-					LOGP(DFLEX, LOGL_NOTICE,
-					     " %" PRIu64, flex->tx_pol[pol].tx_temp[s].capcodes[m]);
-				LOGP(DFLEX, LOGL_NOTICE, "\n");
-				any = 1;
-			}
-		}
-		if (!any)
-			LOGP(DFLEX, LOGL_NOTICE, "  (no active TX slots)\n");
+	if (!strcasecmp(field[0], "status")) {
+		fifo_status(flex);
 		return;
 	}
 
-	/* === Timezone command: "timezone,0,," or "timezone,<code>,," ===
-	 * Dumps the 32-entry timezone conversion table, or shows
-	 * the offset for a specific 5-bit zone code (0-31). */
-	if (!strcasecmp(capcode_string, "timezone")) {
-		int tlen = comma2 - comma1 - 1;
-		char tbuf[16];
-		memcpy(tbuf, text + comma1 + 1, tlen < (int)sizeof(tbuf) - 1 ? tlen : (int)sizeof(tbuf) - 1);
-		tbuf[tlen < (int)sizeof(tbuf) - 1 ? tlen : (int)sizeof(tbuf) - 1] = '\0';
-
-		if (tbuf[0] == '\0' || !strcmp(tbuf, "0") || !strcasecmp(tbuf, "list")) {
-			/* Dump full table */
-			char fmtbuf[20];
-			uint32_t i;
-			LOGP(DFLEX, LOGL_NOTICE, "FIFO: Timezone conversion table (32 entries, 5-bit Z4..Z0):\n");
-			for (i = 0; i < FLEX_TZ_ENTRIES; i++) {
-				if (i == FLEX_TZ_RESERVED) {
-					LOGP(DFLEX, LOGL_NOTICE, "  zone=%2u (reserved)\n", i);
-				} else {
-					LOGP(DFLEX, LOGL_NOTICE, "  zone=%2u %s\n",
-					     i, flex_tz_format(flex_tz_table[i], fmtbuf, sizeof(fmtbuf)));
-				}
-			}
-		} else {
-			/* Show specific zone code */
-			int code = atoi(tbuf);
-			if (code < 0 || code >= (int)FLEX_TZ_ENTRIES) {
-				LOGP(DFLEX, LOGL_ERROR, "FIFO: timezone code %d out of range (0-31).\n", code);
-			} else if (code == (int)FLEX_TZ_RESERVED) {
-				LOGP(DFLEX, LOGL_NOTICE, "FIFO: timezone zone=%d (reserved).\n", code);
-			} else {
-				char fmtbuf[20];
-				LOGP(DFLEX, LOGL_NOTICE, "FIFO: timezone zone=%d %s (%+d min)\n",
-				     code,
-				     flex_tz_format(flex_tz_table[code], fmtbuf, sizeof(fmtbuf)),
-				     flex_tz_table[code]);
-			}
-		}
+	if (field[3] < line + text_length)
+		message_length = flex_scan_message(field[3], line + text_length - field[3], msg_buf, sizeof(msg_buf));
+	if (!strcasecmp(field[0], "sysmsg")) {
+		fifo_sysmsg(field[1], field[2], msg_buf, message_length);
 		return;
 	}
 
-	/* === System Message command: "sysmsg,<type>,lsb=<N> method=<m>,<message>" ===
-	 * Sends a system message via Operator Messaging Address
-	 * (capcode derived from FLEX_ADDR_OPER_MSG_MIN + LSB).
-	 *
-	 * Follows standard FIFO convention: capcode,type,options,message.
-	 * "sysmsg" replaces the capcode field; the type field selects the
-	 * message encoding (alpha, numeric, hex, etc.); lsb= in options
-	 * selects the operator address sub-type (0-15); method= selects
-	 * the transmission method per §3.9.2 Fig. 3.7.2-2.
-	 *
-	 * LSB values (§3.8.2.4 Table 3.8.2.4-1):
-	 *   0 = all pagers    1 = home area    2 = roaming    3 = SSID
-	 *   4 = time related  5-13 = reserved  14 = SSIDChange  15 = SysEvent
-	 *
-	 * Method (§3.9.2, Fig. 3.7.2-2):
-	 *   a = BIW101 only — no operator address, vector at end of VF
-	 *   b = BIW101 + Operator Messaging Address (default)
-	 *   c = Operator Messaging Address only — no BIW101
-	 *
-	 * Secure (V=000) is rejected per §3.9.2: "all Vector types are
-	 * valid except the Secure Vector."
-	 *
-	 * Examples:
-	 *   sysmsg,alpha,,System maintenance at 03:00 UTC
-	 *   sysmsg,alpha,lsb=home,Home area update
-	 *   sysmsg,alpha,lsb=all method=c,Legacy mode test
-	 *   sysmsg,numeric,,31415926
-	 *   sysmsg,tone,lsb=ssidchange,
-	 *
-	 * Note: Tone-Only Addresses cannot be transmitted in frames
-	 * used for transmitting System Messages. */
-	if (!strcasecmp(capcode_string, "sysmsg")) {
-		flex_t *flex = (flex_t *)sender_head;
-		int lsb = 0; /* default: all pagers */
-		char method = 'b'; /* default: BIW101 + Operator Messaging Address */
-		enum flex_msg_type smtype;
-
-		if (!flex) {
-			LOGP(DFLEX, LOGL_ERROR, "No transmitter instance for sysmsg command.\n");
-			return;
-		}
-
-		/* Parse type from the type field (between 1st and 2nd comma) */
-		{
-			int tlen = comma2 - comma1 - 1;
-			char tbuf[32];
-			if (tlen <= 0 || tlen >= (int)sizeof(tbuf)) {
-				LOGP(DFLEX, LOGL_NOTICE,
-				     "FIFO: sysmsg requires type. Format: sysmsg,<type>,lsb=<target>,<message>\n"
-				     "  Types: alpha, numeric, special, hex, tone\n"
-				     "  lsb: all(0) home(1) roaming(2) ssid(3) time(4) ssidchange(14) sysevent(15)\n");
-				return;
-			}
-			memcpy(tbuf, text + comma1 + 1, tlen);
-			tbuf[tlen] = '\0';
-
-			if (!strcasecmp(tbuf, "alpha"))
-				smtype = FLEX_MSG_TYPE_ALPHA;
-			else if (!strcasecmp(tbuf, "numeric"))
-				smtype = FLEX_MSG_TYPE_NUMERIC;
-			else if (!strcasecmp(tbuf, "special"))
-				smtype = FLEX_MSG_TYPE_SPECIAL_NUM;
-			else if (!strcasecmp(tbuf, "hex"))
-				smtype = FLEX_MSG_TYPE_HEX;
-			else if (!strcasecmp(tbuf, "tone"))
-				smtype = FLEX_MSG_TYPE_TONE;
-			else if (!strcasecmp(tbuf, "secure")) {
-				LOGP(DFLEX, LOGL_NOTICE,
-				     "FIFO: sysmsg type=secure rejected — "
-				     "Secure vectors not allowed for system messages (§3.9.2).\n");
-				return;
-			} else {
-				LOGP(DFLEX, LOGL_NOTICE,
-				     "FIFO: sysmsg invalid type '%s' — "
-				     "use alpha, numeric, special, hex, or tone.\n", tbuf);
-				return;
-			}
-		}
-
-		/* Parse lsb= from options field (between 2nd and 3rd comma).
-		 * Accepts numeric (0-15) or human-readable names:
-		 *   all, home, roaming, ssid, time, ssidchange, sysevent */
-		{
-			int olen = comma3 - comma2 - 1;
-			if (olen > 0) {
-				char obuf[64];
-				int ol = olen < (int)sizeof(obuf) - 1 ? olen : (int)sizeof(obuf) - 1;
-				memcpy(obuf, text + comma2 + 1, ol);
-				obuf[ol] = '\0';
-				char *lp = strstr(obuf, "lsb=");
-				if (lp) {
-					char *lv = lp + 4;
-					char *le = lv;
-					while (*le && *le != ' ') le++;
-					char saved = *le;
-					*le = '\0';
-					if (!strcasecmp(lv, "all"))
-						lsb = FLEX_OPER_MSG_ALL_PAGERS;
-					else if (!strcasecmp(lv, "home"))
-						lsb = FLEX_OPER_MSG_HOME;
-					else if (!strcasecmp(lv, "roaming"))
-						lsb = FLEX_OPER_MSG_ROAMING;
-					else if (!strcasecmp(lv, "ssid"))
-						lsb = FLEX_OPER_MSG_SSID;
-					else if (!strcasecmp(lv, "time"))
-						lsb = FLEX_OPER_MSG_TIME;
-					else if (!strcasecmp(lv, "ssidchange"))
-						lsb = FLEX_OPER_MSG_SSID_CHANGE;
-					else if (!strcasecmp(lv, "sysevent"))
-						lsb = FLEX_OPER_MSG_SYS_EVENT;
-					else
-						lsb = atoi(lv);
-					*le = saved;
-				}
-				/* method= transmission method (a/b/c) */
-				char *mp = strstr(obuf, "method=");
-				if (mp) {
-					char mv = mp[7];
-					if (mv == 'a' || mv == 'A')
-						method = 'a';
-					else if (mv == 'b' || mv == 'B')
-						method = 'b';
-					else if (mv == 'c' || mv == 'C')
-						method = 'c';
-					else {
-						LOGP(DFLEX, LOGL_NOTICE,
-						     "FIFO: sysmsg invalid method='%c'"
-						     " — use a, b, or c.\n", mv);
-						return;
-					}
-				}
-			}
-		}
-
-		/* Extract message payload (after third comma) */
-		if (comma3 + 1 < text_length) {
-			message_length = flex_scan_message(text + comma3 + 1,
-							   text_length - comma3 - 1,
-							   msg_buf, sizeof(msg_buf));
-		}
-
-		if (flex_page_system(lsb, smtype, method, msg_buf, message_length, why, sizeof(why)) < 0)
-			LOGP(DFLEX, LOGL_NOTICE, "FIFO: %s.\n", why);
-		return;
-	}
-
-	/* type, options and message */
-	memcpy(type_string, text + comma1 + 1, comma2 - comma1 - 1);
-	type_string[comma2 - comma1 - 1] = '\0';
-	parse_fifo_options(text + comma2 + 1, comma3 - comma2 - 1, &opts);
-	if (comma3 + 1 < text_length)
-		message_length = flex_scan_message(text + comma3 + 1, text_length - comma3 - 1, msg_buf, sizeof(msg_buf));
-
+	parse_fifo_options(field[2], (int)strlen(field[2]), &opts);
 	/* "tempgroup:<capcode> <capcode> ..." */
-	if (!strncmp(capcode_string, "tempgroup:", 10))
-		rc = flex_page_group(capcode_string + 10, type_string, &opts, msg_buf, message_length, why, sizeof(why));
+	if (!strncmp(field[0], "tempgroup:", 10))
+		rc = flex_page_group(field[0] + 10, field[1], &opts, msg_buf, message_length, why, sizeof(why));
 	else
-		rc = flex_page(capcode_string, type_string, &opts, msg_buf, message_length, why, sizeof(why));
+		rc = flex_page(field[0], field[1], &opts, msg_buf, message_length, why, sizeof(why));
 	if (rc < 0)
 		LOGP(DFLEX, LOGL_NOTICE, "FIFO: %s.\n", why);
 }
@@ -1729,7 +1617,7 @@ static void myhandler(void)
 		for (s = sender_head; s; s = s->next) {
 			flex_t *f = (flex_t *)s;
 
-			if (f->tx && (f->msg_list || (!f->network_mode && f->state != FLEX_STATE_IDLE)))
+			if (f->tx && (f->msg_list || flex_repeats_pending(f) || (!f->network_mode && f->state != FLEX_STATE_IDLE)))
 				idle = 0;
 		}
 		if (msg_fifo_batch_end(&msg_fifo, idle, 2.0 * 1.875))
@@ -1780,6 +1668,215 @@ static void myhandler(void)
 	}
 }
 
+
+/* Check the options against each other, and set those that follow from others.  Returns negative if they cannot be used. */
+static int check_options(void)
+{
+	/* no TX, no scanning */
+	if (!tx && scan_to > scan_from) {
+		fprintf(stderr, "You need to enable TX, in order to scan.\n");
+		return -EINVAL;
+	}
+
+	/* --oneshot conflicts with --network and scan */
+	if (oneshot && network_mode) {
+		fprintf(stderr, "--oneshot and --network are mutually exclusive.\n");
+		return -EINVAL;
+	}
+	if (oneshot && scan_to > scan_from) {
+		fprintf(stderr, "--oneshot and --scan are mutually exclusive.\n");
+		return -EINVAL;
+	}
+
+	/* scan mode: default to short numeric if user didn't specify -y */
+	if (scan_to > scan_from && !msg_type_given)
+		msg_type = FLEX_MSG_TYPE_SHORT;
+
+	/* scan mode: imply --network for continuous operation */
+	if (scan_to > scan_from)
+		network_mode = 1;
+
+	/* STD-43A option validation */
+	if (collapse > 0 && !network_mode) {
+		fprintf(stderr, "Warning: --collapse is only meaningful in network mode, setting collapse=0.\n");
+		collapse = 0;
+	}
+	if (num_transmissions > 1 && !network_mode) {
+		fprintf(stderr, "Warning: --num-transmissions > 1 requires --network, setting to 1.\n");
+		num_transmissions = 1;
+	}
+	if (num_transmissions > 1 && collapse <= 0) {
+		fprintf(stderr, "Warning: --num-transmissions > 1 requires --collapse > 0, setting to 1.\n");
+		num_transmissions = 1;
+	}
+	if (num_transmissions > 1) {
+		/* All copies of a message have the same speed and polarity */
+		if (fixed_speed < 0) {
+			fixed_speed = 1600;
+			fixed_mod_type = FLEX_MOD_2FSK;
+		}
+		if (fixed_polarity == 0.0)
+			fixed_polarity = (polarity != 0.0) ? polarity : FLEX_DEFAULT_POLARITY;
+	}
+	if (td_collapse >= 0 && (td_collapse < 5 || td_collapse > 7)) {
+		fprintf(stderr, "Error: --td-collapse must be 5, 6, or 7.\n");
+		return -EINVAL;
+	}
+	if (td_collapse >= 0 && td_collapse <= collapse) {
+		fprintf(stderr, "Error: --td-collapse (%d) must be > --collapse (%d).\n",
+			td_collapse, collapse);
+		return -EINVAL;
+	}
+	if (roaming_enabled && !biw_ssid1_enabled && !biw_ssid2_enabled) {
+		fprintf(stderr, "Warning: --roaming requires --biw-ssid1 and --biw-ssid2 to be useful.\n");
+	}
+	if (roaming_enabled && !biw_ssid1_enabled) {
+		fprintf(stderr, "Warning: --roaming without --biw-ssid1 — SSID1 will not be transmitted.\n");
+	}
+	if (roaming_enabled && !biw_ssid2_enabled) {
+		fprintf(stderr, "Warning: --roaming without --biw-ssid2 — SSID2 will not be transmitted.\n");
+	}
+	if (biw_datetime_enabled && !biw_sysinfo_enabled && biw_time_mode == 0) {
+		fprintf(stderr, "Error: --biw-datetime in standard mode requires --biw-sysinfo (pager needs timezone to set clock).\n");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+
+/* Create the transceiver of a channel with the settings of the network */
+static int create_channel(int index)
+{
+	double frequency = atof(kanal[index]) * 1e6;
+	sender_t *sender;
+	flex_t *flex;
+	int rc;
+
+	rc = flex_create(kanal[index], frequency, dsp_device[index], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, deviation, polarity, msg_type, (scan_to > scan_from) ? "" : message, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback);
+	if (rc < 0) {
+		fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
+		return rc;
+	}
+	/* the new one is the last of the list */
+	for (sender = sender_head; sender->next; sender = sender->next)
+		;
+	flex = (flex_t *)sender;
+	flex->network_mode = network_mode;
+	flex->collapse = collapse;
+	flex->fixed_speed = fixed_speed;
+	flex->fixed_mod_type = fixed_mod_type;
+	flex->fixed_polarity = fixed_polarity;
+	flex->lpf_enabled = lpf_enabled;
+	flex->ers_cycles_override = ers_cycles_override;
+	flex->no_ers = no_ers;
+	flex->default_polarity = polarity;
+	flex->default_phase = default_phase;
+	flex->default_blocking_length = default_blocking_length;
+	if (wav_test)
+		flex->wav_test_mode = 1;
+	flex->quit_after_tx = oneshot || wav_test;
+	flex->roaming_active = roaming_enabled;
+	flex->biw_datetime_enabled = biw_datetime_enabled;
+	flex->biw_time_offset = biw_time_offset;
+	flex->biw_retro_time = biw_retro_time;
+	flex->biw_sysinfo_enabled = biw_sysinfo_enabled;
+	flex->biw_tz_code = biw_tz_code;
+	flex->biw_dst = biw_dst;
+	flex->biw_ext_sec = biw_ext_sec;
+	flex->biw_time_mode = biw_time_mode;
+	flex->biw_sysinfo_auto = biw_sysinfo_auto;
+	flex->biw_ssid1_enabled = biw_ssid1_enabled;
+	flex->ssid1_local_id = ssid1_local_id;
+	flex->ssid1_coverage_id = ssid1_coverage_id;
+	flex->biw_ssid2_enabled = biw_ssid2_enabled;
+	flex->ssid2_country_code = ssid2_country_code;
+	flex->ssid2_tmf = ssid2_tmf;
+	flex->num_transmissions = num_transmissions;
+	flex->td_collapse = td_collapse;
+	flex->chan_setup_enabled = chan_setup_enabled;
+	flex->hack_nonstandard_decoders = hack_nonstandard_decoders;
+	flex->no_message_numbering = no_message_numbering;
+	flex->max_message_number = max_message_number;
+
+	if (pocsag_mix) {
+		rc = flex_scheduler_parse_pocsag_slots(flex, pocsag_mix);
+		if (rc < 0) {
+			fprintf(stderr, "Failed to parse --pocsag-mix '%s'.\n", pocsag_mix);
+			return rc;
+		}
+		if (num_transmissions > 1 && !flex_scheduler_pocsag_slots_repeat(flex)) {
+			fprintf(stderr, "With --num-transmissions, the frames of --pocsag-mix must be the same in each collapse cycle.\n");
+			return -EINVAL;
+		}
+	}
+	printf("Base station ready, please tune transmitter to %.4f MHz\n", frequency / 1e6);
+	return 0;
+}
+
+/* Send the message of the command line, "capcode,type,options,text", at once */
+static void send_command_line_message(const char *line)
+{
+	sender_t *sender;
+	flex_t *flex;
+
+	fifo_process_line(line, (int)strlen(line));
+	for (sender = sender_head; sender; sender = sender->next) {
+		flex = (flex_t *)sender;
+		if (flex->tx && flex->msg_list) {
+			flex_trigger_ers(flex);
+			LOGP(DFLEX, LOGL_INFO, "One-shot: auto-enqueued from CLI, TX triggered.\n");
+		}
+	}
+}
+
+/* Send one message with the capcode of the command line, with --oneshot-freq on several frequencies */
+static int start_oneshot(const char *capcode)
+{
+	flex_t *flex = (flex_t *)sender_head;
+	const char *type_name = msg_type_given ? flex_msg_type_name(msg_type) : "auto";
+	char line[4096];
+	int len;
+
+	if (!flex || !flex->tx) {
+		fprintf(stderr, "--oneshot requires a transmitter instance.\n");
+		return -EINVAL;
+	}
+	if (!capcode[0]) {
+		fprintf(stderr, "--oneshot requires a capcode as positional argument.\n");
+		return -EINVAL;
+	}
+	oneshot_station_id = capcode;
+	oneshot_freq_current = (oneshot_freq_start == 0.0) ? atof(kanal[0]) * 1e6 : oneshot_freq_start;
+
+	len = snprintf(line, sizeof(line), "%s,%s,,%s", capcode, type_name, message);
+	if (len > 0 && len < (int)sizeof(line))
+		fifo_process_line(line, len);
+	if (!flex->msg_list) {
+		fprintf(stderr, "--oneshot: failed to enqueue message.\n");
+		return -EINVAL;
+	}
+	if (fixed_speed > 0) {
+		flex->msg_list->speed = fixed_speed;
+		flex->msg_list->modulation_type = fixed_mod_type;
+	}
+	LOGP(DFLEX, LOGL_INFO, "One-shot: capcode=%s type=%s speed=%d message=\"%s\"\n", capcode, type_name, flex->msg_list->speed, message);
+	if (oneshot_freq_step > 0)
+		LOGP(DFLEX, LOGL_INFO, "One-shot sweep: %.4f -> %.4f MHz, step %.0f kHz\n",
+		     oneshot_freq_start / 1e6, oneshot_freq_stop / 1e6, oneshot_freq_step / 1e3);
+	return 0;
+}
+
+/* The signal USR1 dumps the state of the scheduler */
+static void install_dump_signal(void)
+{
+	struct sigaction sa;
+
+	memset(&sa, 0, sizeof(sa));
+	sa.sa_handler = sigusr1_handler;
+	sigemptyset(&sa.sa_mask);
+	sa.sa_flags = SA_RESTART;
+	sigaction(SIGUSR1, &sa, NULL);
+}
 
 int main(int argc, char *argv[])
 {
@@ -1846,65 +1943,8 @@ int main(int argc, char *argv[])
 	/* the SDR opens what is used */
 	main_mobile_set_directions(tx, rx);
 
-	/* no TX, no scanning */
-	if (!tx && scan_to > scan_from) {
-		fprintf(stderr, "You need to enable TX, in order to scan.\n");
+	if (check_options() < 0)
 		goto fail;
-	}
-
-	/* --oneshot conflicts with --network and scan */
-	if (oneshot && network_mode) {
-		fprintf(stderr, "--oneshot and --network are mutually exclusive.\n");
-		goto fail;
-	}
-	if (oneshot && scan_to > scan_from) {
-		fprintf(stderr, "--oneshot and --scan are mutually exclusive.\n");
-		goto fail;
-	}
-
-	/* scan mode: default to short numeric if user didn't specify -y */
-	if (scan_to > scan_from && !msg_type_given)
-		msg_type = FLEX_MSG_TYPE_SHORT;
-
-	/* scan mode: imply --network for continuous operation */
-	if (scan_to > scan_from)
-		network_mode = 1;
-
-	/* STD-43A option validation */
-	if (collapse > 0 && !network_mode) {
-		fprintf(stderr, "Warning: --collapse is only meaningful in network mode, setting collapse=0.\n");
-		collapse = 0;
-	}
-	if (num_transmissions > 1 && !network_mode) {
-		fprintf(stderr, "Warning: --num-transmissions > 1 requires --network, setting to 1.\n");
-		num_transmissions = 1;
-	}
-	if (num_transmissions > 1 && collapse <= 0) {
-		fprintf(stderr, "Warning: --num-transmissions > 1 requires --collapse > 0, setting to 1.\n");
-		num_transmissions = 1;
-	}
-	if (td_collapse >= 0 && (td_collapse < 5 || td_collapse > 7)) {
-		fprintf(stderr, "Error: --td-collapse must be 5, 6, or 7.\n");
-		return -EINVAL;
-	}
-	if (td_collapse >= 0 && td_collapse <= collapse) {
-		fprintf(stderr, "Error: --td-collapse (%d) must be > --collapse (%d).\n",
-			td_collapse, collapse);
-		return -EINVAL;
-	}
-	if (roaming_enabled && !biw_ssid1_enabled && !biw_ssid2_enabled) {
-		fprintf(stderr, "Warning: --roaming requires --biw-ssid1 and --biw-ssid2 to be useful.\n");
-	}
-	if (roaming_enabled && !biw_ssid1_enabled) {
-		fprintf(stderr, "Warning: --roaming without --biw-ssid1 — SSID1 will not be transmitted.\n");
-	}
-	if (roaming_enabled && !biw_ssid2_enabled) {
-		fprintf(stderr, "Warning: --roaming without --biw-ssid2 — SSID2 will not be transmitted.\n");
-	}
-	if (biw_datetime_enabled && !biw_sysinfo_enabled && biw_time_mode == 0) {
-		fprintf(stderr, "Error: --biw-datetime in standard mode requires --biw-sysinfo (pager needs timezone to set clock).\n");
-		return -EINVAL;
-	}
 
 	/* the pipe for message send, or the command lines from a file */
 	if (msg_fifo_open(&msg_fifo, msg_send_path, msg_send_file) < 0)
@@ -1916,67 +1956,8 @@ int main(int argc, char *argv[])
 
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {
-		double frequency = atof(kanal[i]) * 1e6;
-		rc = flex_create(kanal[i], frequency, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, deviation, polarity, msg_type, (scan_to > scan_from) ? "" : message, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback);
-		if (rc < 0) {
-			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
+		if (create_channel(i) < 0)
 			goto fail;
-		}
-		/* Set STD-43A compliance config on the just-created instance.
-		 * sender_create() appends to the list, so walk to the tail. */
-		{
-			sender_t *s;
-			flex_t *f;
-			for (s = sender_head; s->next; s = s->next)
-				;
-			f = (flex_t *)s;
-			f->network_mode = network_mode;
-			f->collapse = collapse;
-			f->fixed_speed = fixed_speed;
-			f->fixed_mod_type = fixed_mod_type;
-			f->fixed_polarity = fixed_polarity;
-			f->lpf_enabled = lpf_enabled;
-			f->ers_cycles_override = ers_cycles_override;
-			f->no_ers = no_ers;
-			f->default_polarity = polarity;
-			f->default_phase = default_phase;
-			f->default_blocking_length = default_blocking_length;
-			if (wav_test)
-				f->wav_test_mode = 1;
-			f->quit_after_tx = oneshot || wav_test;
-			f->roaming_active = roaming_enabled;
-			f->biw_datetime_enabled = biw_datetime_enabled;
-			f->biw_time_offset = biw_time_offset;
-			f->biw_retro_time = biw_retro_time;
-			f->biw_sysinfo_enabled = biw_sysinfo_enabled;
-			f->biw_tz_code = biw_tz_code;
-			f->biw_dst = biw_dst;
-			f->biw_ext_sec = biw_ext_sec;
-			f->biw_time_mode = biw_time_mode;
-			f->biw_sysinfo_auto = biw_sysinfo_auto;
-			f->biw_ssid1_enabled = biw_ssid1_enabled;
-			f->ssid1_local_id = ssid1_local_id;
-			f->ssid1_coverage_id = ssid1_coverage_id;
-			f->biw_ssid2_enabled = biw_ssid2_enabled;
-			f->ssid2_country_code = ssid2_country_code;
-			f->ssid2_tmf = ssid2_tmf;
-			f->num_transmissions = num_transmissions;
-			f->td_collapse = td_collapse;
-			f->chan_setup_enabled = chan_setup_enabled;
-			f->hack_nonstandard_decoders = hack_nonstandard_decoders;
-			f->no_message_numbering = no_message_numbering;
-			f->max_message_number = max_message_number;
-
-			/* Parse POCSAG mixing frame slots if specified */
-			if (pocsag_mix) {
-				rc = flex_scheduler_parse_pocsag_slots(f, pocsag_mix);
-				if (rc < 0) {
-					fprintf(stderr, "Failed to parse --pocsag-mix '%s'.\n", pocsag_mix);
-					goto fail;
-				}
-			}
-		}
-		printf("Base station ready, please tune transmitter to %.4f MHz\n", frequency / 1e6);
 	}
 
 	/* Start scanning/loopback after all config is applied */
@@ -1986,85 +1967,12 @@ int main(int argc, char *argv[])
 			flex_scan_or_loopback((flex_t *)s);
 	}
 
-	/* One-shot auto-enqueue: if station_id is provided in
-	 * "capcode,type,,message" format and we're not in network mode,
-	 * parse it as a FIFO line to enqueue the message and trigger
-	 * transmission immediately (no interactive console needed). */
-	if (station_id[0] && !network_mode && !oneshot) {
-		fifo_process_line(station_id, (int)strlen(station_id));
-		{
-			sender_t *s;
-			for (s = sender_head; s; s = s->next) {
-				flex_t *f = (flex_t *)s;
-				if (f->tx && f->msg_list) {
-					flex_trigger_ers(f);
-					LOGP(DFLEX, LOGL_INFO,
-					     "One-shot: auto-enqueued from CLI, TX triggered.\n");
-				}
-			}
-		}
-	}
+	if (station_id[0] && !network_mode && !oneshot)
+		send_command_line_message(station_id);
+	if (oneshot && start_oneshot(station_id) < 0)
+		goto fail;
 
-	/* --oneshot: build message from CLI args and fire immediately */
-	if (oneshot) {
-		flex_t *flex = (flex_t *)sender_head;
-		if (!flex || !flex->tx) {
-			fprintf(stderr, "--oneshot requires a transmitter instance.\n");
-			goto fail;
-		}
-		if (!station_id[0]) {
-			fprintf(stderr, "--oneshot requires a capcode as positional argument.\n");
-			goto fail;
-		}
-		oneshot_station_id = station_id;
-		/* Init sweep frequency from -k if --oneshot-freq not given */
-		if (oneshot_freq_start == 0.0)
-			oneshot_freq_current = atof(kanal[0]) * 1e6;
-		else
-			oneshot_freq_current = oneshot_freq_start;
-		{
-			char fifo_line[4096];
-			int len;
-			const char *type_name = "auto";
-			if (msg_type_given)
-				type_name = flex_msg_type_name(msg_type);
-			len = snprintf(fifo_line, sizeof(fifo_line),
-				       "%s,%s,,%s",
-				       station_id, type_name, message);
-			if (len > 0 && len < (int)sizeof(fifo_line))
-				fifo_process_line(fifo_line, len);
-			if (!flex->msg_list) {
-				fprintf(stderr, "--oneshot: failed to enqueue message.\n");
-				goto fail;
-			}
-			/* Apply --speed if given */
-			if (fixed_speed > 0) {
-				flex->msg_list->speed = fixed_speed;
-				flex->msg_list->modulation_type = fixed_mod_type;
-			}
-			LOGP(DFLEX, LOGL_INFO,
-			     "One-shot: capcode=%s type=%s speed=%d message=\"%s\"\n",
-			     station_id, type_name,
-			     flex->msg_list->speed, message);
-			if (oneshot_freq_step > 0)
-				LOGP(DFLEX, LOGL_INFO,
-				     "One-shot sweep: %.4f -> %.4f MHz, step %.0f kHz\n",
-				     oneshot_freq_start / 1e6,
-				     oneshot_freq_stop / 1e6,
-				     oneshot_freq_step / 1e3);
-		}
-	}
-
-	/* Install SIGUSR1 handler for scheduler dump (persistent, not one-shot).
-	 * Usage: kill -USR1 $(pidof flex)  or  kill -USR1 <pid> */
-	{
-		struct sigaction sa;
-		memset(&sa, 0, sizeof(sa));
-		sa.sa_handler = sigusr1_handler;
-		sigemptyset(&sa.sa_mask);
-		sa.sa_flags = SA_RESTART; /* don't interrupt syscalls */
-		sigaction(SIGUSR1, &sa, NULL);
-	}
+	install_dump_signal();
 
 	main_mobile_loop("flex", &quit, myhandler, station_id);
 
@@ -2083,5 +1991,5 @@ fail:
 
 	options_free();
 
-	return 0;
+	return main_mobile_started() ? 0 : EXIT_START;
 }

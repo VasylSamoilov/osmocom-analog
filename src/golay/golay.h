@@ -61,6 +61,7 @@ enum rx_state {
 #define GSC_NBS_LOCK_MISSES	24
 #define GSC_NBS_END_BITS	10	/* consecutive bits off the pattern that end it */
 #define GSC_NBS_HANDOVER	(GSC_NBS_END_BITS + 7) /* last bits passed to the address search */
+#define GSC_START_CODE_SCAN	800	/* bit offsets searched for the start code */
 #define GSC_NBS_ADDRESS_SCAN	48	/* bit offsets searched for the first address */
 
 /* instance of decoded (received) message */
@@ -168,6 +169,8 @@ typedef struct gsc {
 	int			fsk_tx_buffer_size;	/* size of tx buffer (in samples) */
 	int			fsk_tx_buffer_length;	/* usage of buffer (in samples) */
 	int			fsk_tx_buffer_pos;	/* current position sending buffer */
+	int			tx_guard_left;		/* samples of the guard still to send */
+	sample_t		tx_guard_level;		/* level of the guard */
 
 	/* voice message */
 	int			wait_2_sec;		/* counter to wait 2 seconds before playback */
@@ -404,5 +407,6 @@ int gsc_score_alpha(const uint8_t *codes, int count, int fill);
 int gsc_score_numeric(const uint8_t *nibbles, int count, int fill);
 void gsc_discriminate(gsc_rx_msg_t *msg);
 
+extern const uint32_t start_code;
 extern const uint32_t activation_code;
 

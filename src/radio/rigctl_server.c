@@ -1254,6 +1254,180 @@ static void cmd_dump_caps(rigctl_server_t *srv, rigctl_client_t *c)
  * Command Parser
  * ============================================================ */
 
+/* A command of one letter. Returns 1 when it was one */
+static int process_short_command(rigctl_server_t *srv, rigctl_client_t *c, char **args, int nargs)
+{
+	switch (args[0][0]) {
+	case 'f':
+		cmd_get_freq(srv, c);
+		return 1;
+	case 'F':
+		cmd_set_freq(srv, c, nargs > 1 ? args[1] : NULL);
+		return 1;
+	case 'm':
+		cmd_get_mode(srv, c);
+		return 1;
+	case 'M':
+		cmd_set_mode(srv, c, nargs > 1 ? args[1] : NULL,
+			     nargs > 2 ? args[2] : NULL);
+		return 1;
+	case 'l':
+		cmd_get_level(srv, c, nargs > 1 ? args[1] : NULL);
+		return 1;
+	case 'L':
+		cmd_set_level(srv, c, nargs > 1 ? args[1] : NULL,
+			      nargs > 2 ? args[2] : NULL);
+		return 1;
+	case 'u':
+		cmd_get_func(srv, c, nargs > 1 ? args[1] : NULL);
+		return 1;
+	case 'U':
+		cmd_set_func(srv, c, nargs > 1 ? args[1] : NULL,
+			     nargs > 2 ? args[2] : NULL);
+		return 1;
+	case 'p':
+		cmd_get_param(srv, c, nargs > 1 ? args[1] : NULL);
+		return 1;
+	case 'v':
+		cmd_get_vfo(c);
+		return 1;
+	case 'V':
+		cmd_set_vfo(c, nargs > 1 ? args[1] : NULL);
+		return 1;
+	case 's':
+		cmd_get_split(srv, c);
+		return 1;
+	case 'S':
+		cmd_set_split(srv, c, nargs > 1 ? args[1] : NULL,
+			      nargs > 2 ? args[2] : NULL);
+		return 1;
+	case 't':
+		cmd_get_ptt(srv, c);
+		return 1;
+	case 'T':
+		cmd_set_ptt(srv, c, nargs > 1 ? args[1] : NULL);
+		return 1;
+	case 'i':
+		cmd_get_split_freq(srv, c);
+		return 1;
+	case 'I':
+		cmd_set_split_freq(srv, c, nargs > 1 ? args[1] : NULL);
+		return 1;
+	case '_':
+		cmd_get_info(c);
+		return 1;
+	case '1':
+		cmd_dump_caps(srv, c);
+		return 1;
+	case 'd':
+		/* the DCS code sent (its octal digits as a number), 0 none */
+		cmd_get_subaud(srv, c, 1, 0);
+		return 1;
+	case 'D':
+		cmd_set_subaud(srv, c, 1, 0, nargs > 1 ? args[1] : NULL);
+		return 1;
+	case 'c':
+		/* the CTCSS tone sent (tenths of Hz), 0 none */
+		cmd_get_subaud(srv, c, 0, 0);
+		return 1;
+	case 'C':
+		cmd_set_subaud(srv, c, 0, 0, nargs > 1 ? args[1] : NULL);
+		return 1;
+	case 'q':
+	case 'Q':
+		/* Send success response and mark for close after flush */
+		tx_write_str(c, "RPRT 0\n");
+		c->close_pending = 1;
+		return 1;
+	}
+
+	return 0;
+}
+
+/* The noise squelch: a setting changed, one or all of them read */
+static void cmd_squelch(rigctl_server_t *srv, rigctl_client_t *c, char **args, int nargs)
+{
+	/* the noise squelch: \set_squelch <name> <value>, \get_squelch [<name>] (+ sinad / open) */
+	fmsql_cfg_t qc;
+	char v[64], list[160];
+	const setting_t *s;
+	int rc;
+
+	fmsql_get_cfg(&srv->radio->rx_sql, &qc);
+	if (args[0][1] == 's') {
+		if (nargs < 3) {
+			reply_rc(c, -EINVAL);
+			return;
+		}
+		snprintf(list, sizeof(list), "%s=%s", args[1], args[2]);
+		rc = settings_parse_list(fmsql_settings, &qc, list, subaud_notice);
+		if (rc == 0)
+			rc = radio_rx_squelch_apply(srv->radio, &qc, NULL, 0);
+		reply_rc(c, rc);
+		return;
+	}
+	if (nargs > 1 && strcmp(args[1], "?")) {
+		s = setting_find(fmsql_settings, args[1]);
+		if (!s) {
+			reply_rc(c, -EINVAL);
+			return;
+		}
+		setting_format(s, &qc, v, sizeof(v));
+		tx_printf(c, "%s\n", v);
+		return;
+	}
+	for (s = fmsql_settings; s->name; s++) {
+		setting_format(s, &qc, v, sizeof(v));
+		tx_printf(c, "%s=%s\n", s->name, v);
+	}
+	tx_printf(c, "open_now=%d\nsinad=%.1f\nopens=%lu\n", srv->radio->rx_sql.st.open, srv->radio->rx_sql.st.sinad_db,
+		  srv->radio->rx_sql.st.opens);
+	return;
+}
+
+/* A subcarrier: a setting changed, one or all of them read */
+static void cmd_sca(rigctl_server_t *srv, rigctl_client_t *c, char **args, int nargs)
+{
+	/* a subcarrier: \set_sca <n> <name> <value>, \get_sca <n> [<name>] */
+	sca_cfg_t sc;
+	char v[SCA_NAME_MAX + 8], list[SCA_NAME_MAX + 80];
+	const setting_t *s;
+	int idx, rc;
+
+	if (nargs < 2 || (idx = atoi(args[1])) < 0 || idx >= srv->radio->sca_n) {
+		reply_rc(c, -EINVAL);
+		return;
+	}
+	sc = srv->radio->opts.sca[idx];
+	if (args[0][1] == 's') {
+		if (nargs < 4) {
+			reply_rc(c, -EINVAL);
+			return;
+		}
+		snprintf(list, sizeof(list), "%s=%s", args[2], args[3]);
+		rc = settings_parse_list(sca_settings, &sc, list, subaud_notice);
+		if (rc == 0)
+			rc = radio_sca_apply(srv->radio, idx, &sc, NULL, 0);
+		reply_rc(c, rc);
+		return;
+	}
+	if (nargs > 2 && strcmp(args[2], "?")) {
+		s = setting_find(sca_settings, args[2]);
+		if (!s) {
+			reply_rc(c, -EINVAL);
+			return;
+		}
+		setting_format(s, &sc, v, sizeof(v));
+		tx_printf(c, "%s\n", v);
+		return;
+	}
+	for (s = sca_settings; s->name; s++) {
+		setting_format(s, &sc, v, sizeof(v));
+		tx_printf(c, "%s=%s\n", s->name, v);
+	}
+	return;
+}
+
 static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
 			    const char *line)
 {
@@ -1288,92 +1462,8 @@ static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
 	if (nargs == 0)
 		return;
 
-	/* Single-char commands */
-	if (strlen(args[0]) == 1) {
-		switch (args[0][0]) {
-		case 'f':
-			cmd_get_freq(srv, c);
-			return;
-		case 'F':
-			cmd_set_freq(srv, c, nargs > 1 ? args[1] : NULL);
-			return;
-		case 'm':
-			cmd_get_mode(srv, c);
-			return;
-		case 'M':
-			cmd_set_mode(srv, c, nargs > 1 ? args[1] : NULL,
-				     nargs > 2 ? args[2] : NULL);
-			return;
-		case 'l':
-			cmd_get_level(srv, c, nargs > 1 ? args[1] : NULL);
-			return;
-		case 'L':
-			cmd_set_level(srv, c, nargs > 1 ? args[1] : NULL,
-				      nargs > 2 ? args[2] : NULL);
-			return;
-		case 'u':
-			cmd_get_func(srv, c, nargs > 1 ? args[1] : NULL);
-			return;
-		case 'U':
-			cmd_set_func(srv, c, nargs > 1 ? args[1] : NULL,
-				     nargs > 2 ? args[2] : NULL);
-			return;
-		case 'p':
-			cmd_get_param(srv, c, nargs > 1 ? args[1] : NULL);
-			return;
-		case 'v':
-			cmd_get_vfo(c);
-			return;
-		case 'V':
-			cmd_set_vfo(c, nargs > 1 ? args[1] : NULL);
-			return;
-		case 's':
-			cmd_get_split(srv, c);
-			return;
-		case 'S':
-			cmd_set_split(srv, c, nargs > 1 ? args[1] : NULL,
-				      nargs > 2 ? args[2] : NULL);
-			return;
-		case 't':
-			cmd_get_ptt(srv, c);
-			return;
-		case 'T':
-			cmd_set_ptt(srv, c, nargs > 1 ? args[1] : NULL);
-			return;
-		case 'i':
-			cmd_get_split_freq(srv, c);
-			return;
-		case 'I':
-			cmd_set_split_freq(srv, c, nargs > 1 ? args[1] : NULL);
-			return;
-		case '_':
-			cmd_get_info(c);
-			return;
-		case '1':
-			cmd_dump_caps(srv, c);
-			return;
-		case 'd':
-			/* the DCS code sent (Hamlib: its octal digits as a number), 0 none */
-			cmd_get_subaud(srv, c, 1, 0);
-			return;
-		case 'D':
-			cmd_set_subaud(srv, c, 1, 0, nargs > 1 ? args[1] : NULL);
-			return;
-		case 'c':
-			/* the CTCSS tone sent (Hamlib: tenths of Hz), 0 none */
-			cmd_get_subaud(srv, c, 0, 0);
-			return;
-		case 'C':
-			cmd_set_subaud(srv, c, 0, 0, nargs > 1 ? args[1] : NULL);
-			return;
-		case 'q':
-		case 'Q':
-			/* Send success response and mark for close after flush */
-			tx_write_str(c, "RPRT 0\n");
-			c->close_pending = 1;
-			return;
-		}
-	}
+	if (strlen(args[0]) == 1 && process_short_command(srv, c, args, nargs))
+		return;
 
 	/* Extended commands */
 	/* the CTCSS / DCS squelch (receive): tone in tenths of Hz, code as its octal digits */
@@ -1387,81 +1477,11 @@ static void process_command(rigctl_server_t *srv, rigctl_client_t *c,
 	}
 	/* the keying: settings, actions, status */
 	if (srv->radio && (!strcmp(args[0], "\\set_squelch") || !strcmp(args[0], "\\get_squelch"))) {
-		/* the noise squelch: \set_squelch <name> <value>, \get_squelch [<name>] (+ sinad / open) */
-		fmsql_cfg_t qc;
-		char v[64], list[160];
-		const setting_t *s;
-		int rc;
-
-		fmsql_get_cfg(&srv->radio->rx_sql, &qc);
-		if (args[0][1] == 's') {
-			if (nargs < 3) {
-				reply_rc(c, -EINVAL);
-				return;
-			}
-			snprintf(list, sizeof(list), "%s=%s", args[1], args[2]);
-			rc = settings_parse_list(fmsql_settings, &qc, list, subaud_notice);
-			if (rc == 0)
-				rc = radio_rx_squelch_apply(srv->radio, &qc, NULL, 0);
-			reply_rc(c, rc);
-			return;
-		}
-		if (nargs > 1 && strcmp(args[1], "?")) {
-			s = setting_find(fmsql_settings, args[1]);
-			if (!s) {
-				reply_rc(c, -EINVAL);
-				return;
-			}
-			setting_format(s, &qc, v, sizeof(v));
-			tx_printf(c, "%s\n", v);
-			return;
-		}
-		for (s = fmsql_settings; s->name; s++) {
-			setting_format(s, &qc, v, sizeof(v));
-			tx_printf(c, "%s=%s\n", s->name, v);
-		}
-		tx_printf(c, "open_now=%d\nsinad=%.1f\nopens=%lu\n", srv->radio->rx_sql.st.open, srv->radio->rx_sql.st.sinad_db,
-			  srv->radio->rx_sql.st.opens);
+		cmd_squelch(srv, c, args, nargs);
 		return;
 	}
 	if (srv->radio && (!strcmp(args[0], "\\set_sca") || !strcmp(args[0], "\\get_sca"))) {
-		/* a subcarrier: \set_sca <n> <name> <value>, \get_sca <n> [<name>] */
-		sca_cfg_t sc;
-		char v[SCA_NAME_MAX + 8], list[SCA_NAME_MAX + 80];
-		const setting_t *s;
-		int idx, rc;
-
-		if (nargs < 2 || (idx = atoi(args[1])) < 0 || idx >= srv->radio->sca_n) {
-			reply_rc(c, -EINVAL);
-			return;
-		}
-		sc = srv->radio->opts.sca[idx];
-		if (args[0][1] == 's') {
-			if (nargs < 4) {
-				reply_rc(c, -EINVAL);
-				return;
-			}
-			snprintf(list, sizeof(list), "%s=%s", args[2], args[3]);
-			rc = settings_parse_list(sca_settings, &sc, list, subaud_notice);
-			if (rc == 0)
-				rc = radio_sca_apply(srv->radio, idx, &sc, NULL, 0);
-			reply_rc(c, rc);
-			return;
-		}
-		if (nargs > 2 && strcmp(args[2], "?")) {
-			s = setting_find(sca_settings, args[2]);
-			if (!s) {
-				reply_rc(c, -EINVAL);
-				return;
-			}
-			setting_format(s, &sc, v, sizeof(v));
-			tx_printf(c, "%s\n", v);
-			return;
-		}
-		for (s = sca_settings; s->name; s++) {
-			setting_format(s, &sc, v, sizeof(v));
-			tx_printf(c, "%s=%s\n", s->name, v);
-		}
+		cmd_sca(srv, c, args, nargs);
 		return;
 	}
 	if (srv->radio && (!strcmp(args[0], "\\sca_status") || !strcmp(args[0], "\\sca_reset_counters"))) {
