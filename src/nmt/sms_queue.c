@@ -12,6 +12,7 @@
 #include <osmocom/core/timer_compat.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
+#include "../libtime/get_time.h"
 #include "../libmobile/cause.h"
 #include "../libpagercharset/pager_charset.h"
 #include "nmt.h"
@@ -46,6 +47,7 @@ static double now(void)
 static void wait_for(nmt_sms_t *sms, double seconds)
 {
 	sms->due = now() + seconds;
+	sms->due_at = get_time() + seconds;
 	osmo_timer_schedule(&sms->timer, (int)seconds, (int)((seconds - (int)seconds) * 1e6));
 }
 
@@ -381,7 +383,7 @@ static void get_message(const void *obj, page_info_t *info)
 	snprintf(info->type, sizeof(info->type), "sms");
 	info->state = sms->trans ? PAGE_SENDING : PAGE_WAITING;
 	info->sent = sms->trans ? sms->tries - 1 : sms->tries;
-	info->due = (sms->trans || sms->due < now()) ? 0.0 : sms->due - now();
+	info->due_at = (sms->trans || sms->due < now()) ? 0.0 : sms->due_at;
 }
 
 static int cancel_message(void *obj, char *why, size_t len)

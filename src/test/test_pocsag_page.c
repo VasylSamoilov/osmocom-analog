@@ -5,6 +5,8 @@
 #include <string.h>
 #include <stdint.h>
 #include <unistd.h>
+#include <math.h>
+#include <time.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include "../libsample/sample.h"
@@ -63,6 +65,19 @@ static int is(const char *addr, const char *value)
 	return strstr(ask(request), expected) != NULL;
 }
 
+/* a moment of a message: seconds from now, as it is read; -1e9: not known */
+static double moment(const char *addr)
+{
+	char request[120];
+	const char *value;
+	struct timespec t;
+
+	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"pocsag/queue%s\"}", addr);
+	value = strstr(ask(request), "\"value\":");
+	clock_gettime(CLOCK_REALTIME, &t);
+	return (value && strncmp(value + 8, "null", 4)) ? atof(value + 8) - (t.tv_sec + t.tv_nsec / 1e9) : -1e9;
+}
+
 /* the message with this RIC in the queue */
 static const pocsag_msg_t *queued(uint32_t ric)
 {
@@ -110,7 +125,17 @@ int main(void)
 	check(strstr(page("\"to\":\"200\",\"text\":\"Gr\303\274n\""), "no code in codepage") != NULL, "a character that the codepage does not have");
 	check(strstr(page("\"to\":\"200\",\"text\":\"12x\",\"type\":\"numeric\""), "EINVAL") != NULL, "letters in a numeric message");
 	check(is(".waiting", "2") && is(".taken", "2"), "two in the queue");
-	check(is("/1.address", "\"1234567B\"") && is("/1.type", "\"alpha\"") && is("/1.state", "\"waiting\"") && is("/1.due", "0"), "the first one waits");
+	check(is("/1.address", "\"1234567B\"") && is("/1.type", "\"alpha\"") && is("/1.state", "\"waiting\"") && is("/1.due_at", "null"), "the first one waits");
+	check(fabs(moment("/1.queued_at")) < 3.0 && fabs(moment("/2.due_at") - 3600.0) < 3.0, "the moments: when it was given, when it may be sent");
+	check(strstr(ask("{\"op\":\"list\",\"addr\":\"pocsag/queue/2\"}"), "{\"name\":\"due_at\",\"type\":\"time\"") && !strstr(answer, "\"name\":\"due\"")
+	   && !strstr(answer, "\"name\":\"waiting\""), "they are moments, nothing counts");
+	{
+		char first[2000];
+
+		snprintf(first, sizeof(first), "%s", ask("{\"op\":\"get\",\"addr\":\"pocsag/queue/2\"}"));
+		usleep(20000);
+		check(first[0] && !strcmp(first, ask("{\"op\":\"get\",\"addr\":\"pocsag/queue/2\"}")), "a message that waits reads the same later");
+	}
 
 	for (i = 0; i < 1000 && !pocsag.current_msg; i++)
 		get_codeword(&pocsag);
@@ -124,7 +149,7 @@ int main(void)
 	pages_received(&(page_received_t){ .channel = "1", .address = "200A", .type = "alpha", .text = "Gr\303\274n \"1\"", .whole = 0, .corrected = 2, .lost = 1 });
 	check(strstr(ask("{\"op\":\"hello\"}"), "\"addr\":\"pocsag.received\"") && strstr(answer, "\"values\":{\"channel\":\"1\",\"address\":\"200A\",\"type\":\"alpha\",\"text\":\"Gr\303\274n \\\"1\\\"\",\"message\":\"part\",\"corrected\":2,\"lost\":1,"), "a received message");
 	ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag\"}");
-	check(is("/1.sent", "1") && is("/1.state", "\"waiting\"") && !is("/1.due", "0") && is(".sent", "1"), "sent, it waits for its repeat");
+	check(is("/1.sent", "1") && is("/1.state", "\"waiting\"") && moment("/1.due_at") > 1.0 && is(".sent", "1"), "sent, it waits for its repeat");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/1.cancel\"}"), "\"ok\":true") && !queued(1234567) && is(".waiting", "1") && is(".cancelled", "1"), "the repeat is cancelled");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/2.cancel\"}"), "\"ok\":true") && is(".waiting", "0"), "and the other message");
 
@@ -172,6 +197,18 @@ int main(void)
 		check(!strncmp(got, "{\"ok\":true,\"result\":{\"msg\":6}}\n", 31) && added && sent > added && removed > sent && !queued(204),
 		      "sent at once: the answer, added, sent, removed");
 		ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag/queue\"}");
+	}
+
+	/* a moment that passes */
+	{
+		double before;
+
+		page("\"to\":\"205\",\"text\":\"x\",\"delay\":1");
+		before = moment("/7.due_at");
+		ask("{\"op\":\"subscribe\",\"addr\":\"pocsag/queue\",\"every\":0.05}");
+		usleep(1200000);
+		check(!strstr(ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag/queue\"}"), "\"event\":\"changed\"") && before > 0.0
+		   && moment("/7.due_at") < 0.0 && moment("/7.due_at") > -3.0, "a message that is due keeps its moment, nothing is told");
 	}
 
 	pages_close();

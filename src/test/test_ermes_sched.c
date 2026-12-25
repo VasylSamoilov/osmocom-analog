@@ -64,6 +64,7 @@
 sender_t *sender_head = NULL;
 int dsp_buffer = 0;
 int sample_clock_active(void) { return 1; }
+double get_time(void) { return (double)time(NULL); }
 void clock_ntp_start(void) { }
 int clock_ntp_get(clock_ntp_t *n) { n->state = CLOCK_NTP_UNKNOWN; return -1; }
 void clock_ntp_describe(const clock_ntp_t *n, char *buf, size_t size) { (void)n; snprintf(buf, size, "unknown"); }

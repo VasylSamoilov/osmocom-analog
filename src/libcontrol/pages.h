@@ -21,8 +21,9 @@ typedef struct page_info {
 	char	address[40], type[16];
 	int	state;			/* enum page_state */
 	int	sent, repeat;		/* transmissions done, and planned after the first one */
-	double	due;			/* s until it may be sent, 0: at once */
-	double	waiting;		/* s since it was given, filled in by pages.c */
+	double	due_at;			/* the moment it may be sent, s since 1970 as get_time(); 0: at once */
+	double	due;			/* a system that counts its own time (counts_due): s until it may be sent, 0: at once */
+	double	queued_at;		/* the moment it was given, filled in by pages.c */
 } page_info_t;
 
 /* Part of the program's message, all fields zero at first */
@@ -31,7 +32,8 @@ typedef struct page {
 	int			offered;
 	struct pages		*in;		/* its queue */
 	void			*msg;
-	double			added;
+	double			queued_at;	/* s since 1970 */
+	double			due_at;		/* the last moment the system gave, 0: none */
 	control_component_t	c;
 	char			path[56];
 } page_t;
@@ -49,6 +51,8 @@ typedef struct pages_ops {
 	const control_option_t	*options;
 	/* events of the program beside "received", told with pages_event(); NULL: none */
 	const control_event_t	*events;
+	/* the system sends by a time of its own (frames, network time): get() fills in due, not due_at */
+	int			counts_due;
 } pages_ops_t;
 
 typedef struct pages {

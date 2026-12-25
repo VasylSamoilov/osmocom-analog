@@ -389,7 +389,7 @@ static int queue_apply(void __attribute__((unused)) *obj, const void *cfg, char 
 }
 
 const pages_ops_t flex_pages = {
-	.actions = page_actions, .get = get_page, .cancel = cancel_page,
+	.actions = page_actions, .get = get_page, .cancel = cancel_page, .counts_due = 1,
 	.settings = queue_settings, .cfg_size = sizeof(queue_cfg_t), .get_cfg = queue_get_cfg, .apply = queue_apply, .options = queue_options,
 	.events = network_events,
 };

@@ -19,7 +19,7 @@
 #include "../libsettings/settings.h"
 #include "json.h"
 
-#define CONTROL_PROTOCOL	1	/* counted up when something is removed or gets another meaning */
+#define CONTROL_PROTOCOL	2	/* counted up when something is removed or gets another meaning */
 
 /* The file with the secret of the TCP socket, in the directory of the sockets. A client there sends
  * {"op":"hello","secret":"<the 64 characters of the file>"} as its first request. */

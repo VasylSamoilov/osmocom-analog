@@ -22,6 +22,7 @@ typedef struct nmt_sms {
 	int			len;
 	double			interval;	/* s until the next try */
 	double			expires, due;	/* monotonic clock (s) */
+	double			due_at;		/* due as a time of day, s since 1970 */
 	int			tries;
 	int			reported;	/* the phone has answered: delivered or refused with a cause */
 	int			delivered;

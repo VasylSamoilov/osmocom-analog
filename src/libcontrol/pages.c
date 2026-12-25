@@ -4,6 +4,8 @@
 #include <stddef.h>
 #include <string.h>
 #include <errno.h>
+#include <math.h>
+#include "../libtime/get_time.h"
 #include "pages.h"
 
 #define OFFERED_MAX	1000	/* messages shown at the same time */
@@ -17,25 +19,41 @@ static char network[32];
 /* in the order of enum page_state */
 static const char *const states[] = { "waiting", "sending", "waiting for carrier", NULL };
 
+#define PAGE_FIELDS \
+	FIELD(page_info_t, address, CONTROL_STRING, NULL, "the pager"), \
+	FIELD(page_info_t, type, CONTROL_STRING, NULL, NULL), \
+	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(page_info_t, state), .choices = states }, \
+	FIELD(page_info_t, sent, CONTROL_INT, NULL, "transmissions done"), \
+	FIELD(page_info_t, repeat, CONTROL_INT, NULL, "transmissions planned after the first one")
+
 static const control_field_t page_fields[] = {
-	FIELD(page_info_t, address, CONTROL_STRING, NULL, "the pager"),
-	FIELD(page_info_t, type, CONTROL_STRING, NULL, NULL),
-	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(page_info_t, state), .choices = states },
-	FIELD(page_info_t, sent, CONTROL_INT, NULL, "transmissions done"),
-	FIELD(page_info_t, repeat, CONTROL_INT, NULL, "transmissions planned after the first one"),
-	FIELD(page_info_t, due, CONTROL_DOUBLE, "s", "until it may be sent, 0: at once"),
-	FIELD(page_info_t, waiting, CONTROL_DOUBLE, "s", "since it was given"),
+	PAGE_FIELDS,
+	FIELD(page_info_t, due_at, CONTROL_TIME, NULL, "when it may be sent, unknown: at once"),
+	FIELD(page_info_t, queued_at, CONTROL_TIME, NULL, "when it was given"),
+	{ .name = NULL }
+};
+
+/* of a system that counts its own time */
+static const control_field_t page_fields_counted[] = {
+	PAGE_FIELDS,
+	{ .name = "due", .type = CONTROL_DOUBLE, .offset = offsetof(page_info_t, due), .unit = "s", .ticks = 1,
+	  .help = "until it may be sent in the time of the system, 0: at once" },
+	FIELD(page_info_t, queued_at, CONTROL_TIME, NULL, "when it was given"),
 	{ .name = NULL }
 };
 
 static void page_get_status(void *obj, void *status)
 {
-	const page_t *page = obj;
+	page_t *page = obj;
 	page_info_t *info = status;
 
 	memset(info, 0, sizeof(*info));
 	page->in->ops->get(page->msg, info);
-	info->waiting = control_time() - page->added;
+	/* a moment that has passed stays until the message is sent or gets a new one */
+	if (info->due_at > 0.0)
+		page->due_at = info->due_at;
+	info->due_at = (page->due_at > 0.0) ? page->due_at : NAN;
+	info->queued_at = page->queued_at;
 }
 
 static int run_cancel(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
@@ -118,7 +136,8 @@ static void offer(page_t *page)
 		return;
 	snprintf(page->path, sizeof(page->path), "%s/%d", pages->path, page->id);
 	page->c = (control_component_t){
-		.path = page->path, .help = "a message", .obj = page, .status = page_fields, .status_size = sizeof(page_info_t),
+		.path = page->path, .help = "a message", .obj = page,
+		.status = pages->ops->counts_due ? page_fields_counted : page_fields, .status_size = sizeof(page_info_t),
 		.get_status = page_get_status, .actions = page_actions,
 	};
 	page->offered = (control_add(&page->c) == 0);
@@ -166,7 +185,8 @@ int pages_queue_add(pages_t *pages, page_t *page, void *msg)
 	page->in = pages;
 	page->id = ++pages->last_id;
 	page->msg = msg;
-	page->added = control_time();
+	page->queued_at = get_time();
+	page->due_at = 0.0;
 	pages->waiting++;
 	pages->taken++;
 	offer(page);
@@ -205,7 +225,8 @@ void pages_move(page_t *to, page_t *from, void *msg)
 	withdraw(from);
 	to->in = from->in;
 	to->id = from->id;
-	to->added = from->added;
+	to->queued_at = from->queued_at;
+	to->due_at = from->due_at;
 	to->msg = msg;
 	from->id = 0;
 	offer(to);

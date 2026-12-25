@@ -131,6 +131,14 @@ int main(void)
 
 	n = page("\"to\":\"1234567\",\"text\":\"x\",\"repeat\":2,\"interval\":18.75,\"delay\":7.5");
 	check(n && is(n, "due", "7.5") && is(n, "repeat", "2"), "to be sent later");
+	{
+		char request[80];
+
+		snprintf(request, sizeof(request), "{\"op\":\"list\",\"addr\":\"flex/queue/%d\"}", n);
+		answer = ask(request);
+		check(strstr(answer, "{\"name\":\"due\",\"type\":\"double\",\"unit\":\"s\",\"ticks\":true") && strstr(answer, "{\"name\":\"queued_at\",\"type\":\"time\"")
+		   && !strstr(answer, "\"name\":\"waiting\""), "due counts in frames and is marked, the rest are moments");
+	}
 	frame(3);
 	check(is(n, "sent", "0"), "not yet");
 	frame(1);

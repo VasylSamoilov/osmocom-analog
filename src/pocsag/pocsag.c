@@ -947,14 +947,13 @@ static void get_page(const void *obj, page_info_t *info)
 	struct timeval tv;
 
 	osmo_gettimeofday(&tv, NULL);
+	if (msg->next_send_time > (double)tv.tv_sec + tv.tv_usec / 1e6)
+		info->due_at = msg->next_send_time;
 	snprintf(info->address, sizeof(info->address), "%07d%s", msg->ric, pocsag_function_name[msg->function]);
 	snprintf(info->type, sizeof(info->type), "%s", pocsag_msg_type_name(msg->msg_type));
 	info->state = (msg->pocsag->current_msg == msg) ? PAGE_SENDING : PAGE_WAITING;
 	info->sent = msg->retransmit_count;
 	info->repeat = msg->retransmit_max;
-	info->due = msg->next_send_time - ((double)tv.tv_sec + tv.tv_usec / 1e6);
-	if (info->due < 0.0)
-		info->due = 0.0;
 }
 
 static int cancel_page(void *obj, char *why, size_t len)

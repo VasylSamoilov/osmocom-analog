@@ -1795,9 +1795,8 @@ static void rds_get_page(const void *obj, page_info_t *info)
 		info->state = (msg->app->enc && msg->app->enc->paging.off_air) ? PAGE_NO_CARRIER : PAGE_WAITING;
 	info->sent = msg->sends_total - msg->repeats_left - 1;
 	info->repeat = msg->sends_total - 1;
-	info->due = difftime(msg->next_send_time, get_time_t());
-	if (info->due < 0.0)
-		info->due = 0.0;
+	if (msg->next_send_time > get_time_t())
+		info->due_at = msg->next_send_time;
 }
 
 static int rds_cancel_page(void *obj, char *why, size_t len)

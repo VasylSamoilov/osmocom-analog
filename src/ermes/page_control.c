@@ -185,4 +185,4 @@ static const control_action_t page_actions[] = {
 	{ .name = NULL }
 };
 
-const pages_ops_t ermes_pages = { .actions = page_actions, .get = get_page, .cancel = cancel_page };
+const pages_ops_t ermes_pages = { .actions = page_actions, .get = get_page, .cancel = cancel_page, .counts_due = 1 };

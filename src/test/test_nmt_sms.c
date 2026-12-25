@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <math.h>
 #include <sys/socket.h>
 #include <sys/un.h>
 #include "../libsample/sample.h"
@@ -104,6 +105,16 @@ static int is(const char *addr, const char *value)
 	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"%s\"}", addr);
 	snprintf(expected, sizeof(expected), "\"value\":%s}", value);
 	return strstr(ask(request), expected) != NULL;
+}
+
+static double number(const char *addr)
+{
+	char request[120];
+	const char *value;
+
+	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"%s\"}", addr);
+	value = strstr(ask(request), "\"value\":");
+	return value ? atof(value + 8) : -1e9;
 }
 
 static int ok(const char *answer)
@@ -281,7 +292,9 @@ static void test_queue(void)
 	trans = get_transaction_list();
 	CHECK(trans && trans->sms && trans->sms->len == 9 && !memcmp(trans->sms->text, "one \x1b<1\x1b>", 9), "its codes");
 	link_ends();
-	CHECK(is("nmt/sms/queue/2.state", "\"waiting\"") && is("nmt/sms/queue/2.sent", "1") && !is("nmt/sms/queue/2.due", "0"), "the MS is off: it waits for the next try");
+	CHECK(is("nmt/sms/queue/2.state", "\"waiting\"") && is("nmt/sms/queue/2.sent", "1") && !is("nmt/sms/queue/2.due_at", "null"), "the MS is off: it waits for the next try");
+	CHECK(fabs(number("nmt/sms/queue/2.due_at") - get_time()) < 7200.0 && fabs(number("nmt/sms/queue/2.queued_at") - get_time()) < 60.0,
+	      "the moments are in the time of the program");
 	for (i = 0; i < 61 && !get_transaction_list(); i++)
 		advance(1.0);
 	CHECK(i > 50 && get_transaction_list() && get_transaction_list()->sms->page.id == 2, "after a minute it is tried again");

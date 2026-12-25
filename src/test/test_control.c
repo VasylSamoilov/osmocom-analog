@@ -348,7 +348,7 @@ static void test_operations(int fd)
 	int i;
 
 	got = ask(fd, "{\"id\":1,\"op\":\"hello\"}");
-	check(strstr(got, "{\"id\":1,\"ok\":true,\"program\":\"test\",\"version\":\"1.0\",\"protocol\":1,") == got
+	check(strstr(got, "{\"id\":1,\"ok\":true,\"program\":\"test\",\"version\":\"1.0\",\"protocol\":2,") == got
 	      && strstr(got, "\"components\":[\"sdr/rx\",\"sdr/rx2\",\"program\"]}\n"), "hello");
 	expect(fd, "{\"id\":\"x\",\"op\":\"get\",\"addr\":\"sdr/rx.gain\"}", "{\"id\":\"x\",\"ok\":true,\"value\":20}");
 	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.code\"}", "{\"ok\":true,\"value\":\"023\"}");
@@ -1079,7 +1079,7 @@ static void run_tool(const char *path, const char *args, int status, const char 
 static void test_tool(const char *path)
 {
 	settings_defaults(settings, &cfg);
-	run_tool(path, "hello", 0, "test 1.0, protocol 1, process ");
+	run_tool(path, "hello", 0, "test 1.0, protocol 2, process ");
 	run_tool(path, "get sdr/rx.gain", 0, "20\n");
 	run_tool(path, "get sdr/rx", 0, "sdr/rx.mode = off\n");
 	run_tool(path, "set sdr/rx.gain 25", 0, "25\n");
