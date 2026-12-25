@@ -67,10 +67,21 @@ started. Stop sends the signal to end; a program that has not ended after 3 seco
 When `osmo-web` ends, the programs it started are stopped too. A program that was started in
 another way is shown and can be changed, but not stopped from the pages.
 
-`osmo-sdr-list [--args <arguments>]` prints the devices that SoapySDR finds as one line of JSON,
-without opening one:
+`osmo-sdr-list [--driver uhd|soapy|rtl] [--args <arguments>]` prints the devices that the drivers
+find (UHD, SoapySDR and RTL-SDR, each one that the package was built with; `--driver` asks one
+only) as one line of JSON, without opening one. `args` is what selects the device with that driver:
 
-    {"devices":[{"driver":"soapy","args":"driver=rtlsdr,serial=1","label":"...","values":{...}}],"drivers":["soapy"]}
+    {"devices":[{"driver":"soapy","args":"driver=rtlsdr,serial=1","values":{...},"label":"...","serial":"1"}],"drivers":["uhd","soapy","rtl"]}
+
+`osmo-sdr-list --probe <driver> <arguments>` opens that one device for a moment and prints its
+limits; a direction that the device has not is `null`, rates are ranges of lowest and highest
+(S/s), gains are in dB:
+
+    {"probe":{"driver":"uhd","args":"serial=...","rx":{"gain_min":0,"gain_max":76,"gain_step":1,"antennas":["TX/RX","RX2"],"rates":[[200000,56000000]]},"tx":null,"clock_sources":["internal","external"]}}
+
+Exit code 0, 1 when the device cannot be opened, 2 when the driver is not built in. The Radios
+page runs it on "Read the radio's limits", keeps the result with the radio and then takes a gain
+only within its range and an antenna only from the list. No program may use the radio meanwhile.
 
 ## The WebSocket
 

@@ -6,6 +6,7 @@
 #include "../osmoweb/sha1.h"
 #include "../osmoweb/ws.h"
 #include "../osmoweb/http.h"
+#include "../osmoweb/sdr_form.h"
 
 static int fails;
 
@@ -153,6 +154,71 @@ static void test_files(void)
 		&& !strcmp(http_content_type("x"), "application/octet-stream"), "content types");
 }
 
+/* What osmo-sdr-list writes for devices and limits that a driver would name */
+static void test_sdr_form(void)
+{
+	static sdr_probe_t probe;
+	const char *keys[SDR_FORM_PAIRS], *vals[SDR_FORM_PAIRS];
+	char text[160];
+	json_out_t out = { 0 };
+	int count, i;
+
+	strcpy(text, "type=usb, name=Bench,serial=TEST123,product=Model,=x,novalue");
+	count = sdr_form_split(text, keys, vals, SDR_FORM_PAIRS);
+	check(count == 4 && !strcmp(keys[1], "name") && !strcmp(vals[1], "Bench") && !strcmp(sdr_form_value(keys, vals, count, "product"), "Model")
+		&& !sdr_form_value(keys, vals, count, "addr"), "key=value pairs are split, a pair without key or value is left out");
+
+	strcpy(text, "type=usb,name=Bench,serial=TEST123,product=Model");
+	sdr_form_uhd(&out, text);
+	check(!out.nomem && !strcmp(out.text, "{\"driver\":\"uhd\",\"args\":\"serial=TEST123\",\"values\":{\"type\":\"usb\",\"name\":\"Bench\","
+		"\"serial\":\"TEST123\",\"product\":\"Model\"},\"label\":\"Model Bench TEST123\",\"serial\":\"TEST123\"}"), "a UHD device is selected by its serial");
+	printf("%s\n", out.text);
+	json_reset(&out);
+	strcpy(text, "type=usrp2,addr=192.0.2.2");
+	sdr_form_uhd(&out, text);
+	check(strstr(out.text, "\"args\":\"type=usrp2,addr=192.0.2.2\"") && strstr(out.text, "\"label\":\"usrp2\"") && strstr(out.text, "\"serial\":\"\""),
+		"a UHD device without a serial is selected by all it is named with");
+	json_reset(&out);
+	sdr_form_rtl(&out, 1, "Generic stick", "Maker", "Product", "00000001", 1);
+	check(!strcmp(out.text, "{\"driver\":\"rtl\",\"args\":\"serial=00000001\",\"values\":{\"index\":\"1\",\"name\":\"Generic stick\","
+		"\"manufacturer\":\"Maker\",\"product\":\"Product\"},\"label\":\"Generic stick 00000001\",\"serial\":\"00000001\"}"), "an RTL-SDR stick is selected by its serial");
+	printf("%s\n", out.text);
+	json_reset(&out);
+	sdr_form_rtl(&out, 1, "Generic stick", "Maker", "Product", "00000001", 0);
+	check(strstr(out.text, "\"args\":\"index=1\"") != NULL, "a stick whose serial another one has is selected by its index");
+	json_reset(&out);
+	sdr_form_rtl(&out, 0, NULL, NULL, NULL, "", 1);
+	check(strstr(out.text, "\"args\":\"index=0\"") && strstr(out.text, "\"label\":\"RTL-SDR\""), "a stick without a serial is selected by its index");
+	json_reset(&out);
+
+	probe.rx.present = 1;
+	probe.rx.gain_known = 1;
+	probe.rx.gain_min = 0.0;
+	probe.rx.gain_max = 76.0;
+	probe.rx.gain_step = 1.0;
+	sdr_form_add_name(probe.rx.antennas, &probe.rx.antenna_count, "TX/RX");
+	sdr_form_add_name(probe.rx.antennas, &probe.rx.antenna_count, "");
+	sdr_form_add_name(probe.rx.antennas, &probe.rx.antenna_count, "RX2");
+	sdr_form_add_rate(&probe.rx, 200000.0, 56000000.0);
+	sdr_form_add_name(probe.clocks, &probe.clock_count, "internal");
+	sdr_form_add_name(probe.clocks, &probe.clock_count, "external");
+	sdr_form_probe(&out, "uhd", "serial=TEST123", &probe);
+	check(!strcmp(out.text, "{\"probe\":{\"driver\":\"uhd\",\"args\":\"serial=TEST123\",\"rx\":{\"gain_min\":0,\"gain_max\":76,\"gain_step\":1,"
+		"\"antennas\":[\"TX/RX\",\"RX2\"],\"rates\":[[200000,56000000]]},\"tx\":null,\"clock_sources\":[\"internal\",\"external\"]}}"),
+		"the limits of a device: gain range, antennas, rates; a direction it has not is null");
+	printf("%s\n", out.text);
+	json_reset(&out);
+	probe.tx.present = 1;
+	for (i = 0; i < SDR_FORM_NAMES + 4; i++)
+		sdr_form_add_name(probe.tx.antennas, &probe.tx.antenna_count, "A");
+	for (i = 0; i < SDR_FORM_RANGES + 4; i++)
+		sdr_form_add_rate(&probe.tx, 1000.0 * i, 1000.0 * i);
+	sdr_form_probe(&out, "soapy", "driver=null", &probe);
+	check(probe.tx.antenna_count == SDR_FORM_NAMES && probe.tx.rate_count == SDR_FORM_RANGES && strstr(out.text, "\"tx\":{\"antennas\":[\"A\","),
+		"names and rates beyond the room are left out; an unknown gain range is not written");
+	json_free(&out);
+}
+
 int main(void)
 {
 	test_sha1();
@@ -160,6 +226,7 @@ int main(void)
 	test_frames();
 	test_request();
 	test_files();
+	test_sdr_form();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails ? 1 : 0;
 }

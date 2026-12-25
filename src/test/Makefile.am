@@ -1116,7 +1116,9 @@ test_settings_list_SOURCES = test_settings_list.c
 test_web_SOURCES = test_web.c
 
 test_web_LDADD = \
-	$(top_builddir)/src/osmoweb/libosmoweb.a
+	$(top_builddir)/src/osmoweb/libosmoweb.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	-lm
 
 test_settings_list_LDADD = \
 	$(top_builddir)/src/libsettings/libsettings.a \

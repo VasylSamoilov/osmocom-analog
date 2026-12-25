@@ -1,0 +1,54 @@
+/* osmo-sdr-list: what a driver tells about a device, as JSON */
+
+#ifndef _OSMOWEB_SDR_FORM_H
+#define _OSMOWEB_SDR_FORM_H
+
+#include "../libcontrol/json.h"
+
+#define SDR_FORM_PAIRS		24	/* key=value pairs of a device */
+#define SDR_FORM_NAMES		16	/* antennas or clock sources of a device */
+#define SDR_FORM_NAME_BYTES	32
+#define SDR_FORM_RANGES		16	/* ranges of sample rates */
+
+/* The limits of one direction of a device */
+typedef struct sdr_limits {
+	int	present;		/* the device has this direction */
+	int	gain_known;
+	double	gain_min, gain_max;	/* dB */
+	double	gain_step;		/* dB, 0: not known */
+	char	antennas[SDR_FORM_NAMES][SDR_FORM_NAME_BYTES];
+	int	antenna_count;
+	double	rate_min[SDR_FORM_RANGES], rate_max[SDR_FORM_RANGES];	/* samples a second */
+	int	rate_count;
+} sdr_limits_t;
+
+typedef struct sdr_probe {
+	sdr_limits_t	rx, tx;
+	char		clocks[SDR_FORM_NAMES][SDR_FORM_NAME_BYTES];
+	int		clock_count;
+} sdr_probe_t;
+
+/* Split "key=value,key=value" in place. Returns the pairs, at most max */
+int sdr_form_split(char *text, const char **keys, const char **vals, int max);
+/* The value of a key, or NULL */
+const char *sdr_form_value(const char **keys, const char **vals, int count, const char *key);
+
+/* One device as an object: {"driver","args","values":{...},"label","serial"} */
+void sdr_form_device(json_out_t *out, const char *driver, const char *args, const char *label, const char *serial,
+	const char **keys, const char **vals, int count);
+/* A device as UHD's search names it ("type=...,name=...,serial=...,product=..."); the text is changed.
+ * It is selected by its serial, or by the whole text if it has none. */
+void sdr_form_uhd(json_out_t *out, char *address);
+/* An RTL-SDR stick at this index. It is selected by its serial if no other stick has the same,
+ * else by its index. */
+void sdr_form_rtl(json_out_t *out, int index, const char *name, const char *manufacturer, const char *product,
+	const char *serial, int serial_unique);
+
+/* A name into a list of names, if there is room and it is not empty */
+void sdr_form_add_name(char names[][SDR_FORM_NAME_BYTES], int *count, const char *name);
+/* A range of sample rates into the limits, if there is room */
+void sdr_form_add_rate(sdr_limits_t *limits, double min, double max);
+/* The limits of a device: {"probe":{"driver","args","rx":{...},"tx":{...},"clock_sources":[...]}} */
+void sdr_form_probe(json_out_t *out, const char *driver, const char *args, const sdr_probe_t *probe);
+
+#endif /* _OSMOWEB_SDR_FORM_H */
