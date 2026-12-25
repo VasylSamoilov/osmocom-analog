@@ -371,14 +371,14 @@ sysdef_oor:
 		}
 		break;
 	case OPT_PBX_OFFSET:
-		if (!argv[argi][0] || strspn(argv[argi], "0123456789") != strlen(argv[argi])) {
+		if (!argv[argi][0] || strlen(argv[argi]) > 4 || strspn(argv[argi], "0123456789") != strlen(argv[argi])) {
 			fprintf(stderr, "Given PBX offset '%s' is illegal, use '-h' for help!\n", argv[argi]);
 			return -EINVAL;
 		}
 		pbx_offset = atoi(argv[argi]);
 		break;
 	case OPT_QUEUE:
-		if (!argv[argi][0] || strspn(argv[argi], "0123456789") != strlen(argv[argi]) || mpt1327_set_queue(atoi(argv[argi])) < 0) {
+		if (!argv[argi][0] || strlen(argv[argi]) > 4 || strspn(argv[argi], "0123456789") != strlen(argv[argi]) || mpt1327_set_queue(atoi(argv[argi])) < 0) {
 			fprintf(stderr, "Given queue time '%s' is illegal, use '-h' for help!\n", argv[argi]);
 			return -EINVAL;
 		}
@@ -406,6 +406,7 @@ int main(int argc, char *argv[])
 	int rc, argi;
 	const char *station_id = "";
 	int mandatory = 0;
+	int started = 0;
 	int i;
 
 	/* init mobile interface */
@@ -553,6 +554,7 @@ int main(int argc, char *argv[])
 			goto fail;
 	}
 
+	started = 1;
 	main_mobile_loop("mpt1327", &quit, (monitor) ? NULL : myhandler, station_id);
 	if (!monitor)
 		msg_fifo_close(&cmd_fifo);
@@ -569,7 +571,7 @@ fail:
 
 	options_free();
 
-	return 0;
+	return (started) ? 0 : 1;
 }
 
 

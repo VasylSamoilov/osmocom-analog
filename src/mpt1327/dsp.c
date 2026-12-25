@@ -451,8 +451,10 @@ void mpt1327_set_dsp_mode(mpt1327_t *mpt1327, enum dsp_mode mode, int repeater)
 	if (mode == DSP_MODE_TRAFFIC && mpt1327->dsp_mode != mode)
 		jitter_reset(&mpt1327->sender.dejitter);
 
-	if (repeater)
- 		jitter_reset(&mpt1327->repeater_dejitter);
+	if (repeater) {
+		jitter_reset(&mpt1327->repeater_dejitter);
+		iir_butterworth_lowpass_init(mpt1327->repeater_lp_filter, CUT_OFF_LOWPASS_DEFAULT, mpt1327->sender.samplerate, REPEATER_LP_ORDER);
+	}
 	mpt1327->repeater = repeater;
 
 	LOGP_CHAN(DDSP, LOGL_DEBUG, "DSP mode %s -> %s\n", mpt1327_dsp_mode_name(mpt1327->dsp_mode), mpt1327_dsp_mode_name(mode));
