@@ -3767,7 +3767,7 @@ static void asciig_cmd_pin(rds_server_t *srv, const char *val)
 	asciig_reply(srv, '+');
 }
 
-/* text command SETSPY (RDS Spy monitoring counter) */
+/* text command SETSPY (number of groups to send to a monitoring client) */
 static void asciig_cmd_setspy(rds_server_t *srv, const char *val)
 {
 	if (!val) {
