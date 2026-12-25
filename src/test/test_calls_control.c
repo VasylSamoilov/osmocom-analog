@@ -304,6 +304,70 @@ static void test_echo(void)
 	net_send(call, OSMO_CC_MSG_REL_REQ, 16);
 }
 
+/* The place of the first line of this kind about an address in what was received, NULL: none */
+static const char *line_of(const char *got, const char *event, const char *addr)
+{
+	char start[120];
+
+	snprintf(start, sizeof(start), "{\"event\":\"%s\",\"addr\":\"net/%s\",", event, addr);
+	return strstr(got, start);
+}
+
+/* What a subscriber is told about calls, with an interval that never comes */
+static void test_rows(void)
+{
+	const char *got, *added, *ended, *removed, *changed;
+	char path[40], state[48];
+	int call;
+
+	ask("{\"op\":\"subscribe\",\"addr\":\"net/calls\",\"every\":1000}");
+
+	/* a call that ends before the socket is looked at again */
+	call = call_up_setup("5550009", "0123", OSMO_CC_NETWORK_UNDEFINED, "");
+	call_up_release(call, 16);
+	snprintf(path, sizeof(path), "calls/%d", call);
+	snprintf(state, sizeof(state), "calls/%d.state", call);
+	got = ask("{\"op\":\"hello\"}");
+	added = line_of(got, "added", path);
+	ended = line_of(got, "happened", "calls.ended");
+	removed = line_of(got, "removed", path);
+	check(added && ended > added && removed > ended, "a call that ends at once: added, ended, removed");
+	check(added && strstr(added, "\"values\":{\"state\":\"setup\",\"direction\":\"from_phone\",\"caller\":\"5550009\",\"called\":\"0123\",") < ended,
+	      "added has the values of the call");
+
+	/* a call that goes through its states */
+	call = call_up_setup("5550009", "0123", OSMO_CC_NETWORK_UNDEFINED, "");
+	snprintf(path, sizeof(path), "calls/%d", call);
+	snprintf(state, sizeof(state), "calls/%d.state", call);
+	got = ask("{\"op\":\"hello\"}");
+	added = line_of(got, "added", path);
+	check(added && !line_of(added + 1, "added", path) && !line_of(got, "changed", state), "a call that is set up: added once, at once");
+	net_send(call, OSMO_CC_MSG_ALERT_REQ, 0);
+	got = ask("{\"op\":\"hello\"}");
+	changed = line_of(got, "changed", state);
+	check(changed && strstr(changed, "\"value\":\"alerting\"}") && !line_of(changed + 1, "changed", state), "it rings: the state is told at once");
+	net_send(call, OSMO_CC_MSG_SETUP_RSP, 0);
+	got = ask("{\"op\":\"hello\"}");
+	changed = line_of(got, "changed", state);
+	check(changed && strstr(changed, "\"value\":\"active\"}"), "answered: at once");
+	got = release(call, "");
+	ended = line_of(got, "happened", "calls.ended");
+	removed = line_of(got, "removed", path);
+	check(!strncmp(got, "{\"ok\":true}\n", 12) && ended && removed > ended && !line_of(got, "added", path), "released: the answer, ended, removed");
+	net_send(call, OSMO_CC_MSG_REL_REQ, 16);
+
+	/* the network refuses a call, the phone hears the tone */
+	call = call_up_setup("5550009", "0123", OSMO_CC_NETWORK_UNDEFINED, "");
+	snprintf(state, sizeof(state), "calls/%d.state", call);
+	ask("{\"op\":\"hello\"}");
+	net_send(call, OSMO_CC_MSG_REJ_REQ, 34);
+	got = ask("{\"op\":\"hello\"}");
+	changed = line_of(got, "changed", state);
+	check(changed && strstr(changed, "\"value\":\"disconnect\"}"), "refused, the tone is played: the state is told at once");
+	release(call, "");
+	ask("{\"op\":\"unsubscribe\",\"addr\":\"net/calls\"}");
+}
+
 int main(void)
 {
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_calls_control.sock" };
@@ -413,7 +477,9 @@ int main(void)
 	phone_released = net_callref = 0;
 	check(strstr(release(first, ""), "\"ok\":true") && phone_released == first && net_callref == 0 && is("calls.now", "0"), "released towards the phone only");
 	check(is("calls.from_phones", "2") && is("calls.to_phones", "2") && is("calls.answered", "2"), "counted");
+	ask("{\"op\":\"unsubscribe\",\"addr\":\"net/calls\"}");
 
+	test_rows();
 	test_echo();
 	calls_control_remove();
 	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is left at the end");

@@ -24,6 +24,7 @@ typedef struct item {
 
 static item_t items[CALLS_MAX];
 static char network[32], calls_path[48], echo_path[56];
+static int not_shown;	/* a call was set up while all items were in use */
 
 extern echo_suppressor_config_t echo_suppressor_config;	/* of the options, for calls to come */
 
@@ -334,61 +335,87 @@ int calls_control_add(const char *name)
 		return -EEXIST;
 	}
 	call_set_audio_tap(audio_tap);
+	not_shown = 1;
 	return 0;
+}
+
+static item_t *find_item(int callref)
+{
+	int i;
+
+	for (i = 0; i < CALLS_MAX && items[i].callref != callref; i++)
+		;
+	return (i < CALLS_MAX) ? &items[i] : NULL;
+}
+
+void calls_control_new(int callref)
+{
+	item_t *item;
+
+	if (!network[0] || find_item(callref))
+		return;
+	item = find_item(0);
+	if (!item) {
+		not_shown = 1;
+		return;
+	}
+	memset(item->streams, 0, sizeof(item->streams));
+	item->streams[0] = (control_stream_t){ .name = "from_phone", .help = "what the phone says, 1 is full scale", .channels = 1, .rate = 8000 };
+	item->streams[1] = (control_stream_t){ .name = "to_phone", .help = "what comes from the other side, 1 is full scale", .channels = 1, .rate = 8000 };
+	snprintf(item->path, sizeof(item->path), "%s/calls/%d", network, callref);
+	item->c = (control_component_t){
+		.path = item->path, .help = "a call", .obj = item,
+		.status = call_fields, .status_size = sizeof(call_info_t), .get_status = call_get_status, .actions = call_actions,
+		.streams = item->streams,
+	};
+	snprintf(item->echo_path, sizeof(item->echo_path), "%s/calls/%d/echo", network, callref);
+	item->echo = (control_component_t){
+		.path = item->echo_path, .help = "echo suppressor of this call", .obj = item,
+		.settings = echo_settings, .cfg_size = sizeof(echo_cfg_t), .get_cfg = echo_get_cfg, .apply = echo_apply,
+		.status = echo_fields, .status_size = sizeof(echo_status_t), .get_status = echo_get_status, .not_own = 1,
+	};
+	item->callref = callref;
+	if (control_add(&item->c) < 0)
+		item->callref = 0;
+	else if (call_echo_suppressor_is_used())
+		control_add(&item->echo);
+}
+
+void calls_control_changed(int callref)
+{
+	const item_t *item = network[0] ? find_item(callref) : NULL;
+
+	if (item)
+		control_changed(&item->c);
 }
 
 void calls_control_poll(void)
 {
-	item_t *item, *unused;
-	int callref, i, n;
+	int callref, n;
 
-	if (!network[0])
+	if (!network[0] || !not_shown || !find_item(0))
 		return;
-	for (i = 0; i < CALLS_MAX; i++) {
-		item = &items[i];
-		if (item->callref && call_get_info(item->callref, NULL) < 0) {
-			control_remove_gone(&item->echo);
-			control_remove_gone(&item->c);
-			item->callref = 0;
-		}
-	}
-	for (n = 0; (callref = call_get_callref(n)); n++) {
-		unused = NULL;
-		for (i = 0; i < CALLS_MAX && items[i].callref != callref; i++) {
-			if (!unused && !items[i].callref)
-				unused = &items[i];
-		}
-		if (i < CALLS_MAX || !unused)
-			continue;
-		memset(unused->streams, 0, sizeof(unused->streams));
-		unused->streams[0] = (control_stream_t){ .name = "from_phone", .help = "what the phone says, 1 is full scale", .channels = 1, .rate = 8000 };
-		unused->streams[1] = (control_stream_t){ .name = "to_phone", .help = "what comes from the other side, 1 is full scale", .channels = 1, .rate = 8000 };
-		snprintf(unused->path, sizeof(unused->path), "%s/calls/%d", network, callref);
-		unused->c = (control_component_t){
-			.path = unused->path, .help = "a call", .obj = unused,
-			.status = call_fields, .status_size = sizeof(call_info_t), .get_status = call_get_status, .actions = call_actions,
-			.streams = unused->streams,
-		};
-		snprintf(unused->echo_path, sizeof(unused->echo_path), "%s/calls/%d/echo", network, callref);
-		unused->echo = (control_component_t){
-			.path = unused->echo_path, .help = "echo suppressor of this call", .obj = unused,
-			.settings = echo_settings, .cfg_size = sizeof(echo_cfg_t), .get_cfg = echo_get_cfg, .apply = echo_apply,
-			.status = echo_fields, .status_size = sizeof(echo_status_t), .get_status = echo_get_status, .not_own = 1,
-		};
-		unused->callref = callref;
-		if (control_add(&unused->c) < 0)
-			unused->callref = 0;
-		else if (call_echo_suppressor_is_used())
-			control_add(&unused->echo);
-	}
+	not_shown = 0;
+	for (n = 0; (callref = call_get_callref(n)); n++)
+		calls_control_new(callref);
 }
 
 void calls_control_ended(int callref, int cause)
 {
 	ended_t ended = { .callref = callref, .cause = cause };
+	item_t *item;
 
-	if (network[0] && call_get_info(callref, &ended.info) == 0)
-		control_event(&calls, "ended", &ended);
+	if (!network[0] || call_get_info(callref, &ended.info) < 0)
+		return;
+	item = find_item(callref);
+	if (item)
+		control_changed(&item->c);
+	control_event(&calls, "ended", &ended);
+	if (!item)
+		return;
+	control_remove(&item->echo);
+	control_remove(&item->c);
+	item->callref = 0;
 }
 
 void calls_control_digit(int callref, char digit)

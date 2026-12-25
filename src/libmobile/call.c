@@ -275,6 +275,7 @@ static process_t *create_process(int callref, enum process_state state)
 	process->echo_suppressor_enabled = 0;
 	process->echo_config = echo_suppressor_config;
 	memset(&process->echo_suppressor, 0, sizeof(process->echo_suppressor));
+	calls_control_new(callref);
 
 	return process;
 }
@@ -631,6 +632,7 @@ static void new_state_process(int callref, enum process_state state)
 		process->answered_at = clock_now();
 		counters.answered++;
 	}
+	calls_control_changed(callref);
 }
 
 static void set_tone_process(int callref, enum tones_tone tone)
@@ -725,6 +727,7 @@ static void disconnect_process(int callref, int cause)
 	tones_set_tone(&call_tones, &process->tones, cause);
 	process->audio_disconnected = 1;
 	process->cause = cause;
+	calls_control_changed(callref);
 	/* our tone: call_tone_repeats cycles of it (measured from the tone set), at most call_tone_timeout */
 	schedule_seconds(&process->timer, call_tone_seconds(call_tones.spl_repeat[process->tones.tone], 8000));
 }
