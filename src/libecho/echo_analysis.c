@@ -344,6 +344,55 @@ static void generate_tone_combination(echo_analysis_state_t *state,
     }
 }
 
+/* Chirp transmit state at the start: no chirp sent */
+static void init_chirp_state(echo_analysis_state_t *state)
+{
+    int i;
+
+    /* Initialize chirp state */
+    state->current_chirp = 0;
+    state->chirp_frame_count = 0;
+    state->chirp_tx_active = 0;
+    state->chirp_tx_start_ms = 0;
+    state->total_samples_processed = 0;
+    
+    /* Initialize chirp TX sample tracking */
+    for (i = 0; i < NUM_CHIRPS; i++) {
+        state->chirp_tx_sample[i] = -1;  /* -1 means not yet transmitted */
+    }
+}
+
+/* Chirp results at the start: numbered, none detected */
+static void init_chirp_results(echo_analysis_state_t *state)
+{
+    int i;
+
+    /* Initialize chirp results */
+    for (i = 0; i < NUM_CHIRPS; i++) {
+        state->chirp_results[i].chirp_number = i + 1;
+        state->chirp_results[i].tx_timestamp_ms = 0;
+        state->chirp_results[i].rx_timestamp_ms = 0;
+        state->chirp_results[i].delay_ms = 0.0;
+        state->chirp_results[i].detected = 0;
+    }
+}
+
+/* Per-frequency results at the start: the frequency, no measurements */
+static void init_freq_results(echo_analysis_state_t *state)
+{
+    int i;
+
+    /* Initialize per-frequency results */
+    for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) {
+        state->freq_results[i].freq_hz = echo_analysis_freqs[i];
+        state->freq_results[i].num_measurements = 0;
+        state->freq_results[i].sum_tx_level_dbm = 0.0;
+        state->freq_results[i].sum_rx_level_dbm = 0.0;
+        state->freq_results[i].sum_delay_ms = 0.0;
+        state->freq_results[i].sum_delay_sq_ms = 0.0;
+    }
+}
+
 /* Initialize echo analysis */
 echo_analysis_state_t *echo_analysis_init(int duration_sec, int tones_per_combo)
 {
@@ -381,17 +430,7 @@ echo_analysis_state_t *echo_analysis_init(int duration_sec, int tones_per_combo)
     state->silence_frame_count = 0;
     state->silence_complete = 0;
     
-    /* Initialize chirp state */
-    state->current_chirp = 0;
-    state->chirp_frame_count = 0;
-    state->chirp_tx_active = 0;
-    state->chirp_tx_start_ms = 0;
-    state->total_samples_processed = 0;
-    
-    /* Initialize chirp TX sample tracking */
-    for (i = 0; i < NUM_CHIRPS; i++) {
-        state->chirp_tx_sample[i] = -1;  /* -1 means not yet transmitted */
-    }
+    init_chirp_state(state);
     
     /* Allocate chirp reference buffer */
     state->chirp_reference = calloc(CHIRP_DURATION_SAMPLES, sizeof(sample_t));
@@ -415,14 +454,7 @@ echo_analysis_state_t *echo_analysis_init(int duration_sec, int tones_per_combo)
     }
     state->rx_buffer_pos = 0;
     
-    /* Initialize chirp results */
-    for (i = 0; i < NUM_CHIRPS; i++) {
-        state->chirp_results[i].chirp_number = i + 1;
-        state->chirp_results[i].tx_timestamp_ms = 0;
-        state->chirp_results[i].rx_timestamp_ms = 0;
-        state->chirp_results[i].delay_ms = 0.0;
-        state->chirp_results[i].detected = 0;
-    }
+    init_chirp_results(state);
     
     /* Initialize Goertzel filters for all frequencies */
     for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) {
@@ -443,15 +475,7 @@ echo_analysis_state_t *echo_analysis_init(int duration_sec, int tones_per_combo)
         return NULL;
     }
     
-    /* Initialize per-frequency results */
-    for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) {
-        state->freq_results[i].freq_hz = echo_analysis_freqs[i];
-        state->freq_results[i].num_measurements = 0;
-        state->freq_results[i].sum_tx_level_dbm = 0.0;
-        state->freq_results[i].sum_rx_level_dbm = 0.0;
-        state->freq_results[i].sum_delay_ms = 0.0;
-        state->freq_results[i].sum_delay_sq_ms = 0.0;
-    }
+    init_freq_results(state);
     
     /* Initialize timing - start_time_ms will be set on first TX frame */
     state->start_time_ms = 0;
