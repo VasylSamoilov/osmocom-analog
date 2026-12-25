@@ -1122,6 +1122,194 @@ static double amps_calculate_sdr_bandwidth(const char **kanal, int num_kanal, do
 }
 #endif
 
+/* with an SDR every channel is on it; of several channels without types the first is the
+ * control and paging channel, the others voice channels */
+static void default_devices_and_types(void)
+{
+	int i;
+
+	if (use_sdr) {
+		/* set device */
+		for (i = 0; i < num_kanal; i++)
+			dsp_device[i] = "sdr";
+		num_device = num_kanal;
+		/* set channel types for more than 1 channel */
+		if (num_kanal > 1 && num_chan_type == 0) {
+			chan_type[0] = CHAN_TYPE_CC_PC;
+			for (i = 1; i < num_kanal; i++)
+				chan_type[i] = CHAN_TYPE_VC;
+			num_chan_type = num_kanal;
+		}
+	}
+	if (num_kanal == 1 && num_device == 0)
+		num_device = 1; /* use default */
+	if (num_kanal != num_device) {
+		fprintf(stderr, "You need to specify as many sound devices as you have channels.\n");
+		exit(0);
+	}
+	if (num_kanal == 1 && num_chan_type == 0)
+		num_chan_type = 1; /* use default */
+	if (num_kanal != num_chan_type) {
+		fprintf(stderr, "You need to specify as many channel types as you have channels.\n");
+		exit(0);
+	}
+}
+
+/* the SID / AID of the system (A or B) of the control channel, if none is given */
+static void default_sid(const char *control_kanal)
+{
+	if (!sid) {
+		if (amps_channel2band(atoi(control_kanal))[0] == 'A') {
+			if (!tacs)
+				sid = 1; /* Chicago */
+			else
+				sid = 2051; /* UK Vodafone */
+		} else {
+			if (!tacs)
+				sid = 40; /* Frisco */
+			else
+				sid = 3600; /* UK Cellnet */
+		}
+	}
+}
+
+/* the polarity of the transmitted deviation: 1 positive, -1 negative */
+static int tx_polarity(void)
+{
+	if (!strcmp(flip_polarity, "no"))
+		return 1; /* positive */
+	else if (!strcmp(flip_polarity, "yes"))
+		return -1; /* negative */
+	else if (use_sdr)
+		return 1; /* SDR is always positive */
+	else {
+		fprintf(stderr, "You must define, if the the TX deviation polarity has to be flipped. (-F yes | no) use '-h' for help.\n");
+		exit(0);
+	}
+}
+
+#ifdef HAVE_SDR
+/* the rate of the SDR for the band the channels take, selected before the channels are created;
+ * it may change dsp_samplerate */
+static int select_sdr_rate(void)
+{
+	double max_dev, max_mod, channel_bw, required_bw;
+
+	/* Get protocol-specific bandwidth parameters */
+	amps_get_bandwidth(tacs, &max_dev, &max_mod);
+	channel_bw = 2.0 * (max_dev + max_mod);
+
+	/* Calculate actual required bandwidth using same algorithm as sdr.c */
+	required_bw = amps_calculate_sdr_bandwidth((const char **)kanal, num_kanal, channel_bw);
+	if (required_bw <= 0) {
+		fprintf(stderr, "Failed to calculate SDR bandwidth!\n");
+		return -1;
+	}
+
+	/* Select optimal SDR rate (may update dsp_samplerate) */
+	return sdr_select_rate(required_bw, &dsp_samplerate);
+}
+#endif
+
+/* N-1 and CMAX-1 of the System Parameter Overhead Word 2 (TIA/EIA-553-A 3.7.1.2), 5 bits each:
+ * 20 where the operator has set none (-S n1= / cmax1=). The numbers of started paging and access
+ * channels are only logged. */
+static void default_capacity(void)
+{
+	int paging_ch = 0, access_ch = 0;
+	int n1_auto, cmax1_auto;
+	int i;
+
+	for (i = 0; i < num_kanal; i++) {
+		if (chan_type[i] == CHAN_TYPE_PC
+		 || chan_type[i] == CHAN_TYPE_CC_PC
+		 || chan_type[i] == CHAN_TYPE_CC_PC_VC)
+			paging_ch++;
+		if (chan_type[i] == CHAN_TYPE_CC
+		 || chan_type[i] == CHAN_TYPE_CC_PC
+		 || chan_type[i] == CHAN_TYPE_CC_PC_VC)
+			access_ch++;
+	}
+	if (paging_ch < 1) paging_ch = 1;   /* always at least one control channel */
+	if (access_ch < 1) access_ch = 1;
+	n1_auto = (n1 < 0);
+	cmax1_auto = (cmax1 < 0);
+	/* N and CMAX are not the number of channels this base runs: the
+	 * mobile takes the first N (CMAX) dedicated control channels,
+	 * counted from 334 upward (system B) or 333 downward (system A),
+	 * as the paging (access) channels and scans only those
+	 * (TIA/EIA-553-A 2.6.1.1.2: FIRSTCHP, LASTCHP = FIRSTCHP + N - 1).
+	 * Default N-1 = CMAX-1 = 20: all 21 dedicated control channels. */
+	if (n1_auto) {
+		n1 = 20;
+		LOGP(DAMPS, LOGL_INFO, "N-1=%d (all 21 dedicated control channels can be paging channels; %d started)\n",
+			n1, paging_ch);
+	} else
+		LOGP(DAMPS, LOGL_INFO, "N-1=%d set explicitly (%d paging channels detected)\n", n1, paging_ch);
+	if (cmax1_auto) {
+		cmax1 = 20;
+		LOGP(DAMPS, LOGL_INFO, "CMAX-1=%d (all 21 dedicated control channels can be access channels; %d started)\n",
+			cmax1, access_ch);
+	} else
+		LOGP(DAMPS, LOGL_INFO, "CMAX-1=%d set explicitly (%d access channels detected)\n", cmax1, access_ch);
+
+	/* One-line summary of how the capacity parameters were derived. */
+	LOGP(DAMPS, LOGL_INFO,
+		"Overhead Word 2 capacity: N=%d paging ch (N-1=%d, %s), CMAX=%d access ch (CMAX-1=%d, %s); broadcast on all %d channel(s)\n",
+		n1 + 1, n1, n1_auto ? "auto" : "override",
+		cmax1 + 1, cmax1, cmax1_auto ? "auto" : "override",
+		num_kanal);
+}
+
+/* the system information of a channel: the defaults and what the operator has set */
+static void channel_sysinfo(amps_si *si, const char *channel)
+{
+	int b;
+
+	init_sysinfo(si, ms_power, ms_power, dtx, dcc, sid >> 1, regh, regr, pureg, pdreg, locaid, regincr, bis);
+	/* Apply resolved N-1 / CMAX-1 (auto-counted above, or -S override). */
+	si->word2.n_1 = n1;
+	si->word2.cmax_1 = cmax1;
+	/* Remaining overhead global-action words: apply only when the
+	 * operator set them (otherwise leave init_sysinfo's defaults, which
+	 * prepare_sysinfo recognises as "do not broadcast"). */
+	if (olc_mask >= 0) {
+		for (b = 0; b < 16; b++)
+			si->overload.olc[b] = (olc_mask >> b) & 1;
+	}
+	if (acc_maxbusy >= 0) {
+		si->acc_attempt.maxbusy_pgr = acc_maxbusy;
+		si->acc_attempt.maxbusy_other = acc_maxbusy;
+	}
+	if (acc_maxsztr >= 0) {
+		si->acc_attempt.maxsztr_pgr = acc_maxsztr;
+		si->acc_attempt.maxsztr_other = acc_maxsztr;
+	}
+	if (newacc >= 0)
+		si->new_acc.newacc = newacc;
+	/* SDCC: apply only when the operator set it (default stays 0 =
+	 * feature off, as init_sysinfo leaves it). A non-zero combination
+	 * enables the SDCC feature (TIA/EIA-553-A 3.6.3.1, p.80). */
+	if (sdcc1 >= 0)
+		si->filler.sdcc1 = sdcc1;
+	if (sdcc2 >= 0)
+		si->filler.sdcc2 = sdcc2;
+	if (si->filler.sdcc1 || si->filler.sdcc2)
+		LOGP(DAMPS, LOGL_INFO, "SDCC feature enabled on channel %s: SDCC1=%d, SDCC2=%d (mobiles echo a non-zero combination to indicate SDCC capability)\n", channel, si->filler.sdcc1, si->filler.sdcc2);
+	/* BSCAP/BSPC: advertise air-interface versions in the access-type
+	 * overhead (TIA/EIA-553-A p.19). Apply only when the operator set
+	 * them; otherwise keep the init_sysinfo defaults (bscap=1, bspc=0). */
+	if (bscap >= 0)
+		si->acc_type.bscap = bscap & 7;
+	if (bspc >= 0)
+		si->acc_type.bspc = bspc & 15;
+	if (bscap >= 0 || bspc >= 0)
+		LOGP(DAMPS, LOGL_INFO, "Access-type air-interface version on channel %s: BSCAP=%d, BSPC=%d\n", channel, si->acc_type.bscap, si->acc_type.bspc);
+	/* Authentication stays OFF: init_sysinfo sets word1.auth=0 and there is
+	 * no switch to enable it (no CAVE engine). Mobiles are told auth is not
+	 * supported; any auth word they send is decode-logged in amps.c. */
+}
+
 int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset)
 {
 	int rc, argi;
@@ -1168,31 +1356,7 @@ int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset
 		print_help(argv[0]);
 		return 0;
 	}
-	if (use_sdr) {
-		/* set device */
-		for (i = 0; i < num_kanal; i++)
-			dsp_device[i] = "sdr";
-		num_device = num_kanal;
-		/* set channel types for more than 1 channel */
-		if (num_kanal > 1 && num_chan_type == 0) {
-			chan_type[0] = CHAN_TYPE_CC_PC;
-			for (i = 1; i < num_kanal; i++)
-				chan_type[i] = CHAN_TYPE_VC;
-			num_chan_type = num_kanal;
-		}
-	}
-	if (num_kanal == 1 && num_device == 0)
-		num_device = 1; /* use default */
-	if (num_kanal != num_device) {
-		fprintf(stderr, "You need to specify as many sound devices as you have channels.\n");
-		exit(0);
-	}
-	if (num_kanal == 1 && num_chan_type == 0)
-		num_chan_type = 1; /* use default */
-	if (num_kanal != num_chan_type) {
-		fprintf(stderr, "You need to specify as many channel types as you have channels.\n");
-		exit(0);
-	}
+	default_devices_and_types();
 
 	/* check for mandatory CC */
 	for (i = 0; i < num_kanal; i++) {
@@ -1203,22 +1367,7 @@ int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset
 		fprintf(stderr, "You must define at least one CC (control) or combined channel type. Quitting!\n");
 		goto fail;
 	}
-	// NOTE: Variable 'i' from above is used here:
-	/* default SID/AID, depending on system */
-	if (!sid) {
-		if (amps_channel2band(atoi(kanal[i]))[0] == 'A') {
-			if (!tacs)
-				sid = 1; /* Chicago */
-			else
-				sid = 2051; /* UK Vodafone */
-		} else {
-			if (!tacs)
-				sid = 40; /* Frisco */
-			else
-				sid = 3600; /* UK Cellnet */
-		}
-
-	}
+	default_sid(kanal[i]);
 
 	if (bis && dsp_buffer > 5) {
 		fprintf(stderr, "If you use BUSY/IDLE bit, you need to lower the round-trip delay to 5 ms (--buffer 5).\n");
@@ -1265,142 +1414,21 @@ int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset
 		fprintf(stderr, "*******************************************************************************\n");
 	}
 
-	if (!strcmp(flip_polarity, "no"))
-		polarity = 1; /* positive */
-	else if (!strcmp(flip_polarity, "yes"))
-		polarity = -1; /* negative */
-	else if (use_sdr)
-		polarity = 1; /* SDR is always positive */
-	else {
-		fprintf(stderr, "You must define, if the the TX deviation polarity has to be flipped. (-F yes | no) use '-h' for help.\n");
-		exit(0);
-	}
+	polarity = tx_polarity();
 
 #ifdef HAVE_SDR
 	/* Early SDR rate selection - BEFORE creating senders */
-	if (use_sdr) {
-		double max_dev, max_mod, channel_bw, required_bw;
-
-		/* Get protocol-specific bandwidth parameters */
-		amps_get_bandwidth(tacs, &max_dev, &max_mod);
-		channel_bw = 2.0 * (max_dev + max_mod);
-
-		/* Calculate actual required bandwidth using same algorithm as sdr.c */
-		required_bw = amps_calculate_sdr_bandwidth((const char **)kanal, num_kanal, channel_bw);
-		if (required_bw <= 0) {
-			fprintf(stderr, "Failed to calculate SDR bandwidth!\n");
-			goto fail;
-		}
-
-		/* Select optimal SDR rate (may update dsp_samplerate) */
-		rc = sdr_select_rate(required_bw, &dsp_samplerate);
-		if (rc < 0)
-			goto fail;
-	}
+	if (use_sdr && select_sdr_rate() < 0)
+		goto fail;
 #endif
 
+	default_capacity();
+
 	/* create transceiver instance */
-	/* Resolve N-1 / CMAX-1 (System Parameter Overhead Word 2, TIA/EIA-553-A
-	 * 3.7.1.2). When left at AUTO (-1), count the control-channel group the
-	 * base was actually started with: N = channels carrying the paging
-	 * function, CMAX = channels carrying the access function. In this type
-	 * model control/paging/access are combined on CC_PC / CC_PC_VC (and PC is
-	 * paging-only), and there is no access-only type, so the access count is
-	 * the control-channel group. The fields hold count-1 and are 5-bit, so
-	 * clamp to 0..31. An explicit -S n1=/cmax1= wins over the auto value. */
-	{
-		int paging_ch = 0, access_ch = 0;
-		int n1_auto, cmax1_auto;
-		for (i = 0; i < num_kanal; i++) {
-			if (chan_type[i] == CHAN_TYPE_PC
-			 || chan_type[i] == CHAN_TYPE_CC_PC
-			 || chan_type[i] == CHAN_TYPE_CC_PC_VC)
-				paging_ch++;
-			if (chan_type[i] == CHAN_TYPE_CC
-			 || chan_type[i] == CHAN_TYPE_CC_PC
-			 || chan_type[i] == CHAN_TYPE_CC_PC_VC)
-				access_ch++;
-		}
-		if (paging_ch < 1) paging_ch = 1;   /* always at least one control channel */
-		if (access_ch < 1) access_ch = 1;
-		n1_auto = (n1 < 0);
-		cmax1_auto = (cmax1 < 0);
-		/* N and CMAX are not the number of channels this base runs: the
-		 * mobile takes the first N (CMAX) dedicated control channels,
-		 * counted from 334 upward (system B) or 333 downward (system A),
-		 * as the paging (access) channels and scans only those
-		 * (TIA/EIA-553-A 2.6.1.1.2: FIRSTCHP, LASTCHP = FIRSTCHP + N - 1).
-		 * Counting the started channels gave N = 1 for one control channel:
-		 * then only 334/333 is a paging channel, and a control channel on
-		 * any other number is never found ("No Service"). Default as
-		 * upstream: N-1 = CMAX-1 = 20, all 21 dedicated control channels. */
-		if (n1_auto) {
-			n1 = 20;
-			LOGP(DAMPS, LOGL_INFO, "N-1=%d (all 21 dedicated control channels can be paging channels; %d started)\n",
-				n1, paging_ch);
-		} else
-			LOGP(DAMPS, LOGL_INFO, "N-1=%d set explicitly (%d paging channels detected)\n", n1, paging_ch);
-		if (cmax1_auto) {
-			cmax1 = 20;
-			LOGP(DAMPS, LOGL_INFO, "CMAX-1=%d (all 21 dedicated control channels can be access channels; %d started)\n",
-				cmax1, access_ch);
-		} else
-			LOGP(DAMPS, LOGL_INFO, "CMAX-1=%d set explicitly (%d access channels detected)\n", cmax1, access_ch);
-
-		/* One-line summary of how the capacity parameters were derived. */
-		LOGP(DAMPS, LOGL_INFO,
-			"Overhead Word 2 capacity: N=%d paging ch (N-1=%d, %s), CMAX=%d access ch (CMAX-1=%d, %s); broadcast on all %d channel(s)\n",
-			n1 + 1, n1, n1_auto ? "auto" : "override",
-			cmax1 + 1, cmax1, cmax1_auto ? "auto" : "override",
-			num_kanal);
-	}
-
 	for (i = 0; i < num_kanal; i++) {
 		amps_si si;
 
-		init_sysinfo(&si, ms_power, ms_power, dtx, dcc, sid >> 1, regh, regr, pureg, pdreg, locaid, regincr, bis);
-		/* Apply resolved N-1 / CMAX-1 (auto-counted above, or -S override). */
-		si.word2.n_1 = n1;
-		si.word2.cmax_1 = cmax1;
-		/* Remaining overhead global-action words: apply only when the
-		 * operator set them (otherwise leave init_sysinfo's defaults, which
-		 * prepare_sysinfo recognises as "do not broadcast"). */
-		if (olc_mask >= 0) {
-			int b;
-			for (b = 0; b < 16; b++)
-				si.overload.olc[b] = (olc_mask >> b) & 1;
-		}
-		if (acc_maxbusy >= 0) {
-			si.acc_attempt.maxbusy_pgr = acc_maxbusy;
-			si.acc_attempt.maxbusy_other = acc_maxbusy;
-		}
-		if (acc_maxsztr >= 0) {
-			si.acc_attempt.maxsztr_pgr = acc_maxsztr;
-			si.acc_attempt.maxsztr_other = acc_maxsztr;
-		}
-		if (newacc >= 0)
-			si.new_acc.newacc = newacc;
-		/* SDCC: apply only when the operator set it (default stays 0 =
-		 * feature off, as init_sysinfo leaves it). A non-zero combination
-		 * enables the SDCC feature (TIA/EIA-553-A 3.6.3.1, p.80). */
-		if (sdcc1 >= 0)
-			si.filler.sdcc1 = sdcc1;
-		if (sdcc2 >= 0)
-			si.filler.sdcc2 = sdcc2;
-		if (si.filler.sdcc1 || si.filler.sdcc2)
-			LOGP(DAMPS, LOGL_INFO, "SDCC feature enabled on channel %s: SDCC1=%d, SDCC2=%d (mobiles echo a non-zero combination to indicate SDCC capability)\n", kanal[i], si.filler.sdcc1, si.filler.sdcc2);
-		/* BSCAP/BSPC: advertise air-interface versions in the access-type
-		 * overhead (TIA/EIA-553-A p.19). Apply only when the operator set
-		 * them; otherwise keep the init_sysinfo defaults (bscap=1, bspc=0). */
-		if (bscap >= 0)
-			si.acc_type.bscap = bscap & 7;
-		if (bspc >= 0)
-			si.acc_type.bspc = bspc & 15;
-		if (bscap >= 0 || bspc >= 0)
-			LOGP(DAMPS, LOGL_INFO, "Access-type air-interface version on channel %s: BSCAP=%d, BSPC=%d\n", kanal[i], si.acc_type.bscap, si.acc_type.bspc);
-		/* Authentication stays OFF: init_sysinfo sets word1.auth=0 and there is
-		 * no switch to enable it (no CAVE engine). Mobiles are told auth is not
-		 * supported; any auth word they send is decode-logged in amps.c. */
+		channel_sysinfo(&si, kanal[i]);
 		rc = amps_create(kanal[i], chan_type[i], dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, do_pre_emphasis, do_de_emphasis, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, &si, sid, scc, polarity, send_callerid, tolerant, loopback);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
