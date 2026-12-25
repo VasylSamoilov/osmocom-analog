@@ -1145,6 +1145,315 @@ static int soapy_lo_check(sdr_t *sdr)
 }
 #endif
 
+/* The TX channels on the device: its centre frequency (off the channels where the device has a DC), each channel's
+ * offset and modulator. Returns -1 on failure */
+static int sdr_open_tx_channels(sdr_t *sdr, double *tx_frequency, int *am, int channels, double paging_frequency, int samplerate, double bandwidth, double modulation_index, int tx_file, double *tx_center_p)
+{
+	double tx_center_frequency = *tx_center_p;
+	int rc, c;
+
+	/* calculate required bandwidth (IQ rate) */
+
+	double tx_low_frequency = 0.0, tx_high_frequency = 0.0;
+	for (c = 0; c < channels; c++) {
+		sdr->chan[c].tx_frequency = tx_frequency[c];
+		if (c == 0 || sdr->chan[c].tx_frequency < tx_low_frequency)
+			tx_low_frequency = sdr->chan[c].tx_frequency;
+		if (c == 0 || sdr->chan[c].tx_frequency > tx_high_frequency)
+			tx_high_frequency = sdr->chan[c].tx_frequency;
+	}
+	if (sdr->paging_channel) {
+		sdr->chan[sdr->paging_channel].tx_frequency = paging_frequency;
+		if (sdr->chan[sdr->paging_channel].tx_frequency < tx_low_frequency)
+			tx_low_frequency = sdr->chan[sdr->paging_channel].tx_frequency;
+		if (sdr->chan[sdr->paging_channel].tx_frequency > tx_high_frequency)
+			tx_high_frequency = sdr->chan[sdr->paging_channel].tx_frequency;
+	}
+	tx_center_frequency = (tx_high_frequency + tx_low_frequency) / 2.0;
+
+	if (sdr_tx_is_rpitx()) {
+		int carriers = channels + (sdr->paging_channel ? 1 : 0);
+
+		if (carriers > 2) {
+			LOGP(DSDR, LOGL_ERROR, "rpitx can send one or two channels, not %d: it has one carrier that only moves in frequency.\n", carriers);
+			return -1;
+		}
+		for (c = 0; c < channels; c++) {
+			if (am[c])
+				LOGP(DSDR, LOGL_NOTICE, "rpitx cannot modulate the amplitude: AM channel %d only gets the carrier keyed on and off.\n", c);
+		}
+		if (carriers == 2) {
+			double spacing = tx_high_frequency - tx_low_frequency;
+			int tx_rate = sdr->tx_rate;
+
+			LOGP(DSDR, LOGL_NOTICE, "rpitx: two channels on one carrier (experimental, see docs/RPITX.md). The second channel at %.2f of the first one's level (--sdr-rpitx-ratio). The first channel should stay on (control channel), the second one may key on and off. One spacing on the far side of the first channel carries mixing products, keep it unused.\n", sdr_config->rpitx_ratio);
+			if (spacing > tx_rate / 3.0)
+				LOGP(DSDR, LOGL_NOTICE, "rpitx: the spacing of %.0f kHz is more than a third of the sample rate, mixing products fold back near the channels. Increase the sample rate.\n", spacing / 1e3);
+		}
+	}
+
+	/* prevent channel bandwidth from overlapping with the center frequency,
+	 * rpitx makes the carrier directly, it has no DC offset */
+	if (channels == 1 && !sdr->paging_channel && sdr_tx_is_rpitx()) {
+		LOGP(DSDR, LOGL_INFO, "rpitx: the carrier is the channel frequency.\n");
+	} else if (tx_file) {
+		/* an IQ file: no DC to keep off, the centre in the middle of the channels */
+		LOGP(DSDR, LOGL_INFO, "TX: the IQ file's centre %.6f MHz, in the middle of the channels.\n", tx_center_frequency / 1e6);
+	} else if (channels == 1 && !sdr->paging_channel) {
+		/* simple: just move off the center by two times half of the bandwidth */
+		tx_center_frequency -= 2.0 * bandwidth / 2.0;
+		/* Note: tx_low_frequency is kept at old center.
+		   Calculation of 'low_side' will become 0.
+		   This is correct, since there is no bandwidth
+		   below new center frequency.
+		 */
+		LOGP(DSDR, LOGL_INFO, "We shift center frequency %.0f KHz down (one channel bandwidth, the channel's edge half of it off the center), to prevent channel from overlapping with DC level.\n", bandwidth / 1e3);
+	} else {
+		/* find two channels that are aside the center */
+		double low_dist = 0, high_dist = 0, dist;
+		int low_c = -1, high_c = -1;
+		for (c = 0; c < channels; c++) {
+			dist = fabs(tx_center_frequency - sdr->chan[c].tx_frequency);
+			if (round(sdr->chan[c].tx_frequency) >= round(tx_center_frequency)) {
+				if (high_c < 0 || dist < high_dist) {
+					high_dist = dist;
+					high_c = c;
+				}
+			} else {
+				if (low_c < 0 || dist < low_dist) {
+					low_dist = dist;
+					low_c = c;
+				}
+			}
+		}
+		if (sdr->paging_channel) {
+			dist = fabs(tx_center_frequency - sdr->chan[sdr->paging_channel].tx_frequency);
+			if (round(sdr->chan[sdr->paging_channel].tx_frequency) >= round(tx_center_frequency)) {
+				if (high_c < 0 || dist < high_dist) {
+					high_dist = dist;
+					high_c = sdr->paging_channel;
+				}
+			} else {
+				if (low_c < 0 || dist < low_dist) {
+					low_dist = dist;
+					low_c = sdr->paging_channel;
+				}
+			}
+		}
+		/* new center = center of the two frequencies aside old center */
+		if (low_c >= 0 && high_c >= 0) {
+			tx_center_frequency =
+				((sdr->chan[low_c].tx_frequency) +
+				 (sdr->chan[high_c].tx_frequency)) / 2.0;
+			LOGP(DSDR, LOGL_INFO, "We move center frequency between the two channels in the middle, to prevent them from overlapping with DC level.\n");
+		}
+	}
+
+	/* show spectrum */
+	int tx_rate = sdr->tx_rate;
+	show_spectrum("TX", (double)tx_rate / 2.0, tx_center_frequency, tx_frequency, paging_frequency, channels);
+
+	/* range of TX */
+	double low_side, high_side, range;
+	low_side = (tx_center_frequency - tx_low_frequency) + bandwidth / 2.0;
+	high_side = (tx_high_frequency - tx_center_frequency) + bandwidth / 2.0;
+	range = ((low_side > high_side) ? low_side : high_side) * 2.0;
+	LOGP(DSDR, LOGL_INFO, "Total bandwidth (two sidebands) for all TX Frequencies: %.0f Hz\n", range);
+	sdr->span_tx = range;
+	if (range > 2.0 * usable_half(sdr, 1)) {
+		LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
+		LOGP(DSDR, LOGL_NOTICE, "The required bandwidth of %.0f Hz exceeds the usable %.0f Hz of the sample rate (%s).\n", range, 2.0 * usable_half(sdr, 1), sdr->rule_tx->name);
+		LOGP(DSDR, LOGL_NOTICE, "Please increase samplerate!\n");
+		LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
+		return -1;
+	}
+	LOGP(DSDR, LOGL_INFO, "Using center frequency: TX %.6f MHz\n", tx_center_frequency / 1e6);
+	lo_spur_notice("TX", &sdr->lo_tx, tx_center_frequency, sdr->tx_rate, tx_frequency, channels, bandwidth);
+	/* modulators at 0 Hz at the DSP rate, each channel's synthesizer
+	 * moves it to its offset at the SDR rate (the paging channel has
+	 * its own, so states stay continuous when a channel switches) */
+	for (c = 0; c < channels + (sdr->paging_channel ? 1 : 0); c++) {
+		double tx_offset = sdr->chan[c].tx_frequency - tx_center_frequency;
+
+		if (c < channels) {
+			sdr->chan[c].am = am[c];
+			if (am[c]) {
+				double gain, bias;
+				gain = modulation_index / 2.0;
+				bias = 1.0 - gain;
+				rc = am_mod_init(&sdr->chan[c].am_mod, samplerate, 0.0, sdr->amplitude * gain, sdr->amplitude * bias);
+			} else
+				rc = fm_mod_init(&sdr->chan[c].fm_mod, samplerate, 0.0, sdr_tx_amplitude(sdr, c, channels));
+		} else
+			rc = fm_mod_init(&sdr->chan[c].fm_mod, samplerate, 0.0, sdr_tx_amplitude(sdr, c, channels));
+		if (rc < 0)
+			return -1;
+		if (sdr->use_engine) {
+			/* registered with the engine by the caller */
+			sdr->chan[c].tx_offset = tx_offset;
+			LOGP(DSDR, LOGL_INFO, "TX %s %d: %.6f MHz, offset %+.1f kHz, filter bank\n",
+			     (c < channels) ? "channel" : "paging channel", c, sdr->chan[c].tx_frequency / 1e6, tx_offset / 1e3);
+			continue;
+		}
+		rc = channelizer_tx_init(&sdr->chan[c].tx_ch, sdr->tx_rate, samplerate, tx_offset, bandwidth, sdr->buffer_size);
+		if (rc < 0) {
+			LOGP(DSDR, LOGL_ERROR, "TX %s %.6f MHz: %s\n", (c < channels) ? "channel" : "paging channel", sdr->chan[c].tx_frequency / 1e6, channelizer_error());
+			return -1;
+		}
+		sdr->chan[c].tx_init = 1;
+		LOGP(DSDR, LOGL_INFO, "TX %s %d: %.6f MHz, offset %+.1f kHz, %d halfband stage(s) to %d S/s%s\n",
+		     (c < channels) ? "channel" : "paging channel", c, sdr->chan[c].tx_frequency / 1e6, tx_offset / 1e3,
+		     sdr->chan[c].tx_ch.hb_stages, sdr->chan[c].tx_ch.mid_rate, sdr->chan[c].tx_ch.use_resamp ? ", resampler" : "");
+	}
+	/* show gain */
+	LOGP(DSDR, LOGL_INFO, "Using gain: TX %.1f dB\n", sdr_config->tx_gain);
+
+	*tx_center_p = tx_center_frequency;
+	return 0;
+}
+
+/* The RX channels on the device: its centre frequency, each channel's offset and demodulator. Returns -1 on failure */
+static int sdr_open_rx_channels(sdr_t *sdr, double *rx_frequency, int *am, int channels, int samplerate, double bandwidth, double max_deviation, double max_modulation,
+				double modulation_index, int rx_file, double *rx_center_p)
+{
+	double rx_center_frequency = *rx_center_p;
+	int rc, c;
+
+	/* calculate required bandwidth (IQ rate) */
+	double rx_low_frequency = 0.0, rx_high_frequency = 0.0;
+	for (c = 0; c < channels; c++) {
+		sdr->chan[c].rx_frequency = rx_frequency[c];
+		if (c == 0 || sdr->chan[c].rx_frequency < rx_low_frequency)
+			rx_low_frequency = sdr->chan[c].rx_frequency;
+		if (c == 0 || sdr->chan[c].rx_frequency > rx_high_frequency)
+			rx_high_frequency = sdr->chan[c].rx_frequency;
+	}
+	rx_center_frequency = (rx_high_frequency + rx_low_frequency) / 2.0;
+
+	if (rx_file) {
+		/* an IQ file: its centre, the channels where they are (no DC to avoid) */
+		rx_center_frequency = sdr_file_rx_centre();
+		if (rx_low_frequency > rx_center_frequency)
+			rx_low_frequency = rx_center_frequency;
+		if (rx_high_frequency < rx_center_frequency)
+			rx_high_frequency = rx_center_frequency;
+		for (c = 0; c < channels; c++) {
+			if (file_band_check("RX channel", sdr->chan[c].rx_frequency, bandwidth / 2.0, 1) < 0)
+				return -1;
+		}
+	} else
+	/* prevent channel bandwidth from overlapping with the center frequency */
+	if (channels == 1) {
+		/* simple: just move off the center by two times half of the bandwidth */
+		rx_center_frequency -= 2.0 * bandwidth / 2.0;
+		/* Note: rx_low_frequency is kept at old center.
+		   Calculation of 'low_side' will become 0.
+		   This is correct, since there is no bandwidth
+		   below new center frequency.
+		 */
+		LOGP(DSDR, LOGL_INFO, "We shift center frequency %.0f KHz down (one channel bandwidth, the channel's edge half of it off the center), to prevent channel from overlapping with DC level.\n", bandwidth / 1e3);
+	} else {
+		/* find two channels that are aside the center */
+		double low_dist, high_dist, dist;
+		int low_c = -1, high_c = -1;
+		for (c = 0; c < channels; c++) {
+			dist = fabs(rx_center_frequency - sdr->chan[c].rx_frequency);
+			if (round(sdr->chan[c].rx_frequency) >= round(rx_center_frequency)) {
+				if (high_c < 0 || dist < high_dist) {
+					high_dist = dist;
+					high_c = c;
+				}
+			} else {
+				if (low_c < 0 || dist < low_dist) {
+					low_dist = dist;
+					low_c = c;
+				}
+			}
+		}
+		/* new center = center of the two frequencies aside old center */
+		if (low_c >= 0 && high_c >= 0) {
+			rx_center_frequency =
+				((sdr->chan[low_c].rx_frequency) +
+				 (sdr->chan[high_c].rx_frequency)) / 2.0;
+			LOGP(DSDR, LOGL_INFO, "We move center frequency between the two channels in the middle, to prevent them from overlapping with DC level.\n");
+		}
+	}
+
+	/* show spectrum */
+	int rx_rate = sdr->rx_rate;
+	show_spectrum("RX", (double)rx_rate / 2.0, rx_center_frequency, rx_frequency, 0.0, channels);
+
+	/* range of RX */
+	double low_side, high_side, range;
+	low_side = (rx_center_frequency - rx_low_frequency) + bandwidth / 2.0;
+	high_side = (rx_high_frequency - rx_center_frequency) + bandwidth / 2.0;
+	range = ((low_side > high_side) ? low_side : high_side) * 2.0;
+	LOGP(DSDR, LOGL_INFO, "Total bandwidth (two sidebands) for all RX Frequencies: %.0f Hz\n", range);
+	sdr->span_rx = range;
+	if (range > 2.0 * usable_half(sdr, 0)) {
+		LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
+		LOGP(DSDR, LOGL_NOTICE, "The required bandwidth of %.0f Hz exceeds the usable %.0f Hz of the sample rate (%s).\n", range, 2.0 * usable_half(sdr, 0), sdr->rule_rx->name);
+		LOGP(DSDR, LOGL_NOTICE, "Please increase samplerate!\n");
+		LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
+		return -1;
+	}
+	LOGP(DSDR, LOGL_INFO, "Using center frequency: RX %.6f MHz\n", rx_center_frequency / 1e6);
+	lo_spur_notice("RX", &sdr->lo_rx, rx_center_frequency, sdr->rx_rate, rx_frequency, channels, bandwidth);
+	/* each channel's channelizer takes it from its offset at the SDR rate
+	 * to 0 Hz at the DSP rate, the demodulators work at 0 Hz */
+	if (sdr_config->rx_clock_only)
+		LOGP(DSDR, LOGL_INFO, "RX: the stream as the TX's clock only: no channels, no demodulators.\n");
+	for (c = 0; c < channels && !sdr_config->rx_clock_only; c++) {
+		double rx_offset = sdr->chan[c].rx_frequency - rx_center_frequency;
+
+		sdr->chan[c].am = am[c];
+		if (am[c])
+			rc = am_demod_init(&sdr->chan[c].am_demod, samplerate, 0.0, bandwidth / 2.0, 1.0 / modulation_index); /* bandwidth is only one side band */
+		else
+			rc = rx_fm_init(sdr, c, samplerate, bandwidth); /* bandwidth are deviation and both sidebands */
+		if (rc < 0)
+			return -1;
+		sdr->chan[c].rx_offset = rx_offset;
+		if (sdr->use_engine) {
+			/* registered with the engine by the caller */
+			LOGP(DSDR, LOGL_INFO, "RX channel %d: %.6f MHz, offset %+.1f kHz, filter bank\n",
+			     c, sdr->chan[c].rx_frequency / 1e6, rx_offset / 1e3);
+			continue;
+		}
+		rc = channelizer_rx_init(&sdr->chan[c].rx_ch, sdr->rx_rate, samplerate, rx_offset, bandwidth, sdr->rx_max_in);
+		if (rc < 0) {
+			LOGP(DSDR, LOGL_ERROR, "RX channel %.6f MHz: %s\n", sdr->chan[c].rx_frequency / 1e6, channelizer_error());
+			return -1;
+		}
+		sdr->chan[c].rx_init = 1;
+		LOGP(DSDR, LOGL_INFO, "RX channel %d: %.6f MHz, offset %+.1f kHz, %d halfband stage(s) to %d S/s%s\n",
+		     c, sdr->chan[c].rx_frequency / 1e6, rx_offset / 1e3,
+		     sdr->chan[c].rx_ch.hb_stages, sdr->chan[c].rx_ch.mid_rate, sdr->chan[c].rx_ch.use_resamp ? ", resampler" : "");
+	}
+	/* show gain */
+	LOGP(DSDR, LOGL_INFO, "Using gain: RX %.1f dB\n", sdr_config->rx_gain);
+	/* init measurements display */
+	for (c = 0; c < channels; c++) {
+		sender_t *sender = get_sender_by_empfangsfrequenz(sdr->chan[c].rx_frequency);
+		if (!sender)
+			continue;
+		sdr->chan[c].dmp_rf_level = display_measurements_add(&sender->dispmeas, "RF Level", "%.1f dB", DISPLAY_MEAS_AVG, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
+		if (sdr->chan[c].dmp_rf_level)
+			sdr->chan[c].dmp_rf_level->of_sdr = 1;
+		if (!am[c]) {
+			sdr->chan[c].dmp_freq_offset = display_measurements_add(&sender->dispmeas, "Freq. Offset", "%+.2f KHz", DISPLAY_MEAS_AVG, DISPLAY_MEAS_CENTER, -max_modulation / 1000.0 * 2.0, max_modulation / 1000.0 * 2.0, 0.0);
+			if (sdr->chan[c].dmp_freq_offset)
+				sdr->chan[c].dmp_freq_offset->of_sdr = 1;
+			sdr->chan[c].dmp_deviation = display_measurements_add(&sender->dispmeas, "Deviation", "%.2f KHz", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_LEFT, 0.0, max_deviation / 1000.0 * 1.5, max_deviation / 1000.0);
+			if (sdr->chan[c].dmp_deviation)
+				sdr->chan[c].dmp_deviation->of_sdr = 1;
+		}
+	}
+
+	*rx_center_p = rx_center_frequency;
+	return 0;
+}
+
 static void *sdr_open_internal(int direction, const char *device, double *tx_frequency, double *rx_frequency, int *am, int channels, double paging_frequency, int samplerate, int buffer_size, double interval, double max_deviation, double max_modulation, double modulation_index)
 {
 	sdr_t *sdr;
@@ -1481,163 +1790,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		}
 	}
 
-	if (tx_frequency && channels) {
-		/* calculate required bandwidth (IQ rate) */
-
-		double tx_low_frequency = 0.0, tx_high_frequency = 0.0;
-		for (c = 0; c < channels; c++) {
-			sdr->chan[c].tx_frequency = tx_frequency[c];
-			if (c == 0 || sdr->chan[c].tx_frequency < tx_low_frequency)
-				tx_low_frequency = sdr->chan[c].tx_frequency;
-			if (c == 0 || sdr->chan[c].tx_frequency > tx_high_frequency)
-				tx_high_frequency = sdr->chan[c].tx_frequency;
-		}
-		if (sdr->paging_channel) {
-			sdr->chan[sdr->paging_channel].tx_frequency = paging_frequency;
-			if (sdr->chan[sdr->paging_channel].tx_frequency < tx_low_frequency)
-				tx_low_frequency = sdr->chan[sdr->paging_channel].tx_frequency;
-			if (sdr->chan[sdr->paging_channel].tx_frequency > tx_high_frequency)
-				tx_high_frequency = sdr->chan[sdr->paging_channel].tx_frequency;
-		}
-		tx_center_frequency = (tx_high_frequency + tx_low_frequency) / 2.0;
-
-		if (sdr_tx_is_rpitx()) {
-			int carriers = channels + (sdr->paging_channel ? 1 : 0);
-
-			if (carriers > 2) {
-				LOGP(DSDR, LOGL_ERROR, "rpitx can send one or two channels, not %d: it has one carrier that only moves in frequency.\n", carriers);
-				goto error;
-			}
-			for (c = 0; c < channels; c++) {
-				if (am[c])
-					LOGP(DSDR, LOGL_NOTICE, "rpitx cannot modulate the amplitude: AM channel %d only gets the carrier keyed on and off.\n", c);
-			}
-			if (carriers == 2) {
-				double spacing = tx_high_frequency - tx_low_frequency;
-				int tx_rate = sdr->tx_rate;
-
-				LOGP(DSDR, LOGL_NOTICE, "rpitx: two channels on one carrier (experimental, see docs/RPITX.md). The second channel at %.2f of the first one's level (--sdr-rpitx-ratio). The first channel should stay on (control channel), the second one may key on and off. One spacing on the far side of the first channel carries mixing products, keep it unused.\n", sdr_config->rpitx_ratio);
-				if (spacing > tx_rate / 3.0)
-					LOGP(DSDR, LOGL_NOTICE, "rpitx: the spacing of %.0f kHz is more than a third of the sample rate, mixing products fold back near the channels. Increase the sample rate.\n", spacing / 1e3);
-			}
-		}
-
-		/* prevent channel bandwidth from overlapping with the center frequency,
-		 * rpitx makes the carrier directly, it has no DC offset */
-		if (channels == 1 && !sdr->paging_channel && sdr_tx_is_rpitx()) {
-			LOGP(DSDR, LOGL_INFO, "rpitx: the carrier is the channel frequency.\n");
-		} else if (tx_file) {
-			/* an IQ file: no DC to keep off, the centre in the middle of the channels */
-			LOGP(DSDR, LOGL_INFO, "TX: the IQ file's centre %.6f MHz, in the middle of the channels.\n", tx_center_frequency / 1e6);
-		} else if (channels == 1 && !sdr->paging_channel) {
-			/* simple: just move off the center by two times half of the bandwidth */
-			tx_center_frequency -= 2.0 * bandwidth / 2.0;
-			/* Note: tx_low_frequency is kept at old center.
-			   Calculation of 'low_side' will become 0.
-			   This is correct, since there is no bandwidth
-			   below new center frequency.
-			 */
-			LOGP(DSDR, LOGL_INFO, "We shift center frequency %.0f KHz down (one channel bandwidth, the channel's edge half of it off the center), to prevent channel from overlapping with DC level.\n", bandwidth / 1e3);
-		} else {
-			/* find two channels that are aside the center */
-			double low_dist = 0, high_dist = 0, dist;
-			int low_c = -1, high_c = -1;
-			for (c = 0; c < channels; c++) {
-				dist = fabs(tx_center_frequency - sdr->chan[c].tx_frequency);
-				if (round(sdr->chan[c].tx_frequency) >= round(tx_center_frequency)) {
-					if (high_c < 0 || dist < high_dist) {
-						high_dist = dist;
-						high_c = c;
-					}
-				} else {
-					if (low_c < 0 || dist < low_dist) {
-						low_dist = dist;
-						low_c = c;
-					}
-				}
-			}
-			if (sdr->paging_channel) {
-				dist = fabs(tx_center_frequency - sdr->chan[sdr->paging_channel].tx_frequency);
-				if (round(sdr->chan[sdr->paging_channel].tx_frequency) >= round(tx_center_frequency)) {
-					if (high_c < 0 || dist < high_dist) {
-						high_dist = dist;
-						high_c = sdr->paging_channel;
-					}
-				} else {
-					if (low_c < 0 || dist < low_dist) {
-						low_dist = dist;
-						low_c = sdr->paging_channel;
-					}
-				}
-			}
-			/* new center = center of the two frequencies aside old center */
-			if (low_c >= 0 && high_c >= 0) {
-				tx_center_frequency =
-					((sdr->chan[low_c].tx_frequency) +
-					 (sdr->chan[high_c].tx_frequency)) / 2.0;
-				LOGP(DSDR, LOGL_INFO, "We move center frequency between the two channels in the middle, to prevent them from overlapping with DC level.\n");
-			}
-		}
-
-		/* show spectrum */
-		int tx_rate = sdr->tx_rate;
-		show_spectrum("TX", (double)tx_rate / 2.0, tx_center_frequency, tx_frequency, paging_frequency, channels);
-
-		/* range of TX */
-		double low_side, high_side, range;
-		low_side = (tx_center_frequency - tx_low_frequency) + bandwidth / 2.0;
-		high_side = (tx_high_frequency - tx_center_frequency) + bandwidth / 2.0;
-		range = ((low_side > high_side) ? low_side : high_side) * 2.0;
-		LOGP(DSDR, LOGL_INFO, "Total bandwidth (two sidebands) for all TX Frequencies: %.0f Hz\n", range);
-		sdr->span_tx = range;
-		if (range > 2.0 * usable_half(sdr, 1)) {
-			LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
-			LOGP(DSDR, LOGL_NOTICE, "The required bandwidth of %.0f Hz exceeds the usable %.0f Hz of the sample rate (%s).\n", range, 2.0 * usable_half(sdr, 1), sdr->rule_tx->name);
-			LOGP(DSDR, LOGL_NOTICE, "Please increase samplerate!\n");
-			LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
-			goto error;
-		}
-		LOGP(DSDR, LOGL_INFO, "Using center frequency: TX %.6f MHz\n", tx_center_frequency / 1e6);
-		lo_spur_notice("TX", &sdr->lo_tx, tx_center_frequency, sdr->tx_rate, tx_frequency, channels, bandwidth);
-		/* modulators at 0 Hz at the DSP rate, each channel's synthesizer
-		 * moves it to its offset at the SDR rate (the paging channel has
-		 * its own, so states stay continuous when a channel switches) */
-		for (c = 0; c < channels + (sdr->paging_channel ? 1 : 0); c++) {
-			double tx_offset = sdr->chan[c].tx_frequency - tx_center_frequency;
-
-			if (c < channels) {
-				sdr->chan[c].am = am[c];
-				if (am[c]) {
-					double gain, bias;
-					gain = modulation_index / 2.0;
-					bias = 1.0 - gain;
-					rc = am_mod_init(&sdr->chan[c].am_mod, samplerate, 0.0, sdr->amplitude * gain, sdr->amplitude * bias);
-				} else
-					rc = fm_mod_init(&sdr->chan[c].fm_mod, samplerate, 0.0, sdr_tx_amplitude(sdr, c, channels));
-			} else
-				rc = fm_mod_init(&sdr->chan[c].fm_mod, samplerate, 0.0, sdr_tx_amplitude(sdr, c, channels));
-			if (rc < 0)
-				goto error;
-			if (sdr->use_engine) {
-				/* registered with the engine below */
-				sdr->chan[c].tx_offset = tx_offset;
-				LOGP(DSDR, LOGL_INFO, "TX %s %d: %.6f MHz, offset %+.1f kHz, filter bank\n",
-				     (c < channels) ? "channel" : "paging channel", c, sdr->chan[c].tx_frequency / 1e6, tx_offset / 1e3);
-				continue;
-			}
-			rc = channelizer_tx_init(&sdr->chan[c].tx_ch, sdr->tx_rate, samplerate, tx_offset, bandwidth, sdr->buffer_size);
-			if (rc < 0) {
-				LOGP(DSDR, LOGL_ERROR, "TX %s %.6f MHz: %s\n", (c < channels) ? "channel" : "paging channel", sdr->chan[c].tx_frequency / 1e6, channelizer_error());
-				goto error;
-			}
-			sdr->chan[c].tx_init = 1;
-			LOGP(DSDR, LOGL_INFO, "TX %s %d: %.6f MHz, offset %+.1f kHz, %d halfband stage(s) to %d S/s%s\n",
-			     (c < channels) ? "channel" : "paging channel", c, sdr->chan[c].tx_frequency / 1e6, tx_offset / 1e3,
-			     sdr->chan[c].tx_ch.hb_stages, sdr->chan[c].tx_ch.mid_rate, sdr->chan[c].tx_ch.use_resamp ? ", resampler" : "");
-		}
-		/* show gain */
-		LOGP(DSDR, LOGL_INFO, "Using gain: TX %.1f dB\n", sdr_config->tx_gain);
-	}
+	if (tx_frequency && channels && sdr_open_tx_channels(sdr, tx_frequency, am, channels, paging_frequency, samplerate, bandwidth, modulation_index, tx_file, &tx_center_frequency) < 0)
+		goto error;
 
 	if (rx_frequency && !channels && !server_nmax && rx_file) {
 		/* an IQ file: the band where the file has it (its offset from the file's centre) */
@@ -1655,138 +1809,8 @@ static void *sdr_open_internal(int direction, const char *device, double *tx_fre
 		if (sdr->lo_rx.band_shift != 0.0)
 			LOGP(DSDR, LOGL_INFO, "RX: the band %+.1f kHz off the centre %.6f MHz (off the DC)\n", sdr->lo_rx.band_shift / 1e3, rx_center_frequency / 1e6);
 	}
-	if (rx_frequency && channels) {
-		/* calculate required bandwidth (IQ rate) */
-		double rx_low_frequency = 0.0, rx_high_frequency = 0.0;
-		for (c = 0; c < channels; c++) {
-			sdr->chan[c].rx_frequency = rx_frequency[c];
-			if (c == 0 || sdr->chan[c].rx_frequency < rx_low_frequency)
-				rx_low_frequency = sdr->chan[c].rx_frequency;
-			if (c == 0 || sdr->chan[c].rx_frequency > rx_high_frequency)
-				rx_high_frequency = sdr->chan[c].rx_frequency;
-		}
-		rx_center_frequency = (rx_high_frequency + rx_low_frequency) / 2.0;
-
-		if (rx_file) {
-			/* an IQ file: its centre, the channels where they are (no DC to avoid) */
-			rx_center_frequency = sdr_file_rx_centre();
-			if (rx_low_frequency > rx_center_frequency)
-				rx_low_frequency = rx_center_frequency;
-			if (rx_high_frequency < rx_center_frequency)
-				rx_high_frequency = rx_center_frequency;
-			for (c = 0; c < channels; c++) {
-				if (file_band_check("RX channel", sdr->chan[c].rx_frequency, bandwidth / 2.0, 1) < 0)
-					goto error;
-			}
-		} else
-		/* prevent channel bandwidth from overlapping with the center frequency */
-		if (channels == 1) {
-			/* simple: just move off the center by two times half of the bandwidth */
-			rx_center_frequency -= 2.0 * bandwidth / 2.0;
-			/* Note: rx_low_frequency is kept at old center.
-			   Calculation of 'low_side' will become 0.
-			   This is correct, since there is no bandwidth
-			   below new center frequency.
-			 */
-			LOGP(DSDR, LOGL_INFO, "We shift center frequency %.0f KHz down (one channel bandwidth, the channel's edge half of it off the center), to prevent channel from overlapping with DC level.\n", bandwidth / 1e3);
-		} else {
-			/* find two channels that are aside the center */
-			double low_dist, high_dist, dist;
-			int low_c = -1, high_c = -1;
-			for (c = 0; c < channels; c++) {
-				dist = fabs(rx_center_frequency - sdr->chan[c].rx_frequency);
-				if (round(sdr->chan[c].rx_frequency) >= round(rx_center_frequency)) {
-					if (high_c < 0 || dist < high_dist) {
-						high_dist = dist;
-						high_c = c;
-					}
-				} else {
-					if (low_c < 0 || dist < low_dist) {
-						low_dist = dist;
-						low_c = c;
-					}
-				}
-			}
-			/* new center = center of the two frequencies aside old center */
-			if (low_c >= 0 && high_c >= 0) {
-				rx_center_frequency =
-					((sdr->chan[low_c].rx_frequency) +
-					 (sdr->chan[high_c].rx_frequency)) / 2.0;
-				LOGP(DSDR, LOGL_INFO, "We move center frequency between the two channels in the middle, to prevent them from overlapping with DC level.\n");
-			}
-		}
-
-		/* show spectrum */
-		int rx_rate = sdr->rx_rate;
-		show_spectrum("RX", (double)rx_rate / 2.0, rx_center_frequency, rx_frequency, 0.0, channels);
-
-		/* range of RX */
-		double low_side, high_side, range;
-		low_side = (rx_center_frequency - rx_low_frequency) + bandwidth / 2.0;
-		high_side = (rx_high_frequency - rx_center_frequency) + bandwidth / 2.0;
-		range = ((low_side > high_side) ? low_side : high_side) * 2.0;
-		LOGP(DSDR, LOGL_INFO, "Total bandwidth (two sidebands) for all RX Frequencies: %.0f Hz\n", range);
-		sdr->span_rx = range;
-		if (range > 2.0 * usable_half(sdr, 0)) {
-			LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
-			LOGP(DSDR, LOGL_NOTICE, "The required bandwidth of %.0f Hz exceeds the usable %.0f Hz of the sample rate (%s).\n", range, 2.0 * usable_half(sdr, 0), sdr->rule_rx->name);
-			LOGP(DSDR, LOGL_NOTICE, "Please increase samplerate!\n");
-			LOGP(DSDR, LOGL_NOTICE, "*******************************************************************************\n");
-			goto error;
-		}
-		LOGP(DSDR, LOGL_INFO, "Using center frequency: RX %.6f MHz\n", rx_center_frequency / 1e6);
-		lo_spur_notice("RX", &sdr->lo_rx, rx_center_frequency, sdr->rx_rate, rx_frequency, channels, bandwidth);
-		/* each channel's channelizer takes it from its offset at the SDR rate
-		 * to 0 Hz at the DSP rate, the demodulators work at 0 Hz */
-		if (sdr_config->rx_clock_only)
-			LOGP(DSDR, LOGL_INFO, "RX: the stream as the TX's clock only: no channels, no demodulators.\n");
-		for (c = 0; c < channels && !sdr_config->rx_clock_only; c++) {
-			double rx_offset = sdr->chan[c].rx_frequency - rx_center_frequency;
-
-			sdr->chan[c].am = am[c];
-			if (am[c])
-				rc = am_demod_init(&sdr->chan[c].am_demod, samplerate, 0.0, bandwidth / 2.0, 1.0 / modulation_index); /* bandwidth is only one side band */
-			else
-				rc = rx_fm_init(sdr, c, samplerate, bandwidth); /* bandwidth are deviation and both sidebands */
-			if (rc < 0)
-				goto error;
-			sdr->chan[c].rx_offset = rx_offset;
-			if (sdr->use_engine) {
-				/* registered with the engine below */
-				LOGP(DSDR, LOGL_INFO, "RX channel %d: %.6f MHz, offset %+.1f kHz, filter bank\n",
-				     c, sdr->chan[c].rx_frequency / 1e6, rx_offset / 1e3);
-				continue;
-			}
-			rc = channelizer_rx_init(&sdr->chan[c].rx_ch, sdr->rx_rate, samplerate, rx_offset, bandwidth, sdr->rx_max_in);
-			if (rc < 0) {
-				LOGP(DSDR, LOGL_ERROR, "RX channel %.6f MHz: %s\n", sdr->chan[c].rx_frequency / 1e6, channelizer_error());
-				goto error;
-			}
-			sdr->chan[c].rx_init = 1;
-			LOGP(DSDR, LOGL_INFO, "RX channel %d: %.6f MHz, offset %+.1f kHz, %d halfband stage(s) to %d S/s%s\n",
-			     c, sdr->chan[c].rx_frequency / 1e6, rx_offset / 1e3,
-			     sdr->chan[c].rx_ch.hb_stages, sdr->chan[c].rx_ch.mid_rate, sdr->chan[c].rx_ch.use_resamp ? ", resampler" : "");
-		}
-		/* show gain */
-		LOGP(DSDR, LOGL_INFO, "Using gain: RX %.1f dB\n", sdr_config->rx_gain);
-		/* init measurements display */
-		for (c = 0; c < channels; c++) {
-			sender_t *sender = get_sender_by_empfangsfrequenz(sdr->chan[c].rx_frequency);
-			if (!sender)
-				continue;
-			sdr->chan[c].dmp_rf_level = display_measurements_add(&sender->dispmeas, "RF Level", "%.1f dB", DISPLAY_MEAS_AVG, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
-			if (sdr->chan[c].dmp_rf_level)
-				sdr->chan[c].dmp_rf_level->of_sdr = 1;
-			if (!am[c]) {
-				sdr->chan[c].dmp_freq_offset = display_measurements_add(&sender->dispmeas, "Freq. Offset", "%+.2f KHz", DISPLAY_MEAS_AVG, DISPLAY_MEAS_CENTER, -max_modulation / 1000.0 * 2.0, max_modulation / 1000.0 * 2.0, 0.0);
-				if (sdr->chan[c].dmp_freq_offset)
-					sdr->chan[c].dmp_freq_offset->of_sdr = 1;
-				sdr->chan[c].dmp_deviation = display_measurements_add(&sender->dispmeas, "Deviation", "%.2f KHz", DISPLAY_MEAS_PEAK2PEAK, DISPLAY_MEAS_LEFT, 0.0, max_deviation / 1000.0 * 1.5, max_deviation / 1000.0);
-				if (sdr->chan[c].dmp_deviation)
-					sdr->chan[c].dmp_deviation->of_sdr = 1;
-			}
-		}
-	}
+	if (rx_frequency && channels && sdr_open_rx_channels(sdr, rx_frequency, am, channels, samplerate, bandwidth, max_deviation, max_modulation, modulation_index, rx_file, &rx_center_frequency) < 0)
+		goto error;
 
 	/* engine mode: the program's channels as one group (a backend's
 	 * device has none, its programs register theirs) */
