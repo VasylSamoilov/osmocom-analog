@@ -113,6 +113,7 @@ static const char *receive(time_t from)
 	/* 130 s from second 55 on */
 	check(fabs(measured("current_second") - 5.0) <= 1.0 && measured("signal_quality") > 90.0 && fabs(measured("signal_level")) < 3.0
 	   && fabs(measured("input_level") - measured("signal_level")) < 1.0, "level, quality and second");
+	ask("{\"op\":\"unsubscribe\",\"addr\":\"dcf77/time\"}");
 	dcf77_control_remove();
 	dcf77_destroy(dcf77);
 	return answer;

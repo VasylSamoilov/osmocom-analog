@@ -347,8 +347,8 @@ void calls_control_poll(void)
 	for (i = 0; i < CALLS_MAX; i++) {
 		item = &items[i];
 		if (item->callref && call_get_info(item->callref, NULL) < 0) {
-			control_remove(&item->echo);
-			control_remove(&item->c);
+			control_remove_gone(&item->echo);
+			control_remove_gone(&item->c);
 			item->callref = 0;
 		}
 	}

@@ -178,7 +178,7 @@ static const control_action_t air_actions[] = {
 static void remove_item(item_t *item)
 {
 	if (item->used)
-		control_remove(&item->c);
+		control_remove_gone(&item->c);
 	item->used = 0;
 }
 

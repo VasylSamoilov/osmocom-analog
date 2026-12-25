@@ -419,7 +419,7 @@ static int watch(void)
 					printf(" = ");
 					print_value(json_get(n, "value"));
 				} else if (json_get(n, "values")) {
-					printf("  ");
+					printf(!strcmp(text_of(n, "event"), "added") ? "  added  " : "  ");
 					print_value(json_get(n, "values"));
 				} else {
 					printf("  %s", text_of(n, "event"));

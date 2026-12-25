@@ -46,6 +46,7 @@ typedef struct entry {
 	const control_component_t	*c;
 	unsigned long			number;
 	char				*base;		/* the settings at the start or as saved */
+	int				untold;		/* offered since the last pass: clients are not told yet */
 } entry_t;
 
 /* What a client was told last about a component: its settings, then its status */
@@ -53,7 +54,6 @@ typedef struct seen {
 	struct seen	*next;
 	unsigned long	number;
 	char		*path;
-	int		present;
 	size_t		cfg_size;
 	char		data[];
 } seen_t;
@@ -100,6 +100,7 @@ typedef struct client {
 
 static entry_t *entries;
 static unsigned long entry_number;
+static int untold_n;		/* entries that are untold */
 static client_t clients[MAX_CLIENTS];
 static int listen_fd = -1;
 static char *where_text, *unlink_path;
@@ -113,6 +114,7 @@ static client_t *asking;	/* its action or change of settings runs now, NULL: non
  */
 
 static void end_streams(const control_component_t *c);
+static void tell_removed(const entry_t *e, int read);
 
 static entry_t *find_entry(const char *path, size_t len)
 {
@@ -146,25 +148,39 @@ int control_add(const control_component_t *component)
 	}
 	e->c = component;
 	e->number = ++entry_number;
+	e->untold = 1;
+	untold_n++;
 	for (link = &entries; *link; link = &(*link)->next)
 		;
 	*link = e;
 	return 0;
 }
 
-void control_remove(const control_component_t *component)
+static void remove_entry(const control_component_t *component, int read)
 {
 	entry_t *e, **link;
 
 	for (link = &entries; (e = *link); link = &e->next) {
 		if (e->c == component) {
 			end_streams(component);
+			tell_removed(e, read);
+			untold_n -= e->untold;
 			*link = e->next;
 			free(e->base);
 			free(e);
 			return;
 		}
 	}
+}
+
+void control_remove(const control_component_t *component)
+{
+	remove_entry(component, 1);
+}
+
+void control_remove_gone(const control_component_t *component)
+{
+	remove_entry(component, 0);
 }
 
 /* The component's path is the address, or below it; an empty address is above all */
@@ -1029,15 +1045,44 @@ static void keep_seen(client_t *client, seen_t *seen, const entry_t *e, const ch
 		client->seen = seen;
 	}
 	memcpy(seen->data, data, size);
-	seen->present = 1;
 }
 
-/* Tell a client what has changed since the last time in the components that a due subscription covers, and
- * which components are gone. A value is told once, however many subscriptions cover it. all: every subscription is due. */
+/* Tell a client a component that it has not been told about, with all its values */
+static void tell_added(client_t *client, const control_component_t *c, const char *data, size_t cfg_size)
+{
+	json_out_t *out = event_out(client);
+	const setting_t *s;
+	const control_field_t *f;
+
+	event_open(client, "added", c->path);
+	json_open(out, "values", '{');
+	for (s = c->settings; s && s->name; s++)
+		write_setting(out, s->name, s, data);
+	for (f = c->status; f && f->name; f++)
+		write_field(out, f->name, f, data + cfg_size);
+	json_close(out, '}');
+	event_end(client);
+}
+
+/* Tell a client what it was not told yet of a component with these values: the component itself, or the values that
+ * differ. most: what its subscriptions cover of it, as coverage() */
+static void tell_component(client_t *client, const entry_t *e, int most, const char *data, size_t cfg_size, size_t size)
+{
+	seen_t *seen = find_seen(client, e->number);
+
+	if (!seen && most == 2)
+		tell_added(client, e->c, data, cfg_size);
+	else
+		each_value(e->c, data, cfg_size, tell_value,
+			   &(tell_t){ client, "changed", seen ? seen->data : NULL, seen ? seen->cfg_size : 0, NULL, (most == 1) ? e->c->path : NULL });
+	keep_seen(client, seen, e, data, cfg_size, size);
+}
+
+/* Tell a client what has changed since the last time in the components that a due subscription covers. A value is
+ * told once, however many subscriptions cover it. all: every subscription is due. */
 static void serve_subscriptions(client_t *client, double now, int all)
 {
 	subscription_t *sub;
-	seen_t *seen, **link;
 	entry_t *e;
 	char *data;
 	size_t cfg_size, size;
@@ -1051,33 +1096,79 @@ static void serve_subscriptions(client_t *client, double now, int all)
 	}
 	if (!due)
 		return;
-	for (seen = client->seen; seen; seen = seen->next)
-		seen->present = 0;
 	for (e = entries; e; e = e->next) {
 		most = coverage(client, e->c->path, &due);
-		if (!most)
-			continue;
-		seen = find_seen(client, e->number);
-		if (seen)
-			seen->present = 1;
-		data = due ? read_component(e->c, &cfg_size, &size) : NULL;
+		data = (most && due) ? read_component(e->c, &cfg_size, &size) : NULL;
 		if (!data)
 			continue;
-		each_value(e->c, data, cfg_size, tell_value,
-			   &(tell_t){ client, "changed", seen ? seen->data : NULL, seen ? seen->cfg_size : 0, NULL, (most == 1) ? e->c->path : NULL });
-		keep_seen(client, seen, e, data, cfg_size, size);
+		tell_component(client, e, most, data, cfg_size, size);
 		free(data);
 	}
-	for (link = &client->seen; (seen = *link);) {
-		if (seen->present) {
-			link = &seen->next;
+}
+
+/* Tell every client that covers a component what it was not told yet of it, now */
+static void tell_entry(entry_t *e)
+{
+	client_t *client;
+	char *data = NULL;
+	size_t cfg_size, size;
+	int i, most, due;
+
+	for (i = 0; i < MAX_CLIENTS; i++) {
+		client = &clients[i];
+		most = client->closing ? 0 : coverage(client, e->c->path, &due);
+		if (!most)
 			continue;
+		if (!data)
+			data = read_component(e->c, &cfg_size, &size);
+		if (!data)
+			break;
+		tell_component(client, e, most, data, cfg_size, size);
+	}
+	free(data);
+	untold_n -= e->untold;
+	e->untold = 0;
+}
+
+void control_changed(const control_component_t *component)
+{
+	entry_t *e;
+
+	for (e = entries; e && e->c != component; e = e->next)
+		;
+	if (e)
+		tell_entry(e);
+}
+
+/* A component goes: every client that covers it is told what it was not told yet, then that it is gone.
+ * read: its values can still be read. */
+static void tell_removed(const entry_t *e, int read)
+{
+	client_t *client;
+	seen_t *seen, **link;
+	char *data = NULL;
+	size_t cfg_size, size;
+	int i, most, due;
+
+	for (i = 0; i < MAX_CLIENTS; i++) {
+		client = &clients[i];
+		most = client->closing ? 0 : coverage(client, e->c->path, &due);
+		if (most && read && !data)
+			data = read_component(e->c, &cfg_size, &size);
+		if (most && data)
+			tell_component(client, e, most, data, cfg_size, size);
+		for (link = &client->seen; (seen = *link) && seen->number != e->number; link = &seen->next)
+			;
+		if (!seen)
+			continue;
+		if (most) {
+			event_open(client, "removed", seen->path);
+			event_end(client);
 		}
-		event_open(client, "removed", seen->path);
-		event_end(client);
 		*link = seen->next;
 		free_seen(seen);
 	}
+	free(data);
 }
 
 /* All values that a new subscription covers */
@@ -1728,6 +1819,7 @@ double control_time(void)
 void control_poll(double now)
 {
 	client_t *client;
+	entry_t *e;
 	int i;
 
 	/* the clock of a caller may start anywhere */
@@ -1735,6 +1827,10 @@ void control_poll(double now)
 		return;
 	next_poll = now + POLL_INTERVAL;
 	accept_client(now);
+	for (e = entries; e && untold_n; e = e->next) {
+		if (e->untold)
+			tell_entry(e);
+	}
 	for (i = 0; i < MAX_CLIENTS; i++) {
 		client = &clients[i];
 		if (client->fd < 0)

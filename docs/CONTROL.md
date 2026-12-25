@@ -328,10 +328,19 @@ connection, and where two cover a component the shorter `every` counts. Each `su
 whole snapshot; changes that the earlier subscriptions still had to tell come before its answer.
 
 After `subscribe` every value comes as an event `snapshot`, then `synced`, then `changed` for each
-value that has changed, at most once per `every`. `removed` names a component that is gone. Events
-have a number `seq` that counts up for the connection, and the time in UTC:
+value that has changed, at most once per `every`. Events have a number `seq` that counts up for the
+connection, and the time in UTC:
 
     {"event":"changed","addr":"sdr/rx.overflows","seq":80,"t":"2026-12-24T02:10:03.120Z","value":1}
+
+A component that is offered after `synced`, a queued message or a call, comes as one event `added`
+with all its values by name, at most 5 ms after the program has offered it. `removed` names a
+component that is gone, at the moment it goes; changes of it that were not told yet come before.
+A component that goes right after it came still has both lines. A subscription to one value has no
+`added`, its value comes as `changed`.
+
+    {"event":"added","addr":"pocsag/queue/1","seq":41,"t":"2026-12-24T02:10:03.500Z","values":{"address":"1234567B","type":"alpha","state":"waiting","sent":0,"repeat":1,"due":0,"waiting":0.002}}
+    {"event":"removed","addr":"pocsag/queue/1","seq":44,"t":"2026-12-24T02:10:04.900Z"}
 
 What happens at one moment, a message received, is told once, at once, as `happened`; `list` shows the
 `events` of a component:

@@ -75,7 +75,7 @@ static status_t status;
 static page_t last_page;
 static int applies, status_reads, fails;
 
-static const control_component_t rx;
+static const control_component_t rx, row;
 
 static void get_cfg(void *obj, void *c)
 {
@@ -118,6 +118,12 @@ static int send_page(void *obj, const void *args, json_out_t *result, char *why,
 	json_integer(result, "number", 7);
 	if (last_page.ric == 9)
 		control_event(&rx, "heard", &(heard_t){ 9, "sent" });
+	if (last_page.ric == 10) {
+		control_add(&row);
+		control_changed(&row);
+	}
+	if (last_page.ric == 11)
+		control_remove(&row);
 	return 0;
 }
 
@@ -146,6 +152,7 @@ static const control_component_t fixed = {
 	.path = "sdr/rx2", .settings = settings, .cfg_size = sizeof(cfg_t), .get_cfg = get_cfg,
 };
 static const control_component_t dotted = { .path = "a.b" };
+static const control_component_t row = { .path = "row/1", .status = fields, .status_size = sizeof(status_t), .get_status = get_status };
 
 static void check(int ok, const char *what)
 {
@@ -421,8 +428,11 @@ static void test_subscription(int fd)
 	got = take(fd);
 	check(strstr(got, "{\"event\":\"removed\",\"addr\":\"sdr/rx\"") == got && count(got, "\n") == 1, "a component removed");
 	control_add(&rx);
-	poll_control(12);
-	check(count(take(fd), "\"event\":\"changed\"") == 11, "and offered again");
+	poll_control(1);
+	got = take(fd);
+	check(strstr(got, "{\"event\":\"added\",\"addr\":\"sdr/rx\",") == got && count(got, "\n") == 1
+	      && strstr(got, "\"values\":{\"gain\":40,\"on\":true,\"mode\":\"tone\",\"code\":\"777\",\"name\":\"one\",\"level\":-3.5,\"open\":false,"
+			     "\"state\":\"off\",\"count\":0,\"text\":\"\",\"reason\":\"noise\"}}"), "and offered again: one line with all its values");
 	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx\"}", "{\"ok\":true}");
 	status.level = 1;
 	poll_control(12);
@@ -555,6 +565,85 @@ static void test_answer_first(int fd)
 	close(other);
 	ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.code\",\"value\":\"23\"}");
 	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx\"}", "{\"ok\":true}");
+}
+
+/* Components that come and go while a client is subscribed */
+static void test_rows(int fd)
+{
+	const char *got, *first, *second;
+	int other = client(control_where()), reads;
+
+	reads = status_reads;
+	control_add(&row);
+	control_remove(&row);
+	check(status_reads == reads, "a component that nobody covers is not read when it goes");
+	got = ask(fd, "{\"op\":\"subscribe\",\"addr\":\"row\",\"every\":10}");
+	check(strstr(got, "\"covers\":0}") != NULL, "a subscription to a path where rows will come");
+	ask(other, "{\"op\":\"subscribe\",\"addr\":\"\",\"every\":10}");
+
+	status.count = 21;
+	control_add(&row);
+	control_remove(&row);
+	got = take(fd);
+	first = strstr(got, "{\"event\":\"added\",\"addr\":\"row/1\",");
+	second = strstr(got, "{\"event\":\"removed\",\"addr\":\"row/1\",");
+	check(first == got && second > first && count(got, "\n") == 2 && strstr(got, "\"count\":21,"), "added and removed within one pass: both are told, with its values");
+	got = take(other);
+	check(count(got, "\"event\":\"added\"") == 1 && count(got, "\"event\":\"removed\"") == 1, "to each client that covers it");
+
+	control_add(&row);
+	control_poll(now += 0.005);
+	got = take(fd);
+	check(strstr(got, "{\"event\":\"added\",\"addr\":\"row/1\",") == got && count(got, "\n") == 1, "added: told at the next pass, not at the interval");
+	status.count = 22;
+	control_changed(&row);
+	got = take(fd);
+	check(strstr(got, "{\"event\":\"changed\",\"addr\":\"row/1.count\",") == got && count(got, "\n") == 1 && strstr(got, "\"value\":22}"),
+	      "a change that the program tells: at once, only what differs");
+	control_changed(&row);
+	check(!take(fd)[0], "told again without a change: nothing");
+	status.count = 23;
+	control_remove(&row);
+	got = take(fd);
+	first = strstr(got, "{\"event\":\"changed\",\"addr\":\"row/1.count\",");
+	second = strstr(got, "{\"event\":\"removed\",\"addr\":\"row/1\",");
+	check(first == got && second > first && count(got, "\n") == 2, "removed: its last change, then removed");
+
+	control_add(&row);
+	take(fd);
+	control_remove(&row);
+	control_add(&row);
+	got = take(fd);
+	first = strstr(got, "{\"event\":\"removed\",\"addr\":\"row/1\",");
+	second = strstr(got, "{\"event\":\"added\",\"addr\":\"row/1\",");
+	check(first == got && second > first && count(got, "\n") == 2, "removed and offered again at the same path: in this order");
+	status.count = 24;
+	reads = status_reads;
+	control_remove_gone(&row);
+	got = take(fd);
+	check(strstr(got, "{\"event\":\"removed\",\"addr\":\"row/1\",") == got && count(got, "\n") == 1 && status_reads == reads,
+	      "removed after its object is gone: nothing is read");
+
+	take(other);
+	got = ask(fd, "{\"id\":41,\"op\":\"do\",\"addr\":\"sdr/rx.page\",\"args\":{\"ric\":10,\"text\":\"x\"}}");
+	first = strstr(got, "{\"id\":41,\"ok\":true,");
+	second = strstr(got, "{\"event\":\"added\",\"addr\":\"row/1\",");
+	check(first == got && second > first && count(got, "\n") == 2, "an action that offers a component: its answer, then added");
+	check(count(take(other), "\"event\":\"added\",\"addr\":\"row/1\"") == 1, "the other client has it once");
+	got = ask(fd, "{\"id\":42,\"op\":\"do\",\"addr\":\"sdr/rx.page\",\"args\":{\"ric\":11,\"text\":\"x\"}}");
+	first = strstr(got, "{\"id\":42,\"ok\":true,");
+	second = strstr(got, "{\"event\":\"removed\",\"addr\":\"row/1\",");
+	check(first == got && second > first && count(got, "\n") == 2, "an action that removes it: its answer, then removed");
+
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"row\"}", "{\"ok\":true}");
+	control_add(&row);
+	control_changed(&row);
+	control_remove(&row);
+	check(!take(fd)[0], "no rows after unsubscribe");
+	check(count(take(other), "\"addr\":\"row/1\"") == 3, "the other client still has them");
+	status.count = 6;
+	close(other);
+	poll_control(3);
 }
 
 static void run_tool(const char *path, const char *args, int status, const char *expected);
@@ -948,6 +1037,7 @@ int main(void)
 	test_field_subscription(fd);
 	test_overlap(fd);
 	test_answer_first(fd);
+	test_rows(fd);
 	test_clients(path);
 	test_half_close(path);
 	test_idle(path);
