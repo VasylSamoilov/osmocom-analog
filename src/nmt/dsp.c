@@ -865,7 +865,7 @@ again:
 		nmt->sender.level_debug = (ld != NULL);
 		input_num = samplerate_upsample_input_num(&sender->srstate, length);
 		{
-			int16_t spl[input_num];
+			int16_t spl[input_num ? input_num : 1];
 			transaction_t *trans = nmt->trans;
 
 			jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
@@ -875,9 +875,9 @@ again:
 				call_dtmf_tx(trans->callref, samples, input_num);
 			/* the calls the MS hears (a waiting or held one: nmt.c call waiting) */
 			if (trans && trans->leg[1].callref) {
-				sample_t a[input_num], b[input_num];
+				sample_t a[input_num ? input_num : 1], b[input_num ? input_num : 1];
 
-				memcpy(a, samples, sizeof(a));
+				memcpy(a, samples, sizeof(*a) * input_num);
 				jitter_load_samples(&trans->leg[1].dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
 				call_to_phone(trans->leg[1].callref, spl, input_num);
 				int16_to_samples_speech(b, spl, input_num);

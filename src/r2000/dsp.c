@@ -349,7 +349,7 @@ again:
 		memset(power, 1, length);
 		input_num = samplerate_upsample_input_num(&sender->srstate, length);
 		{
-			int16_t spl[input_num];
+			int16_t spl[input_num ? input_num : 1];
 			jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
 			call_to_phone(r2000->callref, spl, input_num);
 			int16_to_samples_speech(samples, spl, input_num);
