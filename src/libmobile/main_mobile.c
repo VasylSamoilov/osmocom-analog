@@ -1274,6 +1274,119 @@ static int main_mobile_sdr_poll(int *quit)
 }
 #endif
 
+#ifdef HAVE_SDR
+/* The SDR configured; without an SDR the names of the IQ wave files. Returns -1 when the program cannot start */
+static int main_mobile_sdr_configure(void)
+{
+	int rc;
+
+	rc = sdr_configure(dsp_samplerate);
+	if (rc < 0)
+		return -1;
+	/* IQ recordings without an SDR: the IQ wave virtual device (reading a file: --sdr-rx-file,
+	 * the IQ file device) */
+	if (!use_sdr && sdr_config) {
+		if (sdr_config->write_iq_rx_wave)
+			iq_write_rx_wave = sdr_config->write_iq_rx_wave;
+		if (sdr_config->write_iq_tx_wave)
+			iq_write_tx_wave = sdr_config->write_iq_tx_wave;
+	}
+
+	return 0;
+}
+#endif
+
+/* The console (without the call socket) and the call control instance. Returns -1 when the program cannot start */
+static int main_mobile_call_start(const char *name, const char *station_id, int batch)
+{
+	int rc;
+
+	/* init OSMO-CC */
+	if (!use_osmocc_sock && headless)
+		console_set_no_tty();
+	if (!use_osmocc_sock)
+		console_init((batch || headless) ? "" : call_device, call_samplerate, call_buffer, loopback, echo_test, echo_analysis, echo_analysis_duration, number_digits, number_lengths, station_id);
+
+	/* init call control instance */
+	rc = call_init(name, (use_osmocc_sock) ? send_patterns : 0, release_on_disconnect, use_osmocc_sock, cc_argc, cc_argv, no_l16, call_toneset);
+	if (rc < 0) {
+		fprintf(stderr, "Failed to create call control instance. Quitting!\n");
+		return -1;
+	}
+
+	return 0;
+}
+
+/* The sound devices of the radio and of the console opened. Returns -1 when the program cannot start */
+static int main_mobile_audio_open(int buffer_size, int batch)
+{
+	/* the sound card to the radio: the TX feed's priority, checked at the start (one log line;
+	 * an SDR does it in sdr_open(), docs/SDR-BACKEND.md "Real-time priority") */
+	if (!use_sdr && !batch && !sender_audio_none() && !iq_wave_is_active()) {
+		int mode = RADIO_PRIORITY_RT;
+#ifdef HAVE_SDR
+		if (sdr_config)
+			mode = sdr_config->realtime;
+#endif
+		radio_priority_start(DSENDER, "sound card", mode, 1);
+	}
+
+	/* open audio */
+	if (sender_open_audio(buffer_size, dsp_interval))
+		return -1;
+	if (console_open_audio(buffer_size, dsp_interval))
+		return -1;
+
+	return 0;
+}
+
+/* The real-time priority of the process (--realtime). Returns -1 when the program cannot start */
+static int main_mobile_realtime(void)
+{
+	/* real time priority */
+	if (rt_prio > 0) {
+		struct sched_param schedp;
+		int rc;
+
+		memset(&schedp, 0, sizeof(schedp));
+		schedp.sched_priority = rt_prio;
+		rc = sched_setscheduler(0, SCHED_RR, &schedp);
+		if (rc) {
+			fprintf(stderr, "Error setting SCHED_RR with prio %d\n", rt_prio);
+			return -1;
+		}
+	}
+
+	return 0;
+}
+
+/* The events of a pass of the main loop: call control, sockets and timers, the console (key c), the control socket */
+static void main_mobile_events(int c, void (*myhandler)(void), int no_tty)
+{
+	int work;
+
+	/* handle all handlers until no more events */
+	do {
+		work = 0;
+		work |= osmo_cc_handle();
+		work |= osmo_select_main(1);
+	} while (work);
+
+	if (!use_osmocc_sock)
+		process_console(c);
+
+	if (myhandler)
+		myhandler();
+
+	calls_control_poll();
+	subscribers_poll();
+	channels_control_poll(control_time());
+	control_poll(control_time());
+
+	if (!no_tty)
+		display_measurements(dsp_interval / 1000.0);
+}
+
 /* Loop through all transceiver instances of one network. */
 void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), const char *station_id)
 {
@@ -1285,7 +1398,6 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	struct termios term, term_orig;
 	int num_chan, i;
 	int c;
-	int rc;
 	int batch, no_tty;
 
 	main_mobile_loop_entered = 1;
@@ -1329,51 +1441,18 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	}
 
 #ifdef HAVE_SDR
-	rc = sdr_configure(dsp_samplerate);
-	if (rc < 0)
+	if (main_mobile_sdr_configure() < 0)
 		return;
-	/* IQ recordings without an SDR: the IQ wave virtual device (reading a file: --sdr-rx-file,
-	 * the IQ file device) */
-	if (!use_sdr && sdr_config) {
-		if (sdr_config->write_iq_rx_wave)
-			iq_write_rx_wave = sdr_config->write_iq_rx_wave;
-		if (sdr_config->write_iq_tx_wave)
-			iq_write_tx_wave = sdr_config->write_iq_tx_wave;
-	}
 #endif
 
 	batch = main_mobile_batch();
 	/* no terminal use (keyboard, banner, displays) */
 	no_tty = batch || headless;
 
-	/* init OSMO-CC */
-	if (!use_osmocc_sock && headless)
-		console_set_no_tty();
-	if (!use_osmocc_sock)
-		console_init((batch || headless) ? "" : call_device, call_samplerate, call_buffer, loopback, echo_test, echo_analysis, echo_analysis_duration, number_digits, number_lengths, station_id);
-
-	/* init call control instance */
-	rc = call_init(name, (use_osmocc_sock) ? send_patterns : 0, release_on_disconnect, use_osmocc_sock, cc_argc, cc_argv, no_l16, call_toneset);
-	if (rc < 0) {
-		fprintf(stderr, "Failed to create call control instance. Quitting!\n");
+	if (main_mobile_call_start(name, station_id, batch) < 0)
 		return;
-	}
 
-	/* the sound card to the radio: the TX feed's priority, checked at the start (one log line;
-	 * an SDR does it in sdr_open(), docs/SDR-BACKEND.md "Real-time priority") */
-	if (!use_sdr && !batch && !sender_audio_none() && !iq_wave_is_active()) {
-		int mode = RADIO_PRIORITY_RT;
-#ifdef HAVE_SDR
-		if (sdr_config)
-			mode = sdr_config->realtime;
-#endif
-		radio_priority_start(DSENDER, "sound card", mode, 1);
-	}
-
-	/* open audio */
-	if (sender_open_audio(buffer_size, dsp_interval))
-		return;
-	if (console_open_audio(buffer_size, dsp_interval))
+	if (main_mobile_audio_open(buffer_size, batch) < 0)
 		return;
 
 	/* alloc memory for audio processing */
@@ -1385,19 +1464,8 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 		powers[i] = calloc(buffer_size, sizeof(**powers));
 	}
 
-	/* real time priority */
-	if (rt_prio > 0) {
-		struct sched_param schedp;
-		int rc;
-
-		memset(&schedp, 0, sizeof(schedp));
-		schedp.sched_priority = rt_prio;
-		rc = sched_setscheduler(0, SCHED_RR, &schedp);
-		if (rc) {
-			fprintf(stderr, "Error setting SCHED_RR with prio %d\n", rt_prio);
-			return;
-		}
-	}
+	if (main_mobile_realtime() < 0)
+		return;
 
 	if (!loopback && !no_tty)
 		print_aaimage();
@@ -1440,7 +1508,6 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 #endif
 
 	while(!(*quit)) {
-		int work;
 		begin_time = get_time();
 
 #ifdef HAVE_SDR
@@ -1541,26 +1608,7 @@ next_char:
 #endif
 		}
 
-		/* handle all handlers until no more events */
-		do {
-			work = 0;
-			work |= osmo_cc_handle();
-			work |= osmo_select_main(1);
-		} while (work);
-
-		if (!use_osmocc_sock)
-			process_console(c);
-
-		if (myhandler)
-			myhandler();
-
-		calls_control_poll();
-		subscribers_poll();
-		channels_control_poll(control_time());
-		control_poll(control_time());
-
-		if (!no_tty)
-			display_measurements(dsp_interval / 1000.0);
+		main_mobile_events(c, myhandler, no_tty);
 
 		now = get_time();
 
