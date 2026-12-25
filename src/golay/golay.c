@@ -2318,6 +2318,7 @@ static int gsc_read_further_messages(gsc_t *gsc, int pos, int inverted, int forc
 
 		msg = &gsc->rx_batch_out[count];
 		memset(msg, 0, sizeof(*msg));
+		msg->preamble_index = gsc->rx_preamble_index;
 		pos += 28;
 		if (gsc_read_address(bits, &pos, gsc->rx_preamble_index, msg) < 0) {
 			LOGP(DGOLAY, LOGL_NOTICE, "Batch: address after message %d is not valid.\n", count + 1);

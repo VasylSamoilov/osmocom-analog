@@ -1061,9 +1061,15 @@ static void rx_data_bit(gsc_t *gsc, uint8_t bit)
 		gsc->rx_bit_num = bits;
 	}
 	if (rc == 0) {
+		const gsc_rx_msg_t *voice = &msg;
+		int i;
+
+		/* the voice page of the transmission: the first message or one that follows other pages */
+		for (i = 0; voice->type != TYPE_VOICE && i < gsc->rx_batch_out_count; i++)
+			voice = &gsc->rx_batch_out[i];
 		rx_report(gsc, &msg);
-		if (msg.type == TYPE_VOICE)
-			rx_enter_voice(gsc, &msg);
+		if (voice->type == TYPE_VOICE)
+			rx_enter_voice(gsc, voice);
 		else
 			rx_reset_idle(gsc);
 	} else if (ended || full) {
