@@ -12146,11 +12146,181 @@ static void rds_group_enhanced_paging(rds_decoder_t *rds)
 	}
 }
 
+/* group 14A: the information about the other network carried by the variant */
+static void rds_14a_variant(rds_decoder_t *rds, rds_eon_entry_t *eon, uint16_t on_pi, int tp_on)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+
+	int usage = b2 & RDS_14A_USAGE_MASK;
+
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 14A: ON-PI=%04X Usage=%d TP=%d\n", 
+		     on_pi, usage, tp_on);
+
+	if (usage <= 3) {
+		/* Variants 0-3: ON-PS Characters (IEC 62106 Table 17) */
+		int pos = usage * 2;
+		if (rds->group_mask & (1<<2)) { /* Block C valid */
+			eon->ps[pos]   = (b3 >> 8) & 0xFF;
+			eon->ps[pos+1] = b3 & 0xFF;
+			eon->ps_segments |= (1 << usage);
+
+			/* Update legacy fields */
+			rds->on_ps[pos]   = eon->ps[pos];
+			rds->on_ps[pos+1] = eon->ps[pos+1];
+			rds->on_ps_segments = eon->ps_segments;
+
+			if (rds->verbose) {
+				char on_ps_disp[9];
+				memcpy(on_ps_disp, eon->ps, 8);
+				for (int i = 0; i < 8; i++)
+					if (on_ps_disp[i] < 0x20 || on_ps_disp[i] > 0x7E) 
+						on_ps_disp[i] = ' ';
+				on_ps_disp[8] = '\0';
+				LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON-PS segment %d/4. "
+				     "Other Network (PI=%04X) Name=\"%s\"\n", 
+				     usage+1, on_pi, on_ps_disp);
+			}
+		}
+	}
+	else if (usage == RDS_14A_VARIANT_AF) {
+		/* Variant 4: AF Method A for ON */
+		if (rds->group_mask & (1<<2)) {
+			uint8_t code[2] = { (b3 >> 8) & 0xFF, b3 & 0xFF };
+
+			/* an LF or MF code looks like an FM one: read a list from its count on */
+			if (code[0] >= RDS_AF_COUNT_MIN && code[0] <= RDS_AF_COUNT_MAX) {
+				eon->af_uncounted = 0;
+				eon->af_counted = 1;
+				eon->af_lf_mf_follows = 0;
+			} else if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
+				eon->af_uncounted++;
+
+			for (int i = 0; i < 2; i++) {
+				if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
+					break;
+				if (eon->af_lf_mf_follows) {
+					int khz = rds_lf_mf_code_to_freq(code[i], rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc));
+
+					eon->af_lf_mf_follows = 0;
+					if (khz)
+						eon_af_store(eon, khz, (code[i] <= 15) ? RDS_AF_FREQ_LF : RDS_AF_FREQ_MF);
+				} else if (code[i] == RDS_AF_LF_MF_FOLLOWS)
+					eon->af_lf_mf_follows = 1;
+				else if (RDS_VALID_AF_CODE(code[i]))
+					eon_af_store(eon, RDS_AF_FM_BASE + code[i], RDS_AF_FREQ_VHF);
+			}
+
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) AFs: %d, %d "
+				     "(count=%d)\n", on_pi, code[0], code[1], eon->af_count);
+		} else {
+			eon->af_lf_mf_follows = 0;
+			eon->af_counted = 0;
+		}
+	}
+	else if (usage >= RDS_14A_VARIANT_MAP_5 && usage <= RDS_14A_VARIANT_MAP_10) {
+		/* Variants 5-10: Mapped AF */
+		if (rds->group_mask & (1<<2))
+			eon_mapped_store(rds, eon, usage, (b3 >> 8) & 0xFF, b3 & 0xFF);
+	}
+	else if (usage == 11) {
+		if ((rds->group_mask & (1<<2)) && rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Unassigned "
+			     "usage variant %d, data=0x%04X\n", on_pi, usage, b3);
+	}
+	else if (usage == RDS_14A_VARIANT_LINK) {
+		/* Variant 12: Linkage Information (EN 50067 S.3.2.1.8, Fig 41/42)
+		 * Block C (b15..b0):
+		 *   b15 = LA (Linkage Actuator)
+		 *   b14 = EG (Extended Generic): 0=national/ODA, 1=international/extended
+		 *   b13 = X  (unassigned)
+		 *   b12 = ILS (International Linkage Set): 0=national flat LSN, 1=CI+LI
+		 *   b11..b0 = LSN (Linkage Set Number)
+		 *     When ILS=0: flat 12-bit national LSN
+		 *     When ILS=1: bits 11-8 = CI (Country Identifier), bits 7-0 = LI
+		 */
+		if (rds->group_mask & (1<<2)) {
+			int la  = (b3 >> RDS_14A_LINK_LA_BIT)  & 1;
+			int eg  = (b3 >> RDS_14A_LINK_EG_BIT)  & 1;
+			int ils = (b3 >> RDS_14A_LINK_ILS_BIT) & 1;
+			uint16_t lsn = b3 & RDS_14A_LINK_LSN_MASK;
+
+			eon->linkage_la  = la;
+			eon->linkage_eg  = eg;
+			eon->linkage_ils = ils;
+			eon->linkage_lsn = lsn;
+
+			if (rds->verbose) {
+				if (ils) {
+					uint8_t ci = (lsn >> RDS_14A_LINK_CI_SHIFT) & 0x0F;
+					uint8_t li = lsn & RDS_14A_LINK_LI_MASK;
+					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Linkage: "
+					     "LA=%d EG=%d ILS=1 CI=0x%X LI=0x%02X\n",
+					     on_pi, la, eg, ci, li);
+				} else {
+					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Linkage: "
+					     "LA=%d EG=%d ILS=0 LSN=0x%03X\n",
+					     on_pi, la, eg, lsn);
+				}
+			}
+		}
+	}
+	else if (usage == 13) {
+		/* Variant 13: ON-PTY and ON-TA (IEC 62106 S6.1.5.14) */
+		if (rds->group_mask & (1<<2)) {
+			int on_pty = (b3 >> RDS_14A_INFO_PTY_SHIFT) & 0x1F;
+			int on_ta  = b3 & RDS_14A_INFO_TA_MASK;
+
+			eon->pty = on_pty;
+			eon->ta = on_ta;
+			eon->enable_flags |= RDS_EON_FLAG_PTY;
+
+			/* Update legacy fields */
+			rds->on_pty = on_pty;
+			rds->on_ta = on_ta;
+
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Info: "
+				     "PTY=%d (%s), TA=%s\n",
+				     on_pi, on_pty, rds_get_pty_name(on_pty, rds->force_rbds || RDS_IS_RBDS(rds->ecc)),
+				     on_ta ? "Yes" : "No");
+		}
+	}
+	else if (usage == 14) {
+		/* Variant 14: ON-PIN (IEC 62106 S6.1.5.14) */
+		if (rds->group_mask & (1<<2)) {
+			eon->pin = b3;
+			eon->pin_day = (b3 >> 11) & 0x1F;
+			eon->pin_hour = (b3 >> 6) & 0x1F;
+			eon->pin_minute = b3 & 0x3F;
+
+			/* Update legacy field */
+			rds->on_pin = b3;
+
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) PIN: "
+				     "Day %d, %02d:%02d\n", 
+				     on_pi, eon->pin_day, eon->pin_hour, eon->pin_minute);
+		}
+	}
+	else if (usage == 15) {
+		/* Variant 15: Broadcaster Data (reserved) */
+		if (rds->group_mask & (1<<2)) {
+			eon->broadcaster_data = b3;
+
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Broadcaster: "
+				     "0x%04X\n", on_pi, b3);
+		}
+	}
+}
+
 /* groups 14A and 14B: enhanced other networks */
 static void rds_group_eon(rds_decoder_t *rds, int version)
 {
 	uint16_t b2 = rds->blocks[1];
-	uint16_t b3 = rds->blocks[2];
 	uint16_t b4 = rds->blocks[3];
 
 	/* Group 14A/14B: Enhanced Other Networks (EON) - IEC 62106 S6.1.5.14 */
@@ -12206,169 +12376,7 @@ static void rds_group_eon(rds_decoder_t *rds, int version)
 	rds->on_tp = tp_on;
 
 	if (version == 0) { /* 14A */
-		int usage = b2 & RDS_14A_USAGE_MASK;
-		
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 14A: ON-PI=%04X Usage=%d TP=%d\n", 
-			     on_pi, usage, tp_on);
-
-		if (usage <= 3) {
-			/* Variants 0-3: ON-PS Characters (IEC 62106 Table 17) */
-			int pos = usage * 2;
-			if (rds->group_mask & (1<<2)) { /* Block C valid */
-				eon->ps[pos]   = (b3 >> 8) & 0xFF;
-				eon->ps[pos+1] = b3 & 0xFF;
-				eon->ps_segments |= (1 << usage);
-				
-				/* Update legacy fields */
-				rds->on_ps[pos]   = eon->ps[pos];
-				rds->on_ps[pos+1] = eon->ps[pos+1];
-				rds->on_ps_segments = eon->ps_segments;
-				
-				if (rds->verbose) {
-					char on_ps_disp[9];
-					memcpy(on_ps_disp, eon->ps, 8);
-					for (int i = 0; i < 8; i++)
-						if (on_ps_disp[i] < 0x20 || on_ps_disp[i] > 0x7E) 
-							on_ps_disp[i] = ' ';
-					on_ps_disp[8] = '\0';
-					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON-PS segment %d/4. "
-					     "Other Network (PI=%04X) Name=\"%s\"\n", 
-					     usage+1, on_pi, on_ps_disp);
-				}
-			}
-		}
-		else if (usage == RDS_14A_VARIANT_AF) {
-			/* Variant 4: AF Method A for ON */
-			if (rds->group_mask & (1<<2)) {
-				uint8_t code[2] = { (b3 >> 8) & 0xFF, b3 & 0xFF };
-
-				/* an LF or MF code looks like an FM one: read a list from its count on */
-				if (code[0] >= RDS_AF_COUNT_MIN && code[0] <= RDS_AF_COUNT_MAX) {
-					eon->af_uncounted = 0;
-					eon->af_counted = 1;
-					eon->af_lf_mf_follows = 0;
-				} else if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
-					eon->af_uncounted++;
-
-				for (int i = 0; i < 2; i++) {
-					if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
-						break;
-					if (eon->af_lf_mf_follows) {
-						int khz = rds_lf_mf_code_to_freq(code[i], rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc));
-
-						eon->af_lf_mf_follows = 0;
-						if (khz)
-							eon_af_store(eon, khz, (code[i] <= 15) ? RDS_AF_FREQ_LF : RDS_AF_FREQ_MF);
-					} else if (code[i] == RDS_AF_LF_MF_FOLLOWS)
-						eon->af_lf_mf_follows = 1;
-					else if (RDS_VALID_AF_CODE(code[i]))
-						eon_af_store(eon, RDS_AF_FM_BASE + code[i], RDS_AF_FREQ_VHF);
-				}
-
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) AFs: %d, %d "
-					     "(count=%d)\n", on_pi, code[0], code[1], eon->af_count);
-			} else {
-				eon->af_lf_mf_follows = 0;
-				eon->af_counted = 0;
-			}
-		}
-		else if (usage >= RDS_14A_VARIANT_MAP_5 && usage <= RDS_14A_VARIANT_MAP_10) {
-			/* Variants 5-10: Mapped AF */
-			if (rds->group_mask & (1<<2))
-				eon_mapped_store(rds, eon, usage, (b3 >> 8) & 0xFF, b3 & 0xFF);
-		}
-		else if (usage == 11) {
-			if ((rds->group_mask & (1<<2)) && rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Unassigned "
-				     "usage variant %d, data=0x%04X\n", on_pi, usage, b3);
-		}
-		else if (usage == RDS_14A_VARIANT_LINK) {
-			/* Variant 12: Linkage Information (EN 50067 S.3.2.1.8, Fig 41/42)
-			 * Block C (b15..b0):
-			 *   b15 = LA (Linkage Actuator)
-			 *   b14 = EG (Extended Generic): 0=national/ODA, 1=international/extended
-			 *   b13 = X  (unassigned)
-			 *   b12 = ILS (International Linkage Set): 0=national flat LSN, 1=CI+LI
-			 *   b11..b0 = LSN (Linkage Set Number)
-			 *     When ILS=0: flat 12-bit national LSN
-			 *     When ILS=1: bits 11-8 = CI (Country Identifier), bits 7-0 = LI
-			 */
-			if (rds->group_mask & (1<<2)) {
-				int la  = (b3 >> RDS_14A_LINK_LA_BIT)  & 1;
-				int eg  = (b3 >> RDS_14A_LINK_EG_BIT)  & 1;
-				int ils = (b3 >> RDS_14A_LINK_ILS_BIT) & 1;
-				uint16_t lsn = b3 & RDS_14A_LINK_LSN_MASK;
-
-				eon->linkage_la  = la;
-				eon->linkage_eg  = eg;
-				eon->linkage_ils = ils;
-				eon->linkage_lsn = lsn;
-
-				if (rds->verbose) {
-					if (ils) {
-						uint8_t ci = (lsn >> RDS_14A_LINK_CI_SHIFT) & 0x0F;
-						uint8_t li = lsn & RDS_14A_LINK_LI_MASK;
-						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Linkage: "
-						     "LA=%d EG=%d ILS=1 CI=0x%X LI=0x%02X\n",
-						     on_pi, la, eg, ci, li);
-					} else {
-						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Linkage: "
-						     "LA=%d EG=%d ILS=0 LSN=0x%03X\n",
-						     on_pi, la, eg, lsn);
-					}
-				}
-			}
-		}
-		else if (usage == 13) {
-			/* Variant 13: ON-PTY and ON-TA (IEC 62106 S6.1.5.14) */
-			if (rds->group_mask & (1<<2)) {
-				int on_pty = (b3 >> RDS_14A_INFO_PTY_SHIFT) & 0x1F;
-				int on_ta  = b3 & RDS_14A_INFO_TA_MASK;
-				
-				eon->pty = on_pty;
-				eon->ta = on_ta;
-				eon->enable_flags |= RDS_EON_FLAG_PTY;
-				
-				/* Update legacy fields */
-				rds->on_pty = on_pty;
-				rds->on_ta = on_ta;
-				
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Info: "
-					     "PTY=%d (%s), TA=%s\n",
-					     on_pi, on_pty, rds_get_pty_name(on_pty, rds->force_rbds || RDS_IS_RBDS(rds->ecc)),
-					     on_ta ? "Yes" : "No");
-			}
-		}
-		else if (usage == 14) {
-			/* Variant 14: ON-PIN (IEC 62106 S6.1.5.14) */
-			if (rds->group_mask & (1<<2)) {
-				eon->pin = b3;
-				eon->pin_day = (b3 >> 11) & 0x1F;
-				eon->pin_hour = (b3 >> 6) & 0x1F;
-				eon->pin_minute = b3 & 0x3F;
-				
-				/* Update legacy field */
-				rds->on_pin = b3;
-				
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) PIN: "
-					     "Day %d, %02d:%02d\n", 
-					     on_pi, eon->pin_day, eon->pin_hour, eon->pin_minute);
-			}
-		}
-		else if (usage == 15) {
-			/* Variant 15: Broadcaster Data (reserved) */
-			if (rds->group_mask & (1<<2)) {
-				eon->broadcaster_data = b3;
-				
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Broadcaster: "
-					     "0x%04X\n", on_pi, b3);
-			}
-		}
+		rds_14a_variant(rds, eon, on_pi, tp_on);
 	} else { /* 14B */
 		/* Group 14B: TA Switch (IEC 62106 S6.1.5.14) */
 		int ta_on = (b2 >> 3) & 1;  /* Block B bit 3 is TA for ON */
