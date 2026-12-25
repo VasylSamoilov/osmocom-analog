@@ -732,7 +732,7 @@ static void do_set(json_out_t *out, const json_node_t *request, const char *addr
 	char *old, *new, why[256] = "";
 	size_t cfg_size, size;
 	entry_t *e;
-	int rc = 0;
+	int rc = 0, differs = 0;
 
 	if (value && !values) {
 		c = split_address(addr, &name);
@@ -771,6 +771,7 @@ static void do_set(json_out_t *out, const json_node_t *request, const char *addr
 		rc = take_value(s, new, v, why, sizeof(why), &notices);
 		if (rc < 0 || same_setting(s, old, new))
 			continue;
+		differs = 1;
 		class = apply_class(c, s);
 		if (class == SETTING_RESTART) {
 			snprintf(why, sizeof(why), "%s: only at the start of the program", s->name);
@@ -800,7 +801,7 @@ static void do_set(json_out_t *out, const json_node_t *request, const char *addr
 		} else {
 			write_setting(out, "value", find_setting(c, name), new);
 		}
-		json_string(out, "applied", apply_name(applied));
+		json_string(out, "applied", differs ? apply_name(applied) : "unchanged");
 		answer_notices(out, &notices);
 		answer_end(out);
 	}
@@ -1424,7 +1425,7 @@ static int serve_request(client_t *client, char *line, double now)
 		client->admitted = 1;
 	}
 	if (rc < 0 || request->type != JSON_OBJECT) {
-		answer_error(&client->out, NULL, rc < 0 ? rc : EINVAL, "one JSON object per line expected");
+		answer_error(&client->out, NULL, rc < 0 ? rc : EINVAL, (rc == -E2BIG) ? "too many values or too deep" : "one JSON object per line expected");
 		return 0;
 	}
 	node = json_get(request, "addr");

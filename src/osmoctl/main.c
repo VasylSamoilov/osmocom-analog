@@ -391,6 +391,8 @@ static int print_answer(const json_node_t *answer)
 	}
 	for (n = json_get(answer, "notice") ? json_get(answer, "notice")->child : NULL; n; n = n->next)
 		fprintf(stderr, "%s\n", n->text);
+	if (!strcmp(text_of(answer, "applied"), "unchanged"))
+		fprintf(stderr, "Nothing has changed.\n");
 	return 0;
 }
 

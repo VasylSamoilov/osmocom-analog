@@ -309,6 +309,8 @@ static void test_json(void)
 static void test_operations(int fd)
 {
 	const char *got;
+	char many[2048];
+	int i;
 
 	got = ask(fd, "{\"id\":1,\"op\":\"hello\"}");
 	check(strstr(got, "{\"id\":1,\"ok\":true,\"program\":\"test\",\"version\":\"1.0\",\"protocol\":1,") == got
@@ -325,7 +327,7 @@ static void test_operations(int fd)
 
 	expect(fd, "{\"id\":2,\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":30.5}", "{\"id\":2,\"ok\":true,\"value\":30.5,\"applied\":\"live\"}");
 	check(cfg.gain == 30.5 && applies == 1, "the gain is applied");
-	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":30.5}", "{\"ok\":true,\"value\":30.5,\"applied\":\"live\"}");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":30.5}", "{\"ok\":true,\"value\":30.5,\"applied\":\"unchanged\"}");
 	check(applies == 1, "nothing is applied when nothing changes");
 	check(strstr(ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":61}"), "\"error\":\"ERANGE\"") && cfg.gain == 30.5, "out of range is refused");
 	check(strstr(ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.gain\",\"value\":\"nan\"}"), "\"ok\":false") && cfg.gain == 30.5, "nan is refused");
@@ -335,6 +337,12 @@ static void test_operations(int fd)
 	check(strstr(got, "\"value\":\"777\"") && strstr(got, "\"notice\":[\""), "a limited value comes with a notice");
 	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx\",\"values\":{\"mode\":\"tone\",\"gain\":10}}",
 	       "{\"ok\":true,\"values\":{\"mode\":\"tone\",\"gain\":10},\"applied\":\"reinit\"}");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx\",\"values\":{\"mode\":\"tone\",\"gain\":12}}",
+	       "{\"ok\":true,\"values\":{\"mode\":\"tone\",\"gain\":12},\"applied\":\"live\"}");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx\",\"values\":{\"mode\":\"tone\",\"gain\":10}}",
+	       "{\"ok\":true,\"values\":{\"mode\":\"tone\",\"gain\":10},\"applied\":\"live\"}");
+	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx\",\"values\":{\"mode\":\"tone\",\"gain\":10}}",
+	       "{\"ok\":true,\"values\":{\"mode\":\"tone\",\"gain\":10},\"applied\":\"unchanged\"}");
 	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx\",\"values\":{\"gain\":11,\"on\":false}}", "{\"ok\":false,\"error\":\"EINVAL\",\"reason\":\"a mode needs on\"}");
 	check(cfg.gain == 10 && cfg.on, "a refused change changes nothing");
 	expect(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx\",\"values\":{\"gain\":11,\"x\":1}}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"'x': no such setting\"}");
@@ -361,6 +369,13 @@ static void test_operations(int fd)
 	check(strstr(ask(fd, "{\"op\":\"x\"}"), "\"error\":\"EINVAL\"") && strstr(ask(fd, "[]"), "\"error\":\"EINVAL\"")
 	      && strstr(ask(fd, "{\"op\":\"get\",\"addr\":1}"), "\"error\":\"EINVAL\"") && strstr(ask(fd, "x"), "\"error\":\"EINVAL\""), "wrong requests are answered");
 	check(count(ask(fd, "{\"op\":\"hello\"}\r\n\n{\"op\":\"hello\"}"), "\n") == 2, "two requests at once, CR LF, an empty line");
+	expect(fd, "{\"id\":3,\"op\":\"get\",\"x\":[[[[[[[[[1]]]]]]]]]}", "{\"ok\":false,\"error\":\"E2BIG\",\"reason\":\"too many values or too deep\"}");
+	strcpy(many, "{\"id\":3,\"op\":\"get\",\"x\":[");
+	for (i = 0; i < 600; i++)
+		strcat(many, "1,");
+	strcat(many, "1]}");
+	expect(fd, many, "{\"ok\":false,\"error\":\"E2BIG\",\"reason\":\"too many values or too deep\"}");
+	expect(fd, "{\"id\":3,\"op\":", "{\"ok\":false,\"error\":\"EINVAL\",\"reason\":\"one JSON object per line expected\"}");
 }
 
 static void test_subscription(int fd)
@@ -846,6 +861,7 @@ static void test_tool(const char *path)
 	run_tool(path, "get sdr/rx.gain", 0, "20\n");
 	run_tool(path, "get sdr/rx", 0, "sdr/rx.mode = off\n");
 	run_tool(path, "set sdr/rx.gain 25", 0, "25\n");
+	run_tool(path, "set sdr/rx.gain 25", 0, "Nothing has changed.\n");
 	run_tool(path, "set sdr/rx gain=26 mode=tone", 0, "gain = 26\nmode = tone\n");
 	check(cfg.gain == 26 && cfg.mode == 1, "both are set");
 	run_tool(path, "set sdr/rx.gain 99", 1, "ERANGE: gain: 99dB is not allowed");

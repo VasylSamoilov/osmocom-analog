@@ -283,7 +283,7 @@ if given, comes back in the answer.
 | `hello` | over TCP `secret` | `program`, `version`, `protocol`, `pid`, `components` |
 | `list` | `addr` (optional) | `components`: settings, status, actions and events with type, unit, range, help |
 | `get` | `addr` (optional) | `value` of one, or `values` by address |
-| `set` | `addr` and `value`; or the `addr` of a component and `values` by name | the value now in use, `applied`: `live` or `reinit`, `notice` if it was limited |
+| `set` | `addr` and `value`; or the `addr` of a component and `values` by name | the value now in use, `applied`: `live` or `reinit`, or `unchanged` when the values were in use already; `notice` if it was limited |
 | `do` | `addr`, `args` by name | `result`, if the action has one |
 | `subscribe` | `addr` of a path or of one value, `every` (seconds, 0.05 or more, default 0.1) | `every`, `covers`: the components that it covers now; then events, see below |
 | `unsubscribe` | `addr` as subscribed | |
@@ -292,7 +292,9 @@ if given, comes back in the answer.
 
 Several `values` in one `set` are one change: all are applied, or none. A value that is not known is
 `null`. Errors have the name of a system error (`EINVAL`, `ERANGE`, `ENOENT`, `EBUSY`, `ENOTSUP`
-...) and a `reason` for people.
+...) and a `reason` for people. A line that is no JSON object is answered with `EINVAL`, one with
+more than 512 values or more than 8 levels with `E2BIG`; nothing of such a line was read, so the
+answer has no `id`. Answers come in the order of the requests.
 
 A client may close its sending side after its requests, as a shell pipe into the socket does: all
 of them are answered, then the program closes the connection. Half a request at the end is
