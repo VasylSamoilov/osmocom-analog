@@ -3536,9 +3536,11 @@ void golay_scan_enqueue(gsc_t *gsc, uint32_t *scan_from, uint32_t scan_to, enum 
 			break;
 		}
 
-		msg = golay_msg_create(gsc, address, message, type, why, sizeof(why));
+		msg = NULL;
+		if (golay_validate_msg(address, type, message, why, sizeof(why)) == 0)
+			msg = golay_msg_create(gsc, address, message, type, why, sizeof(why));
 		if (!msg)
-			LOGP(DGOLAY, LOGL_NOTICE, "%s\n", why);
+			LOGP(DGOLAY, LOGL_NOTICE, "Scan: address '%s' left out. %s\n", address, why);
 		if (msg) {
 			scheduler_enqueue(gsc, msg);
 			LOGP(DGOLAY, LOGL_NOTICE, "Scan: enqueue address '%s' type=%d msg='%s'\n",
@@ -3926,7 +3928,9 @@ int call_down_setup(int __attribute__((unused)) callref, const char *caller_id, 
 		message = gsc->default_message;
 
 	/* create call process to page station */
-	msg = golay_msg_create(gsc, address, message, gsc->default_msg_type, why, sizeof(why));
+	msg = NULL;
+	if (golay_validate_msg(address, gsc->default_msg_type, message, why, sizeof(why)) == 0)
+		msg = golay_msg_create(gsc, address, message, gsc->default_msg_type, why, sizeof(why));
 	if (!msg) {
 		LOGP(DGOLAY, LOGL_NOTICE, "%s\n", why);
 		return -CAUSE_INVALNUMBER;

@@ -11,6 +11,8 @@
 #include "../liblogging/logging.h"
 #include "../libcontrol/control.h"
 #include "../libmobile/main_mobile.h"
+#include "../libmobile/call.h"
+#include "../libmobile/cause.h"
 #include "../golay/golay.h"
 
 /* the parts of the program that are not used */
@@ -62,6 +64,7 @@ static int is(const char *addr, const char *value)
 int main(void)
 {
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_golay_page.sock" };
+	uint32_t scan = 1000249;
 	int i;
 
 	logging_init();
@@ -100,6 +103,13 @@ int main(void)
 	gsc.expiry_seconds = 0;
 	get_bit(&gsc);
 	check(is(".waiting", "0") && is(".sent", "2"), "one that has expired is gone");
+
+	gsc.expiry_seconds = 1000;
+	gsc.default_message = "";
+	check(call_down_setup(0, "", TYPE_UNKNOWN, "1000251") == -CAUSE_INVALNUMBER && is(".waiting", "0"), "the console refuses an address that does not exist");
+	check(call_down_setup(0, "", TYPE_UNKNOWN, "1000261") == -CAUSE_NORMAL && is(".waiting", "1"), "and takes one that does");
+	golay_scan_enqueue(&gsc, &scan, 1000262, TYPE_TONE, 16);
+	check(scan == 1000262 && is(".waiting", "4"), "the scan leaves out the addresses that do not exist");
 
 	pages_close();
 	control_stop();
