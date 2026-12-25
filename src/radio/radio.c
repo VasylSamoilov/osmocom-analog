@@ -3383,8 +3383,7 @@ static int radio_init_tx_audio(radio_t *radio, const char *tx_wave_file, const c
 	int rc;
 
 	if (radio->opts.tx_test_signal && radio_sends(radio) && !radio->opts.tx_ctl.always) {
-		/* a measurement signal sent in batches is cut: not started without the carrier on all the
-		 * time (the user's choice: refuse, not switch it on) */
+		/* a measurement signal needs the carrier on all the time */
 		rc = -EINVAL;
 		LOGP(DRADIO, LOGL_ERROR, "--tx-test-signal needs --tx-always (the test signal is sent all the time, not in batches)\n");
 		return rc;
@@ -3811,8 +3810,7 @@ static int radio_init_fm(radio_t *radio, int samplerate, double frequency, doubl
 		return rc;
 	/* the channel filter, linear phase: in the SDR's band (one station,
 	 * main.c), else here on the station's I/Q (several stations: the filter
-	 * bank's or the chain's band is wider); never the demodulator's IIR (its
-	 * phase cost stereo separation: 37 dB instead of 58+). Flat to 90 % of the
+	 * bank's or the chain's band is wider). Flat to 90 % of the
 	 * baseband extent, stopped from 120 % (within 0.45 of the rate). */
 	if (!radio->opts.rx_band_filtered && !radio->opts.mpx_in) {
 		double stop, pass;
@@ -4683,7 +4681,7 @@ static int radio_tx_read_card(radio_t *radio, sample_t **audio_samples, int audi
 				radio->tx_sequence[ch] += 1;
 				radio->tx_timestamp[ch] += in_num;
 			}
-			/* a gap fades to silence (not the jitter buffer's repeat: a buzz) */
+			/* a gap fades to silence */
 			jitter_load_samples(&radio->tx_dejitter[ch], (uint8_t *)audio_samples[ch], audio_num, sizeof(*(audio_samples[ch])), radio_conceal_fade, &radio->tx_conceal[ch]);
 			if (!radio->tx_dejitter[ch].in_conceal && audio_num > 0) {
 				radio->tx_conceal[ch].active = 0;
