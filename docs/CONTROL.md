@@ -192,7 +192,13 @@ The arguments of `page`: `to` (the pager), `type` and `text` (UTF-8; a character
 - Golay: `priority`, `polarity`
 - FLEX: several capcodes in `to` are a temporary group; `charset`, `priority`, `polarity`, `speed`, `phase`,
   with `--network` also `repeat`, `interval`, `delay`; the options of the types (hex, secure, numbered, short,
-  instruction). Also the actions `flex.sysmsg` (system message) and `flex.ers` (pagers synchronize again)
+  instruction). Also the actions `flex.sysmsg` (system message), `flex.ers` (pagers synchronize again) and
+  `flex.network_change`: other values of `collapse`, `transmissions`, `td_collapse` and `speed` while the
+  network is on air (`--network`); a value that is not given, or -1 or `unchanged`, stays. The messages that
+  are under way are completed, then frames without messages follow for one repeat unit of the old values
+  (the number of transmissions times the collapse cycle), then the new values are sent. Messages given
+  meanwhile wait, a temporary group is refused. The result `idle_frames` is the number of those frames, the
+  event `flex.network_changed` tells when the new values are on air. One change at a time
 - RDS paging: `repeat`, `interval`, `tonetype`; `ni`, `cc` and `opc` for an international message. The types
   `vnum` and `functions` and `ni=1` are enhanced paging, which not every pager has. `charset` of an alpha
   text: `standard` (table E.1 of EN 50067) or `pager`, the table read from the display of a pager: only the
