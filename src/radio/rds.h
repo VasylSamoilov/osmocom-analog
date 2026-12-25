@@ -1650,6 +1650,7 @@ typedef struct rds_paging_enc {
 	int		tx_active;	/* Currently transmitting a message */
 	rds_paging_msg_t *tx_msg;	/* Message being transmitted (owned copy) */
 	int		tx_group_idx;	/* Current group index within message */
+	int		off_air;	/* the station does not transmit: no call starts */
 
 	/* Pre-computed group data for current message */
 	rds_paging_frames_t fr;
@@ -2608,6 +2609,9 @@ uint32_t rds_paging_addr_unpack(uint16_t block_c, uint8_t block_d_hi);
  * (rds_tx_app_paging_send_*, rds_tx_app_paging_scan_start); the protocol
  * takes them from its queue. Start the next call now if one may start: */
 void rds_enc_paging_kick(rds_encoder_t *rds);
+/* The station transmits (1) or its carrier is off (0): then calls wait in the queue, and a
+ * call that was not sent to its end is sent again from its first group */
+void rds_enc_paging_set_on_air(rds_encoder_t *rds, int on);
 /* The scan's schedule on (fewer 0A, timed; CT on, the interval clock
  * synchronized) and the next call started; off when the scan completes */
 void rds_enc_paging_scan_schedule(rds_encoder_t *rds);

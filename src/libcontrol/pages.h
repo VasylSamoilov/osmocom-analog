@@ -14,6 +14,7 @@
 enum page_state {
 	PAGE_WAITING,
 	PAGE_SENDING,
+	PAGE_NO_CARRIER,	/* the transmitter is off and the message does not turn it on */
 };
 
 typedef struct page_info {

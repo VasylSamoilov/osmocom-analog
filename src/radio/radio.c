@@ -3744,6 +3744,7 @@ static void radio_init_rds(radio_t *radio, double time_constant_us, int stereo, 
 		rds_enc_set_ct_enabled(&radio->rds_enc, radio->opts.rds_ct);
 		rds_tx_app_init(&radio->rds_tx_app);
 		rds_tx_app_attach(&radio->rds_tx_app, &radio->rds_enc);
+		rds_enc_paging_set_on_air(&radio->rds_enc, radio->txctl.cfg.always);
 	} else {
 		LOGP(DRADIO, LOGL_INFO, "RDS: Skipping encoder init (RX-only mode)\n");
 	}
@@ -4952,6 +4953,8 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	signal_power = radio->signal_power_buffer;
 
 	radio_tx_keying(radio, signal_num, &ko);
+	if (radio->rds || radio->rds2)
+		rds_enc_paging_set_on_air(&radio->rds_enc, ko.carrier);
 	/* off (not the block that ramps it down): nothing sent, nothing processed; a sound card's
 	 * path still runs (its clock converter and jitter buffer follow the card: no old audio at
 	 * the next key-up), its audio dropped */

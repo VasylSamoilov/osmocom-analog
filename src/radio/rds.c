@@ -1489,7 +1489,7 @@ static void rds_paging_start_next(rds_encoder_t *rds)
 	rds_paging_enc_t *pag = &rds->paging;
 	rds_paging_msg_t *msg;
 
-	if (pag->tx_active)
+	if (pag->tx_active || pag->off_air)
 		return;
 
 	/* A call sent but not yet completed (a call queued from the 'sent'
@@ -1518,7 +1518,7 @@ static void rds_paging_start_next(rds_encoder_t *rds)
 	/* Assign call counter and R flag (EN 50067 M.3.5).
 	 * Original send: R=0, P3-P0 = next counter for address.
 	 * Repeat: R=1, P3-P0 = same counter as original. */
-	if (!msg->is_repeat) {
+	if (!msg->is_repeat && !msg->call_counter) {
 		msg->call_counter = rds_paging_next_counter(pag, msg->address);
 		msg->is_repeat = 0;
 	}
@@ -1614,6 +1614,32 @@ static int rds_paging_check_chars(const char *s, int hex, const char *what, char
 void rds_enc_paging_kick(rds_encoder_t *rds)
 {
 	rds_paging_start_next(rds);
+}
+
+/* Public API: the station transmits or not */
+void rds_enc_paging_set_on_air(rds_encoder_t *rds, int on)
+{
+	rds_paging_enc_t *pag = &rds->paging;
+	rds_paging_msg_t *msg = pag->tx_msg;
+
+	if (pag->off_air == !on)
+		return;
+	pag->off_air = !on;
+	if (on) {
+		rds_paging_start_next(rds);
+		return;
+	}
+	if (!pag->tx_active || !msg || !pag->q)
+		return;
+	LOGP(DRADIO, LOGL_NOTICE, "RDS Paging TX: %s addr=%02u-%04u not sent to its end (%d of %d grp), it waits for the carrier\n",
+	     rds_paging_type_name(msg->type), msg->address / 10000, msg->address % 10000, pag->tx_group_idx, pag->fr.tx_total_groups);
+	pag->tx_active = 0;
+	pag->tx_msg = NULL;
+	msg->next = pag->q->queue_head;
+	pag->q->queue_head = msg;
+	if (!pag->q->queue_tail)
+		pag->q->queue_tail = msg;
+	pag->q->queue_count++;
 }
 
 /* Public API: check a call and queue it */
@@ -1763,7 +1789,10 @@ static void rds_get_page(const void *obj, page_info_t *info)
 
 	snprintf(info->address, sizeof(info->address), "%06u", (unsigned)msg->address);
 	snprintf(info->type, sizeof(info->type), "%s", rds_paging_type_name(msg->type));
-	info->state = (msg->app->enc && msg->app->enc->paging.tx_msg == msg) ? PAGE_SENDING : PAGE_WAITING;
+	if (msg->app->enc && msg->app->enc->paging.tx_msg == msg)
+		info->state = PAGE_SENDING;
+	else
+		info->state = (msg->app->enc && msg->app->enc->paging.off_air) ? PAGE_NO_CARRIER : PAGE_WAITING;
 	info->sent = msg->sends_total - msg->repeats_left - 1;
 	info->repeat = msg->sends_total - 1;
 	info->due = difftime(msg->next_send_time, get_time_t());
