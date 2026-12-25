@@ -1922,13 +1922,9 @@ static void radio_rx_record(radio_t *radio, sample_t **samples, int audio_num)
 }
 
 /* Apply current RDS preset to encoder (for runtime switching) */
-static void rds_apply_preset(radio_t *radio)
+/* Preset: identification, texts, programme type, flags, country, language and programme item number */
+static void rds_preset_basic(radio_t *radio, const rds_preset_t *p, rds_encoder_t *enc)
 {
-	const rds_preset_t *p = &rds_presets[radio->rds_current_preset];
-	rds_encoder_t *enc = &radio->rds_enc;
-
-	LOGP(DRADIO, LOGL_DEBUG, "RDS: Applying preset %d: %s\n", radio->rds_current_preset, p->name);
-	
 	/* Update PI (will require receiver to re-sync) */
 	uint16_t pi = p->pi;
 
@@ -1998,7 +1994,11 @@ static void rds_apply_preset(radio_t *radio)
 	} else {
 		rds_enc_clear_pin(enc);
 	}
-	
+}
+
+/* Preset: alternative frequencies and other networks */
+static void rds_preset_af_eon(const rds_preset_t *p, rds_encoder_t *enc)
+{
 	/* Update Alternative Frequencies using API */
 	/* Clear existing AFs first */
 	rds_enc_af_clear(enc);
@@ -2068,11 +2068,11 @@ static void rds_apply_preset(radio_t *radio)
 		}
 		rds_enc_eon_restart(enc);
 	}
+}
 
-	/* A new programme: PS and eRT from the first segment, group 0 only
-	 * for ~5 seconds (the warmup) */
-	rds_enc_restart(enc);
-	
+/* Preset: group versions A or B, RT+, eRT+ and eRT */
+static void rds_preset_open_data(const rds_preset_t *p, rds_encoder_t *enc)
+{
 	/* --------------------------------------------------------
 	 * Group Version Selection (A vs B)
 	 * --------------------------------------------------------
@@ -2195,7 +2195,25 @@ static void rds_apply_preset(radio_t *radio)
 		rds_enc_oda_remove(enc, RDS_ODA_AID_ERT);
 		rds_enc_clear_ert(enc);
 	}
+}
+
+static void rds_apply_preset(radio_t *radio)
+{
+	const rds_preset_t *p = &rds_presets[radio->rds_current_preset];
+	rds_encoder_t *enc = &radio->rds_enc;
+
+	LOGP(DRADIO, LOGL_DEBUG, "RDS: Applying preset %d: %s\n", radio->rds_current_preset, p->name);
 	
+	rds_preset_basic(radio, p, enc);
+
+	rds_preset_af_eon(p, enc);
+
+	/* A new programme: PS and eRT from the first segment, group 0 only
+	 * for ~5 seconds (the warmup) */
+	rds_enc_restart(enc);
+	
+	rds_preset_open_data(p, enc);
+
 	/* Debug test mode */
 	LOGP(DRADIO, LOGL_INFO, "RDS Preset: %s (PI=%04X) Groups: %s/%s/%s\n",
 	     p->name, rds_enc_get_pi(enc),
