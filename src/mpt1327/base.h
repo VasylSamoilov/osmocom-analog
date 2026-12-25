@@ -7,6 +7,11 @@ int mpt1327_pressel_messages(void);
 int mpt1327_add_groups(const char *text);
 int mpt1327_add_dispatcher(const char *text);
 int mpt1327_set_numbers(int offset, const char *prefix);
+enum mpt1327_number_rule {
+	NUMBER_RULE_CALLED,	/* number a radio unit dials, given to the network */
+	NUMBER_RULE_CALLER,	/* number of the calling radio unit, given to the network */
+};
+int mpt1327_set_number_rule(enum mpt1327_number_rule which, const char *strip, const char *prefix);
 int mpt1327_set_queue(int seconds);
 int mpt1327_add_units(const char *text);
 void mpt1327_set_register_demand(int on);

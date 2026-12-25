@@ -55,7 +55,13 @@ static int monitor_dir = MPT_DOWN;
 static const char *cmd_fifo_path = "/tmp/mpt1327_cmd";
 static int pbx_offset = 1000;
 static const char *pstn_prefix = "";
+static const char *called_strip = "", *called_prefix = "", *caller_strip = "", *caller_prefix = "";
 static msg_fifo_t cmd_fifo;
+
+#define OPT_CALLED_STRIP	275
+#define OPT_CALLED_PREFIX	276
+#define OPT_CALLER_STRIP	277
+#define OPT_CALLER_PREFIX	278
 
 #define OPT_CMD_FIFO	268
 #define OPT_DISPATCHER	269
@@ -133,6 +139,17 @@ void print_help(const char *arg0)
 	printf("        Digits put in front of a telephone number that a Radio Unit sends in\n");
 	printf("        full. Use 0 for Radio Units that leave out the leading zero of the\n");
 	printf("        dialled number. (default = none)\n");
+	printf("    --called-strip <digits>\n");
+	printf("    --called-prefix <digits>\n");
+	printf("        A telephone number that a Radio Unit dials is given to the network\n");
+	printf("        without these leading digits, if it begins with them, and with the\n");
+	printf("        prefix in front. Example: --called-strip 00000 gives 558 to the network\n");
+	printf("        when the Radio Unit has sent 00000558. (default = none)\n");
+	printf("    --caller-strip <digits>\n");
+	printf("    --caller-prefix <digits>\n");
+	printf("        The same for the number 'pppiiii' of the calling Radio Unit that is\n");
+	printf("        given to the network. Example: --caller-strip 00000 --caller-prefix 7\n");
+	printf("        makes 705 of 0000005. (default = none)\n");
 	printf("    --units [<prefix>/]<first ident>[-<last ident>]\n");
 	printf("        Only these Radio Units may register, the registration of others is\n");
 	printf("        denied. Calls of a Radio Unit are served whether it has registered or\n");
@@ -176,6 +193,10 @@ static void add_options(void)
 	option_add(OPT_DISPATCHER, "dispatcher", 1);
 	option_add(OPT_PBX_OFFSET, "pbx-offset", 1);
 	option_add(OPT_PSTN_PREFIX, "pstn-prefix", 1);
+	option_add(OPT_CALLED_STRIP, "called-strip", 1);
+	option_add(OPT_CALLED_PREFIX, "called-prefix", 1);
+	option_add(OPT_CALLER_STRIP, "caller-strip", 1);
+	option_add(OPT_CALLER_PREFIX, "caller-prefix", 1);
 	option_add(OPT_QUEUE, "queue", 1);
 	option_add(OPT_UNITS, "units", 1);
 	option_add(OPT_REG_DEMAND, "demand-registration", 0);
@@ -410,6 +431,18 @@ sysdef_oor:
 	case OPT_PSTN_PREFIX:
 		pstn_prefix = options_strdup(argv[argi]);
 		break;
+	case OPT_CALLED_STRIP:
+		called_strip = options_strdup(argv[argi]);
+		break;
+	case OPT_CALLED_PREFIX:
+		called_prefix = options_strdup(argv[argi]);
+		break;
+	case OPT_CALLER_STRIP:
+		caller_strip = options_strdup(argv[argi]);
+		break;
+	case OPT_CALLER_PREFIX:
+		caller_prefix = options_strdup(argv[argi]);
+		break;
 	case OPT_CMD_FIFO:
 		cmd_fifo_path = options_strdup(argv[argi]);
 		break;
@@ -551,6 +584,11 @@ int main(int argc, char *argv[])
 		goto fail;
 	}
 	init_sysdef(sys, wt, per, pon, timeout);
+	if (mpt1327_set_number_rule(NUMBER_RULE_CALLED, called_strip, called_prefix) < 0
+	 || mpt1327_set_number_rule(NUMBER_RULE_CALLER, caller_strip, caller_prefix) < 0) {
+		fprintf(stderr, "Given digits to strip or prefix are illegal, use '-h' for help!\n");
+		goto fail;
+	}
 	if (mpt1327_set_numbers(pbx_offset, pstn_prefix) < 0) {
 		fprintf(stderr, "Given PBX offset or PSTN prefix is illegal, use '-h' for help!\n");
 		goto fail;
