@@ -406,6 +406,8 @@ void flex_msg_set_polarity(flex_msg_t *msg, double polarity)
 	msg->polarity = polarity;
 }
 
+static void flex_tg_free_slot(flex_t *flex, int pol, int slot);
+
 /* Destroy msg instance */
 void flex_msg_destroy(flex_msg_t *msg)
 {
@@ -416,6 +418,9 @@ void flex_msg_destroy(flex_msg_t *msg)
 	pi = pol_index(msg->polarity);
 	if (msg->flex->tx_pol[pi].msg_count > 0)
 		msg->flex->tx_pol[pi].msg_count--;
+	/* the message of a group call: its temporary address is free for the next group */
+	if (msg->temp_delivery_slot >= 0 && msg->flex->tx_pol[pi].tx_temp[msg->temp_delivery_slot].delivery_msg == msg)
+		flex_tg_free_slot(msg->flex, pi, msg->temp_delivery_slot);
 
 	/* update tail pointer if removing the tail */
 	if (msg == msg->flex->msg_list_tail)
@@ -553,6 +558,11 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 		     "tempgroup requires 1-%d capcodes, got %d",
 		     FLEX_TEMP_GROUP_MAX_MEMBERS, count);
 		return -EINVAL;
+	}
+	/* the frames of the group are those of the collapse cycle */
+	if (flex->param_change_state != FLEX_CHANGE_NONE) {
+		snprintf(why, why_len, "tempgroup: the network parameters are changing, try again later");
+		return -EBUSY;
 	}
 	for (i = 0; i < count; i++) {
 		if (!flex_capcode_valid(capcodes[i])) {
@@ -801,9 +811,6 @@ static int flex_is_announced(const flex_msg_t *msg)
 	       ((msg->capcode + FLEX_SHORT_ADDR_OFFSET) & FLEX_OPER_MSG_LSB_MASK) <= FLEX_BIW_SYSINFO_A_MSG_SSID;
 }
 
-/* 4095 characters in subframes of 22 words, with 4 words of block information and a long address */
-#define FLEX_MAX_FRAGMENTS	128
-
 /* Whether the data of a message is binary (hex digits) */
 static int flex_is_binary(const flex_msg_t *msg)
 {
@@ -900,6 +907,10 @@ static flex_msg_t *flex_create_fragment(flex_t *flex, flex_msg_t *msg, const cha
 	frag->retransmit_interval = msg->retransmit_interval;
 	frag->send_delay = msg->send_delay;
 	frag->next_send_frame = msg->next_send_frame;
+	/* of a message that was sent before and is sent again */
+	frag->retransmit_count = msg->retransmit_count;
+	frag->assigned_n = msg->assigned_n;
+	frag->change_pass = msg->change_pass;
 
 	frag->fragment_index = index;
 	frag->total_fragments = count;
@@ -2119,7 +2130,7 @@ static void flex_set_biw_params(flex_t *flex, flex_tx_frame_t *fr)
 static int flex_message_due(const flex_msg_t *msg, const flex_tx_frame_t *fr)
 {
 	return msg->speed == fr->params.bitrate && msg->modulation_type == fr->params.modulation_type &&
-	       frame_is_eligible(msg->next_send_frame, fr->ft.number);
+	       frame_is_eligible(msg->next_send_frame, fr->ft.number) && !flex_scheduler_change_holds(msg);
 }
 
 /* Select the block information words 2-4 of the frame.  The carousel has a state for each polarity. */
@@ -3047,17 +3058,21 @@ int flex_repeats_pending(const flex_t *flex)
 static int flex_get_next_frame_network(flex_t *flex)
 {
 	flex_tx_frame_t fr;
-	int rc, force_idle = 0;
+	int rc;
 
 	memset(&fr, 0, sizeof(fr));
-	/* The re-sync burst waits for the last repeat, until then there are no new messages */
+	/* The re-sync burst waits for the last repeat, until then there are no new messages.  It also waits for a change of the
+	 * network parameters. */
 	fr.only_repeats = !flex->sched_ers_done && flex_repeats_pending(flex);
-	if (!flex->sched_ers_done && !fr.only_repeats) {
+	if (!flex->sched_ers_done && !fr.only_repeats && flex->param_change_state == FLEX_CHANGE_NONE) {
 		rc = flex_next_ers(flex);
 		if (rc >= 0)
 			return rc;
 	}
 
+	flex_scheduler_get_time(flex, &fr.ft);
+	if (flex->param_change_state != FLEX_CHANGE_NONE)
+		flex_scheduler_change_tick(flex, &fr.ft);
 	flex_select_polarity(flex);
 
 	/* Refill scan queue if running low */
@@ -3066,17 +3081,12 @@ static int flex_get_next_frame_network(flex_t *flex)
 	flex_fragment_queue(flex);
 	flex_log_queue(flex);
 
-	flex_scheduler_get_time(flex, &fr.ft);
 	flex_tempgroup_tick(flex, fr.ft.number);
 
 	if (flex_scheduler_is_pocsag_slot(flex, fr.ft.frame))
 		return flex_next_pocsag_slot(flex, &fr.ft);
 
 	flex_set_frame_params(flex, &fr);
-	/* Idle frames for a while when parameters change */
-	flex_scheduler_param_change_tick(flex, fr.ft.cycle * 128 + fr.ft.frame, &force_idle);
-	if (force_idle)
-		return flex_encode_idle(flex, &fr);
 	flex_set_biw_params(flex, &fr);
 	if (flex_find_repeats(flex, &fr) < 0) {
 		LOGP_CHAN(DFLEX, LOGL_ERROR, "No memory!\n");

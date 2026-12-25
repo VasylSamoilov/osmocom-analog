@@ -26,6 +26,8 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#include <errno.h>
+#include <inttypes.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libtime/get_time.h"
@@ -34,6 +36,7 @@
 #include "frame.h"
 #include "n_counter.h"
 #include "biw_carousel.h"
+#include "../libcontrol/pages.h"
 
 /* Initialize scheduler state.
  * Called once at flex_create time. */
@@ -225,7 +228,7 @@ enum flex_fit flex_scheduler_fit(const flex_msg_t *msg, const flex_frame_time_t 
 	flex_capcode_sched_t sched;
 	uint32_t late;
 
-	if (msg->next_send_frame > ft->number)
+	if (msg->next_send_frame > ft->number || flex_scheduler_change_holds(msg))
 		return FLEX_FIT_NONE;
 	if (msg->pinned || msg->temp_delivery_slot >= 0)
 		return FLEX_FIT_FRAME;
@@ -413,9 +416,9 @@ int flex_scheduler_pager_collapse(const struct flex *flex)
 }
 
 /* Whether each POCSAG slot is also one a repeat interval later, so that no frame with repeats is left out (STD-43A 7.1.2) */
-int flex_scheduler_pocsag_slots_repeat(const struct flex *flex)
+int flex_scheduler_pocsag_slots_repeat(const struct flex *flex, int collapse, int td_collapse)
 {
-	int interval = flex_scheduler_repeat_interval(flex->collapse, flex->td_collapse), i;
+	int interval = flex_scheduler_repeat_interval(collapse, td_collapse), i;
 
 	for (i = 0; i < 128; i++) {
 		if (flex->pocsag_frame_slots[i] != flex->pocsag_frame_slots[(i + interval) % 128])
@@ -424,69 +427,261 @@ int flex_scheduler_pocsag_slots_repeat(const struct flex *flex)
 	return 1;
 }
 
-/* Compute repeat unit for multiple transmission (Spec Section 3.4.2, Fig. 3.4.2-3).
- *
- * repeat_unit = num_transmissions × repeat_interval.
- * This is the total number of frames in one complete cycle of all
- * subframe transmissions. */
-uint32_t flex_scheduler_repeat_unit(int num_transmissions, int collapse, int td_collapse)
+/* Frames of one repeat unit: the number of transmissions times the repeat interval (STD-43A Fig. 3.4.2-3), with a single
+ * transmission one collapse cycle */
+uint32_t flex_scheduler_repeat_unit(const struct flex *flex)
 {
-	if (num_transmissions <= 1)
-		return flex_scheduler_repeat_interval(collapse, td_collapse);
-	return (uint32_t)num_transmissions *
-	       flex_scheduler_repeat_interval(collapse, td_collapse);
+	return (uint32_t)flex->num_transmissions << flex_scheduler_pager_collapse(flex);
 }
 
-/* Called each frame during network mode to advance the parameter change
- * state machine.  Returns the effective parameters to use for this frame.
- *
- * During DRAIN: use old params, allow messages.
- * During COOLDOWN: use old params, force idle (no messages).
- * After COOLDOWN: apply new params, return to normal.
- *
- * Sets *force_idle = 1 during cooldown to suppress message packing. */
-void flex_scheduler_param_change_tick(struct flex *flex,
-				      uint32_t current_abs_frame,
-				      int *force_idle)
+void flex_scheduler_network_params(const struct flex *flex, flex_network_params_t *params)
 {
-	*force_idle = 0;
+	params->collapse = flex->collapse;
+	params->num_transmissions = flex->num_transmissions;
+	params->td_collapse = flex->td_collapse;
+	params->speed = (flex->fixed_speed > 0) ? flex->fixed_speed : -1;
+	params->mod_type = (flex->fixed_speed > 0) ? flex->fixed_mod_type : FLEX_MOD_2FSK;
+}
 
-	if (flex->param_change_state == 0)
-		return;
+int flex_scheduler_check_network(const struct flex *flex, const flex_network_params_t *params, char *why, size_t len)
+{
+	if (params->collapse < 0 || params->collapse > 7)
+		snprintf(why, len, "the collapse value must be 0 to 7");
+	else if (params->num_transmissions < 1 || params->num_transmissions > 4)
+		snprintf(why, len, "the number of transmissions must be 1 to 4");
+	else if (params->td_collapse != -1 && (params->td_collapse < 5 || params->td_collapse > 7))
+		snprintf(why, len, "the TD collapse value must be 5, 6 or 7");
+	/* STD-43A 3.1.3 */
+	else if (params->td_collapse >= 0 && params->td_collapse <= params->collapse)
+		snprintf(why, len, "the TD collapse value (%d) must be greater than the collapse value (%d)", params->td_collapse,
+			 params->collapse);
+	/* STD-43A 3.7.1 */
+	else if (params->num_transmissions > 1 && params->collapse == 0)
+		snprintf(why, len, "multiple transmission needs a collapse value of 1 or more");
+	else if (params->num_transmissions > 1 && params->speed < 0)
+		snprintf(why, len, "multiple transmission needs one speed for all messages");
+	else if (params->speed >= 0 && !((params->speed == 1600 && params->mod_type == FLEX_MOD_2FSK) || params->speed == 3200 ||
+					 (params->speed == 6400 && params->mod_type == FLEX_MOD_4FSK)))
+		snprintf(why, len, "the speed must be 1600, 3200, 3200 with 4 levels or 6400");
+	else if (flex && flex->pocsag_mix_enabled && params->num_transmissions > 1 &&
+		 !flex_scheduler_pocsag_slots_repeat(flex, params->collapse, params->td_collapse))
+		snprintf(why, len, "with multiple transmission the frames of POCSAG must be the same in each collapse cycle");
+	else
+		return 0;
+	return -EINVAL;
+}
 
-	{
-		int32_t diff = (int32_t)current_abs_frame - (int32_t)flex->param_change_deadline;
-		int past_deadline = (diff >= 0) && (diff < 960);
+static void print_network(const flex_network_params_t *params, char *text, size_t len)
+{
+	char td[16] = "system", speed[24] = "any";
 
-		if (flex->param_change_state == 1 && past_deadline) {
-			/* DRAIN complete → enter COOLDOWN.
-			 * Send idle frames for one repeat unit at old params. */
-			uint32_t ru = flex_scheduler_repeat_unit(
-				flex->old_num_transmissions,
-				flex->old_collapse, flex->old_td_collapse);
-			flex->param_change_deadline = (current_abs_frame + ru) % 1920;
-			flex->param_change_state = 2;
-			LOGP(DFLEX, LOGL_INFO,
-			     "SCHED: Drain complete, cooldown until frame %u.\n",
-			     flex->param_change_deadline);
+	if (params->td_collapse >= 0)
+		snprintf(td, sizeof(td), "%d", params->td_collapse);
+	if (params->speed > 0)
+		snprintf(speed, sizeof(speed), "%d/%s", params->speed, flex_mod_name(params->mod_type));
+	snprintf(text, len, "collapse=%d transmissions=%d td_collapse=%s speed=%s", params->collapse, params->num_transmissions, td,
+		 speed);
+}
+
+int flex_scheduler_change_request(struct flex *flex, const flex_network_params_t *params, char *why, size_t len)
+{
+	flex_network_params_t now;
+	char from[96], to[96];
+
+	if (!flex->tx || !flex->network_mode) {
+		snprintf(why, len, "the network parameters change only while a network is sent (--network)");
+		return -ENOTSUP;
+	}
+	if (flex->param_change_state != FLEX_CHANGE_NONE) {
+		snprintf(why, len, "a change of the network parameters is under way");
+		return -EBUSY;
+	}
+	if (flex_scheduler_check_network(flex, params, why, len) < 0)
+		return -EINVAL;
+	flex_scheduler_network_params(flex, &now);
+	if (params->speed < 0)
+		now.mod_type = params->mod_type;
+	if (!memcmp(&now, params, sizeof(now))) {
+		snprintf(why, len, "the network has these parameters");
+		return -EINVAL;
+	}
+	flex->param_change_to = *params;
+	flex->param_change_state = FLEX_CHANGE_HOLD;
+	print_network(&now, from, sizeof(from));
+	print_network(params, to, sizeof(to));
+	LOGP(DFLEX, LOGL_NOTICE, "Network change requested: %s -> %s. New messages wait until it is done.\n", from, to);
+	return 0;
+}
+
+static int same_split_message(const flex_msg_t *a, const flex_msg_t *b)
+{
+	return a->total_fragments == b->total_fragments && a->retrieval_num == b->retrieval_num && a->capcode == b->capcode &&
+	       (a->polarity < 0) == (b->polarity < 0);
+}
+
+/* Whether a fragment belongs to a message of which a part is sent and another part is not.  before: the message before it in
+ * the queue. */
+static int split_under_way(const flex_t *flex, const flex_msg_t *before, const flex_msg_t *msg)
+{
+	const flex_msg_t *m;
+
+	if (msg->total_fragments <= 1)
+		return 0;
+	if (msg->fragment_sent)
+		return 1;
+	if (msg->fragment_index == 0)
+		return 0;
+	/* the fragments of a message follow each other in the queue */
+	if (before && same_split_message(before, msg) && before->fragment_index == msg->fragment_index - 1)
+		return 0;
+	for (m = flex->msg_list; m; m = m->next) {
+		if (same_split_message(m, msg) && m->fragment_index == msg->fragment_index - 1)
+			return 0;
+	}
+	return 1;
+}
+
+/* Mark the messages that are completed before the change: the fragments of a message under way and the messages of a group
+ * that is set up.  Returns whether there are any. */
+static int mark_under_way(flex_t *flex)
+{
+	flex_msg_t *msg, *m, *before = NULL;
+	int any = 0;
+
+	for (msg = flex->msg_list; msg; msg = msg->next)
+		msg->change_pass = msg->pinned || msg->temp_delivery_slot >= 0;
+	for (msg = flex->msg_list; msg; before = msg, msg = msg->next) {
+		any |= msg->change_pass;
+		if (msg->change_pass || !split_under_way(flex, before, msg))
+			continue;
+		for (m = flex->msg_list; m; m = m->next) {
+			if (same_split_message(m, msg))
+				m->change_pass = 1;
 		}
+		any = 1;
+	}
+	return any;
+}
 
-		if (flex->param_change_state == 2) {
-			*force_idle = 1;
+/* Make one message of the fragments again, in the first one.  Returns 1, or 0 if a fragment is missing. */
+static int join_fragments(flex_t *flex, flex_msg_t *first)
+{
+	flex_msg_t *part[FLEX_MAX_FRAGMENTS], *m;
+	int count = first->total_fragments, length = first->data_length, i;
 
-			diff = (int32_t)current_abs_frame - (int32_t)flex->param_change_deadline;
-			past_deadline = (diff >= 0) && (diff < 960);
+	if (count > FLEX_MAX_FRAGMENTS)
+		return 0;
+	memset(part, 0, sizeof(part));
+	for (m = flex->msg_list; m; m = m->next) {
+		if (m != first && same_split_message(m, first) && m->fragment_index > 0 && m->fragment_index < count)
+			part[m->fragment_index] = m;
+	}
+	for (i = 1; i < count; i++) {
+		if (!part[i])
+			return 0;
+		length += part[i]->data_length;
+	}
+	if ((size_t)length > sizeof(first->data))
+		return 0;
+	for (i = 1; i < count; i++) {
+		memcpy(first->data + first->data_length, part[i]->data, part[i]->data_length);
+		first->data_length += part[i]->data_length;
+	}
+	if ((size_t)length < sizeof(first->data))
+		first->data[length] = '\0';
+	pages_move(&first->page, &part[count - 1]->page, first);
+	for (i = 1; i < count; i++)
+		flex_msg_destroy(part[i]);
+	first->total_fragments = 0;
+	first->retrieval_num = 0;
+	first->fragment_tx_phase = -1;
+	first->split_waits = 0;
+	return 1;
+}
 
-			if (past_deadline) {
-				/* COOLDOWN complete → apply new params */
-				flex->collapse = flex->pending_collapse;
-				flex->num_transmissions = flex->pending_num_transmissions;
-				flex->td_collapse = flex->pending_td_collapse;
-				flex->param_change_state = 0;
-				LOGP(DFLEX, LOGL_INFO,
-				     "SCHED: Cooldown complete, new params applied: collapse=%d num_tx=%d td_collapse=%d.\n",
-				     flex->collapse, flex->num_transmissions, flex->td_collapse);
-			}
+/* The waiting messages for the new values: a message that was split for the size of a subframe is whole again and is split
+ * anew, and all messages have the speed and polarity that the network is fixed to.  Returns the number of messages. */
+static int requeue_messages(flex_t *flex, int join)
+{
+	flex_msg_t *msg, *next;
+	int count = 0;
+
+	for (msg = flex->msg_list; join && msg; msg = msg->next) {
+		if (msg->total_fragments > 1 && msg->fragment_index == 0 && !join_fragments(flex, msg))
+			LOGP(DFLEX, LOGL_ERROR, "The message for capcode %" PRIu64 " keeps its fragments, one is missing.\n",
+			     msg->capcode);
+	}
+	for (msg = flex->msg_list; msg; msg = next) {
+		next = msg->next;
+		msg->change_pass = 0;
+		if (flex->fixed_speed > 0) {
+			msg->speed = flex->fixed_speed;
+			msg->modulation_type = flex->fixed_mod_type;
 		}
+		if (flex->fixed_polarity != 0.0 && (msg->polarity < 0) != (flex->fixed_polarity < 0))
+			flex_msg_set_polarity(msg, flex->fixed_polarity);
+		count++;
+	}
+	return count;
+}
+
+static void change_apply(flex_t *flex, const flex_frame_time_t *ft)
+{
+	const flex_network_params_t *to = &flex->param_change_to;
+	int join = to->num_transmissions != flex->num_transmissions, waiting;
+	char text[96];
+
+	flex->collapse = to->collapse;
+	flex->num_transmissions = to->num_transmissions;
+	flex->td_collapse = to->td_collapse;
+	flex->fixed_speed = (to->speed > 0) ? to->speed : -1;
+	flex->fixed_mod_type = to->mod_type;
+	/* all copies of a message have the same polarity */
+	if (flex->num_transmissions > 1 && flex->fixed_polarity == 0.0) {
+		flex->fixed_polarity = (flex->default_polarity != 0.0) ? flex->default_polarity : FLEX_DEFAULT_POLARITY;
+		flex->fixed_polarity_auto = 1;
+	} else if (flex->num_transmissions <= 1 && flex->fixed_polarity_auto) {
+		flex->fixed_polarity = 0.0;
+		flex->fixed_polarity_auto = 0;
+	}
+	/* the subframes kept for their repeats have the size before the change */
+	if (flex->tx_subframes)
+		memset(flex->tx_subframes, 0, FLEX_TX_SUBFRAMES * sizeof(*flex->tx_subframes));
+	waiting = requeue_messages(flex, join);
+	flex->param_change_state = FLEX_CHANGE_NONE;
+
+	print_network(to, text, sizeof(text));
+	LOGP(DFLEX, LOGL_NOTICE, "Network change applied from frame C%u/F%u on: %s, %d messages waiting.\n", ft->cycle, ft->frame,
+	     text, waiting);
+	pages_event("network_changed", to);
+}
+
+void flex_scheduler_change_tick(struct flex *flex, const flex_frame_time_t *ft)
+{
+	uint32_t unit;
+
+	if (flex->param_change_state == FLEX_CHANGE_HOLD) {
+		if (mark_under_way(flex) || flex_repeats_pending(flex))
+			return;
+		unit = flex_scheduler_repeat_unit(flex);
+		flex->param_change_until = ft->number + unit;
+		flex->param_change_state = FLEX_CHANGE_IDLE;
+		LOGP(DFLEX, LOGL_NOTICE,
+		     "Network change: %u frames without messages from C%u/F%u on, with the values before the change.\n", unit,
+		     ft->cycle, ft->frame);
+	}
+	if (flex->param_change_state == FLEX_CHANGE_IDLE && (int32_t)(ft->number - flex->param_change_until) >= 0)
+		change_apply(flex, ft);
+}
+
+int flex_scheduler_change_holds(const flex_msg_t *msg)
+{
+	switch (msg->flex->param_change_state) {
+	case FLEX_CHANGE_NONE:
+		return 0;
+	case FLEX_CHANGE_HOLD:
+		return !msg->change_pass;
+	default:
+		return 1;
 	}
 }

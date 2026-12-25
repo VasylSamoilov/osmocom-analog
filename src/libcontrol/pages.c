@@ -100,7 +100,10 @@ static const control_field_t received_fields[] = {
 	{ .name = NULL }
 };
 
-static const control_event_t network_events[] = {
+#define EVENTS_MAX	8	/* of the program */
+
+/* "received", then the events of the program */
+static control_event_t network_events[1 + EVENTS_MAX + 1] = {
 	{ .name = "received", .help = "a message is decoded", .fields = received_fields },
 	{ .name = NULL }
 };
@@ -172,11 +175,14 @@ int pages_queue_add(pages_t *pages, page_t *page, void *msg)
 
 int pages_open(const char *name, const pages_ops_t *ops)
 {
-	int rc;
+	int rc, i;
 
 	pages_close();
 	snprintf(network, sizeof(network), "%s", name);
 	network_component.actions = ops->actions;
+	for (i = 0; i < EVENTS_MAX && ops->events && ops->events[i].name; i++)
+		network_events[1 + i] = ops->events[i];
+	network_events[1 + i].name = NULL;
 	rc = control_add(&network_component);
 	if (rc < 0)
 		return rc;
@@ -229,6 +235,12 @@ void pages_remove(page_t *page)
 void pages_received(const page_received_t *received)
 {
 	control_event(&network_component, "received", received);
+}
+
+void pages_event(const char *name, const void *data)
+{
+	if (network_queue.ops)
+		control_event(&network_component, name, data);
 }
 
 void pages_close(void)

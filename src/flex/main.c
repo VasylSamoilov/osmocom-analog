@@ -69,6 +69,7 @@ static int collapse = 0;
 static int fixed_speed = -1;		/* -1 = not fixed */
 static int fixed_mod_type = FLEX_MOD_2FSK;	/* default 2FSK */
 static double fixed_polarity = 0.0;	/* 0.0 = not fixed */
+static int fixed_polarity_auto;		/* fixed because of --num-transmissions only */
 static int lpf_enabled = 1;
 static int ers_cycles_override = -1;
 static const char *pocsag_mix = NULL;
@@ -431,6 +432,11 @@ void print_help(const char *arg0)
 	printf("          send_delay=0-1920  (frames to defer initial TX, overrides --send-delay)\n");
 	printf("        Special: ers,0,,  — trigger ERS re-sync burst\n");
 	printf("        Special: status,0,,  — dump system config + temp group assignments\n");
+	printf("        Special: network,<values>,,  — other network parameters (--network), any of\n");
+	printf("                 collapse=<0-7> transmissions=<1-4> td_collapse=<system|5|6|7>\n");
+	printf("                 speed=<any|1600|3200|3200-4fsk|6400>, with spaces between them.\n");
+	printf("                 The messages under way are completed, frames without messages\n");
+	printf("                 follow for one repeat unit, then the new values are sent\n");
 	printf("        Special: timezone,0,,  — dump timezone table (32 entries)\n");
 	printf("        Special: timezone,<code>,,  — show offset for zone code 0-31\n");
 	printf("        Special: sysmsg,<type>,lsb=<target> method=<m>,<message>  — send system message via\n");
@@ -1046,9 +1052,12 @@ static int handle_options(int short_option, int argi, char **argv)
 /* The options of a message that are not given: those of the program */
 void flex_page_defaults(flex_page_opts_t *o)
 {
+	const flex_t *flex = (flex_t *)sender_head;
+	int speed = flex ? flex->fixed_speed : fixed_speed;
+
 	/* defaults — use fixed speed/modulation if set, else 1600/2FSK */
-	o->speed = (fixed_speed > 0) ? fixed_speed : 1600;
-	o->modulation_type = (fixed_speed > 0) ? fixed_mod_type : FLEX_MOD_2FSK;
+	o->speed = (speed > 0) ? speed : 1600;
+	o->modulation_type = (speed <= 0) ? FLEX_MOD_2FSK : flex ? flex->fixed_mod_type : fixed_mod_type;
 	o->polarity = (polarity != 0.0) ? polarity : FLEX_DEFAULT_POLARITY;
 	o->priority = 0;
 	o->charset = flex_charset;
@@ -1333,7 +1342,7 @@ static void parse_fifo_options(const char *opts, int opts_len, flex_page_opts_t 
 static void fifo_status(const flex_t *flex)
 {
 	const flex_msg_t *msg;
-	char td_collapse[16] = "system";
+	char td_collapse[16] = "system", speed[24];
 	int pol, s, m, any = 0, queue = 0;
 
 	for (msg = flex->msg_list; msg; msg = msg->next)
@@ -1344,6 +1353,19 @@ static void fifo_status(const flex_t *flex)
 	     "FIFO: System status: collapse=%d num_tx=%d td_collapse=%s queue=%d last=C%u/F%u\n",
 	     flex->collapse, flex->num_transmissions, td_collapse, queue,
 	     flex->sched_last_cycle, flex->sched_last_frame);
+	if (flex->param_change_state != FLEX_CHANGE_NONE) {
+		const flex_network_params_t *to = &flex->param_change_to;
+
+		snprintf(td_collapse, sizeof(td_collapse), "system");
+		if (to->td_collapse >= 0)
+			snprintf(td_collapse, sizeof(td_collapse), "%d", to->td_collapse);
+		snprintf(speed, sizeof(speed), "any");
+		if (to->speed > 0)
+			snprintf(speed, sizeof(speed), "%d/%s", to->speed, flex_mod_name(to->mod_type));
+		LOGP(DFLEX, LOGL_NOTICE, "FIFO: Network change to collapse=%d num_tx=%d td_collapse=%s speed=%s: %s\n",
+		     to->collapse, to->num_transmissions, td_collapse, speed,
+		     (flex->param_change_state == FLEX_CHANGE_HOLD) ? "messages under way are completed" : "frames without messages");
+	}
 
 	LOGP(DFLEX, LOGL_NOTICE, "FIFO: Temp group assignments (16 slots):\n");
 	for (pol = 0; pol < FLEX_RX_POLARITIES; pol++) {
@@ -1534,7 +1556,8 @@ static void fifo_process_line(const char *text, int text_length)
 		fifo_timezone(field[1]);
 		return;
 	}
-	if (!strcasecmp(field[0], "ers") || !strcasecmp(field[0], "status") || !strcasecmp(field[0], "sysmsg")) {
+	if (!strcasecmp(field[0], "ers") || !strcasecmp(field[0], "status") || !strcasecmp(field[0], "sysmsg") ||
+	    !strcasecmp(field[0], "network")) {
 		if (!flex) {
 			LOGP(DFLEX, LOGL_ERROR, "No transmitter instance for %s command.\n", field[0]);
 			return;
@@ -1547,6 +1570,11 @@ static void fifo_process_line(const char *text, int text_length)
 	}
 	if (!strcasecmp(field[0], "status")) {
 		fifo_status(flex);
+		return;
+	}
+	if (!strcasecmp(field[0], "network")) {
+		if (flex_network_change(field[1], why, sizeof(why)) < 0)
+			LOGP(DFLEX, LOGL_NOTICE, "FIFO: network: %s.\n", why);
 		return;
 	}
 
@@ -1631,7 +1659,8 @@ static void myhandler(void)
 		for (s = sender_head; s; s = s->next) {
 			flex_t *f = (flex_t *)s;
 
-			if (f->tx && (f->msg_list || flex_repeats_pending(f) || (!f->network_mode && f->state != FLEX_STATE_IDLE)))
+			if (f->tx && (f->msg_list || flex_repeats_pending(f) || f->param_change_state != FLEX_CHANGE_NONE ||
+				      (!f->network_mode && f->state != FLEX_STATE_IDLE)))
 				idle = 0;
 		}
 		if (msg_fifo_batch_end(&msg_fifo, idle, 2.0 * 1.875))
@@ -1686,6 +1715,9 @@ static void myhandler(void)
 /* Check the options against each other, and set those that follow from others.  Returns negative if they cannot be used. */
 static int check_options(void)
 {
+	flex_network_params_t network;
+	char why[128];
+
 	/* no TX, no scanning */
 	if (!tx && scan_to > scan_from) {
 		fprintf(stderr, "You need to enable TX, in order to scan.\n");
@@ -1729,16 +1761,18 @@ static int check_options(void)
 			fixed_speed = 1600;
 			fixed_mod_type = FLEX_MOD_2FSK;
 		}
-		if (fixed_polarity == 0.0)
+		if (fixed_polarity == 0.0) {
 			fixed_polarity = (polarity != 0.0) ? polarity : FLEX_DEFAULT_POLARITY;
+			fixed_polarity_auto = 1;
+		}
 	}
-	if (td_collapse >= 0 && (td_collapse < 5 || td_collapse > 7)) {
-		fprintf(stderr, "Error: --td-collapse must be 5, 6, or 7.\n");
-		return -EINVAL;
-	}
-	if (td_collapse >= 0 && td_collapse <= collapse) {
-		fprintf(stderr, "Error: --td-collapse (%d) must be > --collapse (%d).\n",
-			td_collapse, collapse);
+	network.collapse = collapse;
+	network.num_transmissions = num_transmissions;
+	network.td_collapse = td_collapse;
+	network.speed = fixed_speed;
+	network.mod_type = fixed_mod_type;
+	if (flex_scheduler_check_network(NULL, &network, why, sizeof(why)) < 0) {
+		fprintf(stderr, "Error: %s.\n", why);
 		return -EINVAL;
 	}
 	if (roaming_enabled && !biw_ssid1_enabled && !biw_ssid2_enabled) {
@@ -1780,6 +1814,7 @@ static int create_channel(int index)
 	flex->fixed_speed = fixed_speed;
 	flex->fixed_mod_type = fixed_mod_type;
 	flex->fixed_polarity = fixed_polarity;
+	flex->fixed_polarity_auto = fixed_polarity_auto;
 	flex->lpf_enabled = lpf_enabled;
 	flex->ers_cycles_override = ers_cycles_override;
 	flex->no_ers = no_ers;
@@ -1818,7 +1853,7 @@ static int create_channel(int index)
 			fprintf(stderr, "Failed to parse --pocsag-mix '%s'.\n", pocsag_mix);
 			return rc;
 		}
-		if (num_transmissions > 1 && !flex_scheduler_pocsag_slots_repeat(flex)) {
+		if (num_transmissions > 1 && !flex_scheduler_pocsag_slots_repeat(flex, collapse, td_collapse)) {
 			fprintf(stderr, "With --num-transmissions, the frames of --pocsag-mix must be the same in each collapse cycle.\n");
 			return -EINVAL;
 		}

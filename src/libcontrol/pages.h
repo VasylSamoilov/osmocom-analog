@@ -2,7 +2,7 @@
  *   <network>            the action "page" and others of the program
  *   <network>/queue      how many wait and were sent
  *   <network>/queue/<n>  a message, with the action "cancel"
- * and the event "received" of <network> for each message its receiver decodes.
+ * and the event "received" of <network> for each message its receiver decodes, with the events of the program.
  * A program with several transmitters has a queue of its own (pages_t) for each of them.
  */
 
@@ -47,6 +47,8 @@ typedef struct pages_ops {
 	void	(*get_cfg)(void *obj, void *cfg);
 	int	(*apply)(void *obj, const void *cfg, char *why, size_t len);
 	const control_option_t	*options;
+	/* events of the program beside "received", told with pages_event(); NULL: none */
+	const control_event_t	*events;
 } pages_ops_t;
 
 typedef struct pages {
@@ -76,6 +78,8 @@ typedef struct page_received {
 } page_received_t;
 
 void pages_received(const page_received_t *received);
+/* Tell an event of the program; data: the struct that its fields describe */
+void pages_event(const char *name, const void *data);
 
 /* The same for one of several queues, all fields zero at first; it is offered as "<parent>/queue",
  * the actions of ops are not used */

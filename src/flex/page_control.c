@@ -211,6 +211,112 @@ static int run_ers(void __attribute__((unused)) *obj, const void __attribute__((
 	return 0;
 }
 
+typedef struct network_args {
+	int	collapse, transmissions, td_collapse, speed;
+} network_args_t;
+
+static const char *const td_collapse_choices[] = { "unchanged", "system", "5", "6", "7", NULL };
+static const char *const network_speed_choices[] = { "unchanged", "any", "1600", "3200", "3200-4fsk", "6400", NULL };
+
+#define NETARG(member)	.name = #member, .offset = offsetof(network_args_t, member)
+
+static const setting_t network_args[] = {
+	{ NETARG(collapse), .type = SETTING_INT, .def = -1, .min = -1, .max = 7, .range = SETTING_REFUSE, .help = "collapse value of the system: the pagers listen in one frame of 2 to the power of it; -1: unchanged" },
+	{ NETARG(transmissions), .type = SETTING_INT, .def = -1, .min = -1, .max = 4, .range = SETTING_REFUSE, .help = "times each message is sent, 1 to 4; -1: unchanged" },
+	{ NETARG(td_collapse), .type = SETTING_ENUM, .choices = td_collapse_choices, .help = "collapse value with multiple transmission; system: that of the system" },
+	{ NETARG(speed), .type = SETTING_ENUM, .choices = network_speed_choices, .unit = "bit/s", .help = "of all messages; any: each message has its own, with a single transmission" },
+	{ .name = NULL }
+};
+
+static int network_change(const network_args_t *a, json_out_t *result, char *why, size_t len)
+{
+	flex_t *flex = (flex_t *)sender_head;
+	flex_network_params_t params;
+	int rc;
+
+	if (!flex || !flex->tx) {
+		snprintf(why, len, "the transmitter is not enabled");
+		return -ENODEV;
+	}
+	flex_scheduler_network_params(flex, &params);
+	if (a->collapse >= 0)
+		params.collapse = a->collapse;
+	if (a->transmissions >= 0)
+		params.num_transmissions = a->transmissions;
+	if (a->td_collapse)
+		params.td_collapse = (a->td_collapse == 1) ? -1 : a->td_collapse + 3;
+	if (a->speed == 1) {
+		params.speed = -1;
+		params.mod_type = FLEX_MOD_2FSK;
+	} else if (a->speed) {
+		params.speed = (a->speed == 2) ? 1600 : (a->speed == 5) ? 6400 : 3200;
+		params.mod_type = (a->speed >= 4) ? FLEX_MOD_4FSK : FLEX_MOD_2FSK;
+	} else if (params.num_transmissions > 1 && params.speed < 0) {
+		/* as at the start of the program */
+		params.speed = 1600;
+		params.mod_type = FLEX_MOD_2FSK;
+	}
+	rc = flex_scheduler_change_request(flex, &params, why, len);
+	if (rc < 0)
+		return rc;
+	if (result)
+		json_integer(result, "idle_frames", flex_scheduler_repeat_unit(flex));
+	return 0;
+}
+
+static int run_network_change(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	return network_change(args, result, why, len);
+}
+
+static char *list_why;
+static size_t list_why_len;
+
+static void list_notice(const char *text)
+{
+	snprintf(list_why, list_why_len, "%s", text);
+}
+
+int flex_network_change(const char *list, char *why, size_t len)
+{
+	network_args_t args;
+	char buf[256];
+	size_t i;
+
+	if (strlen(list) >= sizeof(buf)) {
+		snprintf(why, len, "too many values");
+		return -EINVAL;
+	}
+	for (i = 0; i <= strlen(list); i++)
+		buf[i] = (list[i] == ' ') ? ',' : list[i];
+	settings_defaults(network_args, &args);
+	list_why = why;
+	list_why_len = len;
+	why[0] = '\0';
+	if (settings_parse_list(network_args, &args, buf, list_notice) < 0) {
+		if (!why[0])
+			snprintf(why, len, "a value is not valid");
+		return -EINVAL;
+	}
+	return network_change(&args, NULL, why, len);
+}
+
+static const char *const modulation_choices[] = { "2fsk", "4fsk", NULL };
+
+static const control_field_t network_fields[] = {
+	{ .name = "collapse", .type = CONTROL_INT, .offset = offsetof(flex_network_params_t, collapse) },
+	{ .name = "transmissions", .type = CONTROL_INT, .offset = offsetof(flex_network_params_t, num_transmissions) },
+	{ .name = "td_collapse", .type = CONTROL_INT, .offset = offsetof(flex_network_params_t, td_collapse), .help = "-1: that of the system" },
+	{ .name = "speed", .type = CONTROL_INT, .offset = offsetof(flex_network_params_t, speed), .unit = "bit/s", .help = "-1: each message has its own" },
+	{ .name = "modulation", .type = CONTROL_ENUM, .offset = offsetof(flex_network_params_t, mod_type), .choices = modulation_choices, .help = "with a speed" },
+	{ .name = NULL }
+};
+
+static const control_event_t network_events[] = {
+	{ .name = "network_changed", .help = "the values asked for with network_change are sent from now on", .fields = network_fields },
+	{ .name = NULL }
+};
+
 static void get_page(const void *obj, page_info_t *info)
 {
 	const flex_msg_t *msg = obj, *state = flex_msg_state(msg);
@@ -251,6 +357,7 @@ static const control_action_t page_actions[] = {
 	{ .name = "page", .help = "send a message; the result is its number in the queue", .args = page_args, .args_size = sizeof(page_args_t), .run = run_page },
 	{ .name = "sysmsg", .help = "send a system message to all pagers of a kind", .args = sysmsg_args, .args_size = sizeof(sysmsg_args_t), .run = run_sysmsg },
 	{ .name = "ers", .help = "send the pattern on which pagers synchronize again", .run = run_ers },
+	{ .name = "network_change", .help = "other parameters of the network (--network): the messages under way are completed, then frames without messages follow for one repeat unit, then the new values are sent; messages wait meanwhile; the result is the number of those frames", .args = network_args, .args_size = sizeof(network_args_t), .run = run_network_change },
 	{ .name = NULL }
 };
 
@@ -284,4 +391,5 @@ static int queue_apply(void __attribute__((unused)) *obj, const void *cfg, char 
 const pages_ops_t flex_pages = {
 	.actions = page_actions, .get = get_page, .cancel = cancel_page,
 	.settings = queue_settings, .cfg_size = sizeof(queue_cfg_t), .get_cfg = queue_get_cfg, .apply = queue_apply, .options = queue_options,
+	.events = network_events,
 };

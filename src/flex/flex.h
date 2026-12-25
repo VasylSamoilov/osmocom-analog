@@ -204,6 +204,7 @@ typedef struct flex_msg {
 	uint32_t		next_send_frame;	/* sent from this frame on, counted since 1970; 0 = at once */
 	int			assigned_n;		/* N assigned at initial TX (-1=unassigned, 0-63) */
 	int			assigned_r;		/* R of the initial TX (one-shot passes) */
+	int			change_pass;		/* under way when the network parameters change: it is completed first */
 
 	/* System message transmission method (§3.9.2, Fig. 3.7.2-2).
 	 *   'a' = BIW101 only (no operator address, vector at end of VF)
@@ -212,6 +213,24 @@ typedef struct flex_msg {
 	 *   0   = not a system message (normal pager message) */
 	char			sysmsg_method;
 } flex_msg_t;
+
+/* The parameters of the network that may change while it sends (STD-43A 3.4.2) */
+typedef struct flex_network_params {
+	int	collapse;		/* collapse value of the system, 0-7 */
+	int	num_transmissions;	/* 1-4 */
+	int	td_collapse;		/* TD collapse value 5-7, -1: that of the system */
+	int	speed;			/* bit/s of all messages, -1: each message has its own */
+	int	mod_type;		/* FLEX_MOD_2FSK or FLEX_MOD_4FSK, with a speed */
+} flex_network_params_t;
+
+enum flex_change_state {
+	FLEX_CHANGE_NONE,
+	FLEX_CHANGE_HOLD,	/* no new message begins, those under way are completed */
+	FLEX_CHANGE_IDLE,	/* frames without messages */
+};
+
+/* Fragments of a message: 4095 characters in subframes of 22 words, with 4 words of block information and a long address */
+#define FLEX_MAX_FRAGMENTS	128
 
 /* TX temp group slot states */
 #define FLEX_TG_FREE		0	/* slot available */
@@ -428,34 +447,11 @@ typedef struct flex {
 							 * single transmission */
 	uint32_t		tx_repeat_until;	/* number of the frame with the last repeat of a message */
 
-	/* Parameter change guard (§3.4.2).
-	 *
-	 * "If the system has paging information being transmitted when
-	 * changing the collapse cycle, transmission speed, modulation
-	 * scheme or the number of repeated transmissions, the base
-	 * station waits until transmission of the multiple transmission
-	 * units for the paging information is completed, then changes
-	 * these parameters.  Once the parameters are changed, Frames
-	 * without paging information are transmitted for the duration
-	 * of one repeat unit at the value before the change."
-	 *
-	 * States:
-	 *   0 = normal (no pending change)
-	 *   1 = draining: waiting for current repeat unit to complete
-	 *   2 = cooldown: sending idle frames at old params for one repeat unit
-	 */
-	int			param_change_state;
-	uint32_t		param_change_deadline;	/* absolute frame when current state ends */
-	/* Snapshot of old parameters during change transition */
-	int			old_collapse;
-	int			old_num_transmissions;
-	int			old_td_collapse;
-	int			old_bitrate;
-	int			old_mod_type;
-	/* Pending new parameters (applied after cooldown) */
-	int			pending_collapse;
-	int			pending_num_transmissions;
-	int			pending_td_collapse;
+	/* Change of the network parameters while sending (STD-43A 3.4.2): the messages under way are completed, then one repeat
+	 * unit of frames without messages follows with the values before the change, then the new values apply. */
+	int			param_change_state;	/* enum flex_change_state */
+	uint32_t		param_change_until;	/* FLEX_CHANGE_IDLE: number of the first frame with the new values */
+	flex_network_params_t	param_change_to;	/* the values asked for */
 
 	/* per-message defaults (CLI -M message and FIFO fallback) */
 	int			default_speed;		/* 1600, 3200, 6400 — default 1600 */
@@ -468,6 +464,7 @@ typedef struct flex {
 	int			fixed_speed;		/* -1 = not fixed, else 1600/3200/6400 */
 	int			fixed_mod_type;		/* FLEX_MOD_2FSK (default) or FLEX_MOD_4FSK */
 	double			fixed_polarity;		/* 0.0 = not fixed, else +1.0(normal)/-1.0(inverted) */
+	int			fixed_polarity_auto;	/* the polarity is fixed only because of multiple transmission */
 
 	/* current frame parameters (set per-frame by scheduler/state machine) */
 	int			current_frame_speed;
@@ -1042,5 +1039,8 @@ int flex_msg_under_way(const flex_msg_t *msg);
 void flex_msg_cancel(flex_msg_t *msg);
 
 extern const pages_ops_t flex_pages;
+/* Ask for other network parameters with "collapse=<0-7> transmissions=<1-4> td_collapse=<system|5|6|7>
+ * speed=<any|1600|3200|3200-4fsk|6400>", any of them.  0, or -errno with the reason in why */
+int flex_network_change(const char *list, char *why, size_t len);
 
 #endif /* FLEX_H */

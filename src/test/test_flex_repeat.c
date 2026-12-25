@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdint.h>
+#include <errno.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
 #include "../libtime/get_time.h"
@@ -583,7 +584,7 @@ static void check_pocsag_slots(const char *slots, int expected)
 
 	flex.collapse = 5;
 	flex_scheduler_parse_pocsag_slots(&flex, slots);
-	ok = flex_scheduler_pocsag_slots_repeat(&flex) == expected;
+	ok = flex_scheduler_pocsag_slots_repeat(&flex, flex.collapse, flex.td_collapse) == expected;
 	fails += !ok;
 	printf("%s  POCSAG slots %s: %s\n", ok ? "ok  " : "FAIL", slots, expected ? "accepted" : "refused");
 	memset(flex.pocsag_frame_slots, 0, sizeof(flex.pocsag_frame_slots));
@@ -652,6 +653,232 @@ static void check_td_collapse(int times, int td_collapse, int cycle)
 
 static char received[256];	/* the texts, in the order in which they were received, each with the number of the frame */
 static int receive_frame;
+
+/* What a frame in the buffers tells of the network: the number of transmissions of the frame information word and the collapse
+ * value of the first block information word */
+static void sent_network(const uint32_t *words, int *times, int *collapse)
+{
+	const uint8_t *b = flex.sync_buffer + 14;
+	uint32_t fiw = reverse_bits32(((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | b[3]) & 0x1fffff;
+
+	*times = ((fiw >> FLEX_FIW_REPEAT_SHIFT) & 1) ? 1 + (int)((fiw >> FLEX_FIW_TRAFFIC_SHIFT) & 3) : 1;
+	*collapse = (int)((reverse_bits32(words[0]) & 0x1fffff) >> FLEX_BIW1_COLLAPSE_SHIFT) & FLEX_BIW1_COLLAPSE_MASK;
+}
+
+#define CHANGE_FRAMES	1200
+
+/* Messages that are not begun: the short ones, and the fragments of the one given during the change */
+static int not_begun(void)
+{
+	const flex_msg_t *msg;
+	int n = 0;
+
+	for (msg = flex.msg_list; msg; msg = msg->next)
+		n += msg->capcode < 1234600;
+	return n;
+}
+
+/* Change the collapse value and the number of transmissions at a certain frame, with messages waiting or not (STD-43A 3.4.2).
+ * Checked in the frames sent: the values of each frame, the frames without messages before the new values, every repeat of
+ * the subframes before them, none after them, and the number of messages sent.  Returns the number of faults. */
+static int change_network(int collapse, int times, int to_collapse, int to_times, int load, int request_at)
+{
+	static uint32_t sent[CHANGE_FRAMES][FLEX_WORDS_PER_FRAME];
+	static int on_air_times[CHANGE_FRAMES], on_air_collapse[CHANGE_FRAMES];
+	flex_network_params_t to = { .collapse = to_collapse, .num_transmissions = to_times, .td_collapse = -1, .speed = 1600 };
+	int unit = times << collapse, frame, frames = 0, first_new = -1, last_old = -1, bad = 0, addresses = 0, expected = 0, sub, i, waiting;
+	char text[1201], why[128];
+	flex_msg_t *msg;
+
+	flex.collapse = collapse;
+	flex.num_transmissions = times;
+	flex.fixed_speed = 1600;
+	flex.fixed_mod_type = FLEX_MOD_2FSK;
+	if (flex.tx_subframes)
+		memset(flex.tx_subframes, 0, FLEX_TX_SUBFRAMES * sizeof(*flex.tx_subframes));
+	flex.tx_repeat_until = 0;
+	for (i = 0; i < 1200; i++)
+		text[i] = 'A' + i % 26;
+	if (load) {
+		/* short ones, a long one in fragments and one that is sent again later */
+		for (i = 0; i < 6; i++)
+			flex_msg_create(&flex, 1234567 + 3 * i, FLEX_MSG_TYPE_ALPHA, text, 10);
+		flex_msg_create(&flex, 1234999, FLEX_MSG_TYPE_ALPHA, text, 1200);
+		msg = flex_msg_create(&flex, 1234777, FLEX_MSG_TYPE_ALPHA, text, 600);
+		msg->retransmit_max = 1;
+		msg->retransmit_interval = 3;
+	}
+	for (frame = 0; frame < CHANGE_FRAMES; frame++) {
+		if (frame == request_at)
+			bad += flex_scheduler_change_request(&flex, &to, why, sizeof(why)) < 0;
+		/* a message given while the change is under way waits */
+		if (load && frame == request_at + 1)
+			flex_msg_create(&flex, 1234568, FLEX_MSG_TYPE_ALPHA, text, 400);
+		if (frame > request_at && !flex.msg_list && !flex.param_change_state && !flex_repeats_pending(&flex))
+			break;
+		waiting = not_begun();
+		flex_get_next_frame(&flex);
+		/* no message begins while the change is under way */
+		bad += flex.param_change_state && not_begun() < waiting;
+		sample_clock_advance(15, 8);
+		sent_words(sent[frame]);
+		sent_network(sent[frame], &on_air_times[frame], &on_air_collapse[frame]);
+		frames++;
+	}
+	bad += frame == CHANGE_FRAMES;
+
+	for (frame = 0; frame < frames; frame++) {
+		int now_times = on_air_times[frame], now_collapse = on_air_collapse[frame], words = flex_subframe_words(now_times);
+		int is_new = (first_new >= 0);
+
+		if (!is_new && now_times == to_times && now_collapse == to_collapse && frame >= request_at) {
+			first_new = frame;
+			is_new = 1;
+		}
+		/* the values of the frame are those before or those after, never a mix */
+		bad += is_new ? (now_times != to_times || now_collapse != to_collapse) : (now_times != times || now_collapse != collapse);
+		addresses += address_words(sent[frame]);
+		for (sub = 1; sub < now_times; sub++) {
+			const uint32_t *copy = sent[frame] + sub * words;
+			int from = frame - (sub << now_collapse);
+
+			/* a subframe is repeated from a frame with the same values only */
+			if (from >= 0 && (!is_new || from >= first_new))
+				bad += !!memcmp(copy, sent[from], words * sizeof(*copy));
+			else if (from >= 0 || frame >= request_at)
+				bad += address_words(copy) != 0;
+			if (!is_new && address_words(copy) > 0)
+				last_old = frame;
+		}
+		if (!is_new && address_words(sent[frame]) > 0)
+			last_old = frame;
+	}
+	/* one repeat unit without messages after the last frame that has some, or after the request */
+	if (last_old < request_at - 1)
+		last_old = request_at - 1;
+	bad += first_new != last_old + 1 + unit;
+	/* With subframes of the same size before and after, the number of fragments is known: 6 short messages, and the long ones
+	 * of 1200, 600 (sent twice) and 400 characters.  A fragment has a header word and 3 characters a word, the first one a
+	 * signature too. */
+	if (load && times == to_times) {
+		int w = flex_subframe_words(times) - 3, each = 3 * (w - 1);
+
+		expected = 6 + (1200 + each) / each + 2 * ((600 + each) / each) + (400 + each) / each;
+		bad += addresses != expected;
+	}
+	bad += flex.msg_list != NULL;
+	while (flex.msg_list)
+		flex_msg_destroy(flex.msg_list);
+	if (bad)
+		printf("      collapse %d %dx -> collapse %d %dx, %s, request at frame %d: %d faults, new values from frame %d, %d frames, "
+		       "%d address words\n", collapse, times, to_collapse, to_times, load ? "messages" : "no messages", request_at, bad,
+		       first_new, frames, addresses);
+	return bad;
+}
+
+static void check_network_change(void)
+{
+	static const int cases[][4] = {
+		{ 0, 1, 3, 1 }, { 3, 1, 0, 1 }, { 2, 1, 2, 2 }, { 1, 2, 1, 1 }, { 1, 1, 2, 3 }, { 2, 3, 1, 1 }, { 1, 1, 1, 4 },
+		{ 1, 4, 3, 1 }, { 1, 2, 2, 4 }, { 2, 4, 1, 2 }, { 7, 1, 0, 1 }, { 0, 1, 7, 1 }, { 4, 1, 5, 1 }, { 5, 1, 6, 2 },
+		{ 6, 2, 4, 1 },
+	};
+	flex_network_params_t now, to;
+	char why[128];
+	int bad, i, at, load, rc, ok;
+	flex_msg_t *msg;
+
+	for (i = 0; i < (int)(sizeof(cases) / sizeof(cases[0])); i++) {
+		bad = 0;
+		for (load = 0; load < 2; load++) {
+			for (at = 0; at < 14; at++)
+				bad += change_network(cases[i][0], cases[i][1], cases[i][2], cases[i][3], load, at);
+		}
+		fails += !!bad;
+		printf("%s  network change, collapse %d %dx -> collapse %d %dx, at 14 frames, with and without messages: %d faults\n",
+		       bad ? "FAIL" : "ok  ", cases[i][0], cases[i][1], cases[i][2], cases[i][3], bad);
+	}
+	/* over the end of the hour */
+	go_to(1915);
+	bad = change_network(1, 2, 3, 1, 1, 2);
+	go_to(1917);
+	bad += change_network(3, 1, 1, 3, 1, 1);
+	fails += !!bad;
+	printf("%s  network change over the end of the hour: %d faults\n", bad ? "FAIL" : "ok  ", bad);
+
+	/* what is refused, and that nothing changes then */
+	flex.collapse = 2;
+	flex.num_transmissions = 1;
+	flex.fixed_speed = -1;
+	flex_scheduler_network_params(&flex, &now);
+	ok = flex_scheduler_change_request(&flex, &now, why, sizeof(why)) == -EINVAL;
+	to = now;
+	to.num_transmissions = 2;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -EINVAL;	/* needs one speed */
+	to.speed = 1600;
+	to.collapse = 0;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -EINVAL;	/* needs a collapse cycle */
+	to.collapse = 5;
+	to.td_collapse = 5;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -EINVAL;
+	to.td_collapse = 4;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -EINVAL;
+	to.td_collapse = -1;
+	to.num_transmissions = 5;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -EINVAL;
+	to.num_transmissions = 1;
+	to.collapse = 8;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -EINVAL;
+	to.collapse = 3;
+	to.speed = 2400;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -EINVAL;
+	to.speed = 1600;
+	flex_scheduler_parse_pocsag_slots(&flex, "4-7,64-71");
+	to.num_transmissions = 2;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -EINVAL;	/* POCSAG frames do not repeat */
+	memset(flex.pocsag_frame_slots, 0, sizeof(flex.pocsag_frame_slots));
+	flex.pocsag_mix_enabled = 0;
+	flex.network_mode = 0;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -ENOTSUP;
+	flex.network_mode = 1;
+	ok &= flex.param_change_state == FLEX_CHANGE_NONE && flex.collapse == 2 && flex.num_transmissions == 1 && flex.fixed_speed == -1;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == 0;
+	to.collapse = 4;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == -EBUSY;	/* one at a time */
+	{
+		uint64_t members[2] = { 1234567, 1234569 };
+
+		rc = flex_tempgroup_enqueue(&flex, members, NULL, 2, FLEX_MSG_TYPE_ALPHA, "x", 1, 1600, FLEX_MOD_2FSK, 1.0, 0, -1, 0, why, sizeof(why));
+		ok &= rc == -EBUSY && !flex.msg_list;
+	}
+	/* messages of another speed and polarity get those of the network with multiple transmission */
+	msg = add(1234567, 6400, -1.0);
+	for (i = 0; i < 40 && flex.param_change_state; i++) {
+		ok &= msg->speed == 6400;
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+	}
+	ok &= i == 4 + 1 && flex.collapse == 3 && flex.num_transmissions == 2 && flex.fixed_speed == 1600 && flex.fixed_polarity == 1.0;
+	ok &= flex.msg_list == msg && msg->speed == 1600 && msg->polarity == 1.0 && flex.tx_pol[0].msg_count == 1 && !flex.tx_pol[1].msg_count;
+	for (i = 0; i < 40 && (flex.msg_list || flex_repeats_pending(&flex)); i++) {
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+	}
+	ok &= !flex.msg_list;
+	/* back to one transmission and any speed: the polarity is free again */
+	flex_scheduler_network_params(&flex, &to);
+	to.num_transmissions = 1;
+	to.speed = -1;
+	ok &= flex_scheduler_change_request(&flex, &to, why, sizeof(why)) == 0;
+	for (i = 0; i < 40 && flex.param_change_state; i++) {
+		flex_get_next_frame(&flex);
+		sample_clock_advance(15, 8);
+	}
+	ok &= i == 16 + 1 && flex.fixed_speed == -1 && flex.fixed_polarity == 0.0 && flex.num_transmissions == 1;
+	fails += !ok;
+	printf("%s  network change: requests that are refused, one at a time, speed and polarity of waiting messages\n", ok ? "ok  " : "FAIL");
+	flex.collapse = 0;
+}
 
 static void message_received(const page_received_t *page)
 {
@@ -867,6 +1094,7 @@ int main(void)
 	check_receive_fiw("3x with a bit error, 1x known", 1, 2, 0x20, 1);
 	check_receive_change();
 	check_repeats_resync();
+	check_network_change();
 	check_td_collapse(2, 5, 32);
 	check_td_collapse(2, -1, 2);
 	check_td_collapse(1, 5, 2);

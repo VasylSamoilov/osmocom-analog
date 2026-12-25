@@ -95,7 +95,7 @@ int flex_scheduler_parse_pocsag_slots(struct flex *flex, const char *spec);
 /* Check if a frame number is designated as a POCSAG slot.
  * Returns 1 if POCSAG, 0 if FLEX. */
 int flex_scheduler_is_pocsag_slot(struct flex *flex, uint32_t frame);
-int flex_scheduler_pocsag_slots_repeat(const struct flex *flex);
+int flex_scheduler_pocsag_slots_repeat(const struct flex *flex, int collapse, int td_collapse);
 
 /* Compute repeat interval for multiple transmission (Spec Section 3.4.2).
  * repeat_interval = 2^m frames, where m = td_collapse if set, else system collapse. */
@@ -105,15 +105,20 @@ uint32_t flex_scheduler_repeat_interval(int collapse, int td_collapse);
  * system collapse cycle (STD-43A 3.1.3) */
 int flex_scheduler_pager_collapse(const struct flex *flex);
 
-/* Compute repeat unit for multiple transmission (Spec Section 3.4.2, Fig. 3.4.2-3).
- * repeat_unit = num_transmissions × repeat_interval frames. */
-uint32_t flex_scheduler_repeat_unit(int num_transmissions, int collapse, int td_collapse);
+/* Frames of one repeat unit with the values of the network (STD-43A 3.4.2) */
+uint32_t flex_scheduler_repeat_unit(const struct flex *flex);
 
-/* Advance the parameter change state machine.
- * Called each frame during network mode.
- * Sets *force_idle = 1 during cooldown to suppress message packing. */
-void flex_scheduler_param_change_tick(struct flex *flex,
-				      uint32_t current_abs_frame,
-				      int *force_idle);
+/* Change of the network parameters while sending (STD-43A 3.4.2) */
+struct flex_network_params;
+/* the values of the network at present */
+void flex_scheduler_network_params(const struct flex *flex, struct flex_network_params *params);
+/* Whether a network may have these values; flex: NULL before there is a transmitter.  0, or -EINVAL with the reason in why */
+int flex_scheduler_check_network(const struct flex *flex, const struct flex_network_params *params, char *why, size_t len);
+/* Ask for other values.  0, or -errno with the reason in why: nothing changes then */
+int flex_scheduler_change_request(struct flex *flex, const struct flex_network_params *params, char *why, size_t len);
+/* Called for each frame before its messages are selected */
+void flex_scheduler_change_tick(struct flex *flex, const flex_frame_time_t *ft);
+/* Whether a message waits for the change */
+int flex_scheduler_change_holds(const struct flex_msg *msg);
 
 #endif /* FLEX_SCHEDULER_H */
