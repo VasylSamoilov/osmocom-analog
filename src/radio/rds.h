@@ -2759,7 +2759,7 @@ typedef struct rds_decoder {
 	double		prev_bb_sample;		/* Previous baseband sample (for zero cross) */
 	double		integrator;		/* Integrate-and-dump accumulator */
 
-	/* PLL Lock Detection (RdsSurveyor2-style) */
+	/* PLL Lock Detection */
 	double		lock_sum_i;		/* Running sum of |bb_i| at symbol dumps */
 	double		lock_sum_q;		/* Running sum of |bb_q| at symbol dumps */
 	int		lock_count;		/* Number of symbol dumps in window */
@@ -3328,7 +3328,7 @@ void rds_rx_app_set_ih_callback(rds_rx_app_t *app,
 				void *arg);
 
 /* Group 8A: TMC (Traffic Message Channel) TX/RX API
- * EN 50067 S.3.1.5.12.  Bit layout from gr-rds (GPLv3) + redsea (MIT).
+ * EN 50067 S.3.1.5.12; ISO 14819-1 clause 7.
  * TX emits single-group user messages.  Announce via 3A (AID=0xCD46)
  * and 1A variant-1 (TMC ID) in the scheduler before enabling. */
 void rds_enc_tmc_set_msg(rds_encoder_t *rds, const rds_tmc_msg_t *msg);
@@ -3364,8 +3364,7 @@ void        rds_tmc_unload_events(void);
  *   - A standard LCL directory (must contain NAMES.DAT + ROADS.DAT).
  *     Produces "ROADNUMBER - road_name" strings per LCD code.
  *   - A plain semicolon-delimited CSV file (LCD;Name per line).
- *     Header row is skipped if non-numeric. Compatible with the Italy
- *     NAMES-only table from gr-rds (GPL-2.0+).
+ *     Header row is skipped if non-numeric.
  *
  * After loading, rds_tmc_location_desc(lcd) returns the location name
  * (e.g. "A1 - Autostrada del Sole") for use in the 8A verbose log.

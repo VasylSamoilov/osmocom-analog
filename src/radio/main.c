@@ -867,8 +867,8 @@ static void print_help(const char *arg0)
 	printf("        the verbose log. Accepts either:\n");
 	printf("          - A standard ISO 14819-3 LCL directory with NAMES.DAT + ROADS.DAT\n");
 	printf("            (produces 'A1 - road name' per LCD code)\n");
-	printf("          - A plain CSV file: LCD;Name (e.g. converted from gr-rds Italy\n");
-	printf("            tmc_locations_italy.h or any national NAMES.DAT)\n");
+	printf("          - A plain CSV file: LCD;Name (e.g. converted from any national\n");
+	printf("            NAMES.DAT)\n");
 	printf("    --xdr-gtk-server <endpoint>\n");
 	printf("        Enable XDR-GTK protocol server for RDS decoder output.\n");
 	printf("        TCP: <ip>:<port> (e.g., 127.0.0.1:7373)\n");

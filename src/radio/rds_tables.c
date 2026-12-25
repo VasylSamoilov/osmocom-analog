@@ -470,34 +470,20 @@ int rds_af_is_regional_pair(uint16_t freq1, uint16_t freq2)
 	return (freq1 > freq2) ? 1 : 0;
 }
 
-/* Check if AF list appears to be Method B (heuristic detection)
- * Based on redsea's algorithm:
- *   1. Odd number of frequencies
- *   2. First frequency (tuning) repeats in every pair
- * 
- * Parameters:
- *   af[] = frequency list in 0.1 MHz units
- *   count = number of frequencies
- * Returns: 1 if Method B detected, 0 if Method A
- */
+/* 1 when a received AF list has the form of method B, 0 when it is a method A list. The method
+ * is not signalled; a method B list is the tuning frequency followed by pairs that each repeat
+ * it next to one alternative frequency (IEC 62106-2 7.5.2.3, 7.5.2.4).
+ * af[] holds the count frequencies of the list after its count code, in units of 0.1 MHz. */
 int rds_af_is_method_b(const uint16_t *af, int count)
 {
-	int i;
-	uint16_t tuned;
-	
-	/* Method B has odd number of elements, at least 3 */
-	if (count < 3 || (count % 2) != 1)
+	int pair;
+
+	if (count < 3 || !(count & 1))
 		return 0;
-	
-	/* First element is the tuning frequency */
-	tuned = af[0];
-	
-	/* Check that tuning freq appears in every pair */
-	for (i = 1; i < count - 1; i += 2) {
-		if (af[i] != tuned && af[i + 1] != tuned)
-			return 0;  /* Neither freq is tuned -> not Method B */
+	for (pair = 1; pair + 1 < count; pair += 2) {
+		if (af[pair] != af[0] && af[pair + 1] != af[0])
+			return 0;
 	}
-	
 	return 1;
 }
 

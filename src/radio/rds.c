@@ -54,146 +54,47 @@ static int rds_generate_group_from_file(rds_encoder_t *rds);
 
 
 /* ============================================================
- * RRC Biphase Waveform Generation (IEC 62106 S2.3)
+ * Shaped biphase symbol (IEC 62106-1 4.9)
  * ============================================================
- * Generates the shaped biphase waveform at runtime using:
- *   - Root Raised Cosine (RRC) filter with alpha = 1.0
- *   - Biphase impulse pair (+1, -1 at half-symbol spacing)
- *   - Convolution and center extraction
- *
- * Based on Pydemod/CommPy RRC formula:
- *   https://github.com/ChristopheJacquet/Pydemod
+ * A source bit is a pair of impulses of opposite sign, half a bit
+ * period apart (equations 1 and 2), shaped by the transmit filter
+ * H(f) = cos(pi f td / 4) up to f = 2 / td, where td is the bit
+ * period (equation 3).
  * ============================================================ */
 
-/*
- * Root Raised Cosine filter impulse response generator
- * Based on CommPy formula (GPL v3)
- *
- * N: Filter length in samples
- * alpha: Roll-off factor (1.0 for RDS per IEC 62106)
- * Ts: Symbol period in seconds
- * Fs: Sample rate in Hz
- * h: Output buffer for filter coefficients (must be N elements)
- */
-static void rrc_filter_generate(double *h, int N, double alpha, double Ts, double Fs)
+/* Impulse response of the shaping filter of IEC 62106-1 equation (3), the inverse Fourier
+ * transform of H(f): g(u) = (4 / pi) cos(pi u / 2) / (1 - u^2), where u is the time in
+ * eighths of the bit period. At u = 1 and u = -1 the value is the limit 1. */
+static double rds_shaping_response(double u)
 {
-	double T_delta = 1.0 / Fs;
-	int x;
+	double d = 1.0 - u * u;
 
-	for (x = 0; x < N; x++) {
-		double t = ((double)x - (double)N / 2.0) * T_delta;
-
-		if (fabs(t) < 1e-12) {
-			/* t == 0 */
-			h[x] = 1.0 - alpha + (4.0 * alpha / M_PI);
-		}
-		else if (alpha > 0 && fabs(fabs(t) - Ts / (4.0 * alpha)) < 1e-12) {
-			/*
-			 * Singularity at t = +/-Ts/(4*alpha)
-			 *
-			 * The RRC formula has a removable singularity here.
-			 * We use L'Hopital's limit value directly.
-			 *
-			 * Note: Pydemod uses Fs+1 to avoid hitting this exactly,
-			 * but we handle it properly with this explicit check.
-			 */
-			h[x] = (alpha / sqrt(2.0)) * (
-				(1.0 + 2.0 / M_PI) * sin(M_PI / (4.0 * alpha)) +
-				(1.0 - 2.0 / M_PI) * cos(M_PI / (4.0 * alpha))
-			);
-		}
-		else {
-			/* General case */
-			double num = sin(M_PI * t * (1.0 - alpha) / Ts) +
-			             4.0 * alpha * (t / Ts) * cos(M_PI * t * (1.0 + alpha) / Ts);
-			double denom_inner = 1.0 - pow(4.0 * alpha * t / Ts, 2);
-			double den = (M_PI * t / Ts) * denom_inner;
-
-			if (fabs(denom_inner) < 1e-12) {
-				/* Near singularity */
-				h[x] = (alpha / sqrt(2.0)) * (
-					(1.0 + 2.0 / M_PI) * sin(M_PI / (4.0 * alpha)) +
-					(1.0 - 2.0 / M_PI) * cos(M_PI / (4.0 * alpha))
-				);
-			} else {
-				h[x] = num / den;
-			}
-		}
-	}
+	if (fabs(d) < 1e-9)
+		return 1.0;
+	return (4.0 / M_PI) * cos(M_PI * u / 2.0) / d;
 }
 
-/*
- * Generate shaped biphase waveform for RDS encoding
- *
- * Process (matching Pydemod generate_waveforms.py):
- * 1. Generate 768-tap RRC filter (alpha=1.0, Ts=half-symbol period)
- * 2. Create biphase impulse: +1 at sample 96, -1 at sample 192
- * 3. Convolve filter with impulse
- * 4. Extract center 576 samples
- * 5. Scale by 1/2.5 for amplitude headroom
- *
- * Returns: 0 on success, -1 on memory allocation failure
- */
+/* The shaped symbol of a logic 1, RDS_FILTER_LENGTH samples long with the middle of the
+ * impulse pair at its centre. Peak scaled by 1 / 2.5.
+ * Returns 0, or -1 when no memory is left. */
 static int rds_generate_biphase_waveform(float **waveform_out)
 {
-	const int filter_taps = 768;       /* 96 * 8 */
-	const int l = 96;                  /* Half-symbol in samples at 228kHz */
-	const int impulse_len = 3 * l;     /* 288 samples */
-	const int output_len = RDS_FILTER_LENGTH;  /* 576 */
-	const double Ts = 1.0 / (2.0 * RDS_BITRATE);  /* Half-symbol period */
-	/*
-	 * Note: Pydemod uses (sample_rate + 1) to avoid hitting the
-	 * singularity at t = +/-Ts/(4*alpha). We don't need this workaround
-	 * because rrc_filter_generate() handles singularities explicitly.
-	 */
-	const double Fs = RDS_FILTER_SAMPLERATE;
+	const double eighth = RDS_SAMPLES_PER_SYMBOL / 8.0; /* samples in an eighth of the bit period */
+	const int centre = RDS_FILTER_LENGTH / 2;
+	const int quarter = RDS_SAMPLES_PER_SYMBOL / 4;     /* each impulse is a quarter bit period from the centre */
 	const double scale = 1.0 / 2.5;
-	double *rrc, *impulse, *conv;
 	float *waveform;
-	int conv_len, start, i, j;
+	int i;
 
-	/* Allocate arrays */
-	rrc = malloc(filter_taps * sizeof(double));
-	impulse = calloc(impulse_len, sizeof(double));
-	conv_len = filter_taps + impulse_len - 1;  /* 1055 */
-	conv = calloc(conv_len, sizeof(double));
-	waveform = malloc(output_len * sizeof(float));
-
-	if (!rrc || !impulse || !conv || !waveform) {
-		free(rrc);
-		free(impulse);
-		free(conv);
-		free(waveform);
+	waveform = malloc(RDS_FILTER_LENGTH * sizeof(float));
+	if (!waveform)
 		return -1;
+	for (i = 0; i < RDS_FILTER_LENGTH; i++) {
+		double first = rds_shaping_response((i - centre + quarter) / eighth);
+		double second = rds_shaping_response((i - centre - quarter) / eighth);
+
+		waveform[i] = (float)((first - second) * scale);
 	}
-
-	/* Generate RRC filter */
-	rrc_filter_generate(rrc, filter_taps, 1.0, Ts, Fs);
-
-	/* Create biphase impulse: +1 at l, -1 at 2*l */
-	impulse[l] = 1.0;
-	impulse[2 * l] = -1.0;
-
-	/* Convolve: impulse * rrc */
-	for (i = 0; i < impulse_len; i++) {
-		if (impulse[i] != 0.0) {
-			for (j = 0; j < filter_taps; j++) {
-				conv[i + j] += impulse[i] * rrc[j];
-			}
-		}
-	}
-
-	/* Extract center 576 samples (matching Python: shapedSamples[528-288:528+288]) */
-	start = 528 - 288;  /* 240 */
-	for (i = 0; i < output_len && (start + i) < conv_len; i++) {
-		waveform[i] = (float)(conv[start + i] * scale);
-	}
-
-	/* Cleanup intermediate buffers */
-	free(rrc);
-	free(impulse);
-	free(conv);
-
 	*waveform_out = waveform;
 	return 0;
 }
@@ -2084,11 +1985,9 @@ static void rds_build_group_0a(rds_encoder_t *rds, uint8_t *group)
 	uint16_t b2, b3;
 	int seg = rds->ps_segment;
 	
-	/* DI flag depends on segment address.
-	 * Verified against redsea (EN 50067:1998 3.2.1.5): the DI codeword is
-	 * indexed directly by segment address C1C0:
-	 *   seg 0 = d0 = dynamic PTY, seg 1 = d1 = compressed,
-	 *   seg 2 = d2 = artificial head, seg 3 = d3 = stereo. */
+	/* The segment address C1C0 selects the DI bit sent (EN 50067:1998 3.2.1.5):
+	 *   seg 0 = dynamic PTY (bit d3, IEC 62106-2 7.4), seg 1 = compressed,
+	 *   seg 2 = artificial head, seg 3 = stereo. */
 	uint8_t di_flags[4] = {
 		rds->di_dynamic_pty,     /* seg 0 */
 		rds->di_compressed,      /* seg 1 */
@@ -2237,8 +2136,8 @@ static void rds_build_group_0b(rds_encoder_t *rds, uint8_t *group)
 	uint16_t b2;
 	int seg = rds->ps_segment;
 	
-	/* DI flag depends on segment address (same mapping as 0A, verified
-	 * against redsea EN 50067:1998 3.2.1.5):
+	/* DI flag depends on segment address (same mapping as 0A,
+	 * EN 50067:1998 3.2.1.5):
 	 * seg 0=dynamic PTY, 1=compressed, 2=artificial head, 3=stereo. */
 	uint8_t di_flags[4] = {
 		rds->di_dynamic_pty,     /* seg 0 */
@@ -5287,13 +5186,12 @@ void rds_enc_tdc_set_version(rds_encoder_t *rds, int use_5b)
 
 /* ============================================================
  * Group 8A: Traffic Message Channel (TMC / ALERT-C)
- * EN 50067 S.3.1.5.12, Figure 27; ISO 14819.
- * Bit layout verified against gr-rds (GPLv3) and redsea (MIT).
+ * EN 50067 S.3.1.5.12, Figure 27; ISO 14819-1 clause 7.
  *
  * TX: single-group user messages only.  Announce via a 3A group with
  *     AID=0xCD46 and a 1A group with variant 1 (TMC ID) before enabling.
- * RX: single-group user messages decoded and delivered via callback;
- *     multi-group messages recognised and assembled (GSI countdown).
+ * RX: single-group messages and messages of several groups are decoded
+ *     and delivered via callback.
  * ============================================================ */
 
 static void rds_build_group_8a(rds_encoder_t *rds, uint8_t *group)
@@ -5638,9 +5536,7 @@ static const char *rds_tmc_duration_text(uint16_t event, int code, int swap_type
  * Plain CSV format (auto-detected when no ROADS.DAT columns):
  *   LCD;Name   (no header required, or "Code;Name" header)
  *
- * References:
- *   redsea src/tmc/locationdb.cc  (ISC, Oona Raisanen)
- *   gr-rds lib/tmc_locations_italy.h (GPL-2.0+)
+ * The exchange files and their columns: ISO 14819-3 annex C.
  * ============================================================ */
 
 /* LCD codes are 16-bit (0..65535). Sparse table: NULL = not loaded. */
@@ -8302,7 +8198,6 @@ void rds_enc_restart(rds_encoder_t *rds)
 {
 	rds->ps_segment = 0;
 	rds->warmup_countdown = 57;
-	/* redsea requires sequential eRT byte reception starting from segment 0 */
 	rds->ert.segment = 0;
 }
 
@@ -9692,8 +9587,8 @@ typedef struct {
  * The shortened cyclic code could correct bursts up to 5 bits, but correction
  * is DELIBERATELY restricted to spans <=2 bits per the IEC 62106 / EN 50067
  * receiver recommendation (Kopitz & Marks, "RDS: The Radio Data System", p.224):
- * longer-burst correction causes mis-framing on noisy mobile reception. This
- * matches the redsea reference decoder. Do not widen without reason. */
+ * longer-burst correction causes mis-framing on noisy mobile reception.
+ * Do not widen without reason. */
 #define FEC_TABLE_SIZE 52  /* 26 * 2 patterns (1-bit + 2-bit) */
 #define FEC_OFFSET_COUNT 5 /* A, B, C, D, C' */
 static rds_fec_entry_t rds_fec_table[FEC_OFFSET_COUNT][FEC_TABLE_SIZE];
@@ -13663,9 +13558,8 @@ static void rds_decoder_init_dsp(rds_decoder_t *rds, double samplerate)
 	/* Initialize Subcarrier PLL (57 kHz) */
 	rds->freq_subcarrier = 57000.0;
 
-	/* AGC for Costas PLL error normalization
-	 * Redsea uses liquid-dsp AGC with bandwidth=500Hz/171kHz   0.003.
-	 * We use a simpler approach: track signal magnitude with a slow IIR
+	/* AGC for Costas PLL error normalization:
+	 * track signal magnitude with a slow IIR
 	 * and normalize bb_i/bb_q before computing the Costas error.
 	 * This ensures the error signal bb_i*bb_q has consistent magnitude
 	 * regardless of input signal level.

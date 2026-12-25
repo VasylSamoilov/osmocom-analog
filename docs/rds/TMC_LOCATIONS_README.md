@@ -16,9 +16,8 @@ Source: NAMES.DAT + ROADS.DAT joined by RNID (same method as Germany).
 Produces "ROADNUMBER - road_name" per LCD code (e.g. "A1", "SP12 - Bucine").
 CID=25, TABCD=1, version 4.8, dated 22/02/2024. UTF-8.
 
-Previous version: gr-rds tmc_locations_italy.h (GPL-2.0+, v2.2 NAMES-only,
-13,194 entries). CCISS 4.8 has 5,911 road records with road numbers vs
-13,194 name-only entries -- proper "A1" format rather than bare place names.
+The 5,911 road records carry road numbers ("A1" format rather than bare
+place names).
 
 ### License
 

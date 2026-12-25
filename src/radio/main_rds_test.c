@@ -2,7 +2,7 @@
  * RDS Hex/Binary File Decoder Test Tool
  *
  * Feeds .hexrds and .rds files into the RDS decoder to validate decoding.
- * Supports formats used by RDS Spy, redsea, and RdsSurveyor2.
+ * Supports the hex text format of RDS Spy logs and raw bit streams.
  *
  * Usage: osmordstest [-v level] [--rds-debug] [--rds-verbose] file1.hexrds file2.rds ...
  *
@@ -174,7 +174,7 @@ static void print_usage(const char *prog)
 	printf("                as osmoradio's default), on\n");
 	printf("  --help        Show this help\n\n");
 	printf("Supported formats:\n");
-	printf("  .hexrds     Hex text (RDS Spy, redsea, RdsSurveyor2)\n");
+	printf("  .hexrds     Hex text (RDS Spy)\n");
 	printf("  .rds        Binary bitstream (raw RDS bits, MSB first)\n\n");
 	printf("Examples:\n");
 	printf("  %s --rds-verbose docs/rds/20180424_KCRC.hexrds\n", prog);

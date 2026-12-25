@@ -453,11 +453,11 @@ Measured:
 - **Against libsca alone** on the same multiplex: the 67k output identical to
   1 LSB, on our clean signal and on a real recording whose 67k is near the FM
   threshold (there 7 clicks beyond full scale, which osmoradio clips).
-- **redsea's test files.** `mpx-testfile-yksi.flac`: PI 0x6201, PTY Serious
-  classical, PS, 5 whole groups (redsea: 2 whole of 7). `rds2-minirds-192k.flac`:
-  stream 0 as redsea's measured groups, pilot 4.5 %. RDS2 streams 1–3 are not
+- **Public multiplex test files.** `mpx-testfile-yksi.flac`: PI 0x6201, PTY Serious
+  classical, PS, 5 whole groups (another decoder: 2 whole of 7). `rds2-minirds-192k.flac`:
+  stream 0 as that decoder's measured groups, pilot 4.5 %. RDS2 streams 1–3 are not
   decoded (osmoradio has no RDS2 receiver).
-- **redsea on our files.** RX multiplex at 480 kHz and at 192 kHz: 147 / 148
+- **Another decoder on our files.** RX multiplex at 480 kHz and at 192 kHz: 147 / 148
   groups from a 14 s recording (osmoradio's own decoder: 146), the TX
   multiplex 92 groups in 8 s; only the first and last incomplete.
 - **A real recording** at 192 kHz (two-channel, the multiplex in channel 2):
