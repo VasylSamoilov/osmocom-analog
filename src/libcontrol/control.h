@@ -45,7 +45,7 @@ typedef struct control_field {
 	const char		*name;
 	enum control_type	type;
 	size_t			offset;		/* in the status struct */
-	const char *const	*choices;	/* CONTROL_ENUM: the names, NULL terminated */
+	const char *const	*choices;	/* CONTROL_ENUM: the names, NULL terminated; CONTROL_STRING: NULL or all it can be */
 	const char		*unit, *help;
 	int			ticks;		/* it counts time: read with get and in snapshots, not told as a change */
 } control_field_t;

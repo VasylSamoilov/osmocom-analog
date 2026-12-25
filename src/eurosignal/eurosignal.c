@@ -126,6 +126,9 @@ static const char *call_state_name(enum euro_call_state state)
 	return invalid;
 }
 
+/* what the status display shows of a channel */
+static const char *const euro_state_names[] = { "Working", "Degraded", NULL };
+
 static void euro_display_status(void)
 {
 	sender_t *sender;
@@ -261,6 +264,7 @@ int euro_create(const char *kanal, const char *device, int use_sdr, int samplera
 		LOGP(DEURO, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	euro->sender.state_names = euro_state_names;
 
 	/* init audio processing */
 	rc = dsp_init_sender(euro, samplerate, fm);

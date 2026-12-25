@@ -37,25 +37,18 @@
 #define PAGING_TO	30,0	/* Nach dieser Zeit ist der Operator genervt... */
 #define RELEASE_TO	3,0	/* Release time, so station keeps blocked for a while */
 
+static const char *const anetz_state_names[] = {
+	[ANETZ_NULL] = "(NULL)",
+	[ANETZ_FREI] = "FREI",
+	[ANETZ_GESPRAECH] = "GESPRAECH",
+	[ANETZ_ANRUF] = "ANRUF",
+	[ANETZ_AUSLOESEN] = "AUSLOESEN",
+	NULL
+};
+
 static const char *anetz_state_name(enum anetz_state state)
 {
-	static char invalid[16];
-
-	switch (state) {
-	case ANETZ_NULL:
-		return "(NULL)";
-	case ANETZ_FREI:
-		return "FREI";
-	case ANETZ_GESPRAECH:
-		return "GESPRAECH";
-	case ANETZ_ANRUF:
-		return "ANRUF";
-	case ANETZ_AUSLOESEN:
-		return "AUSLOESEN";
-	}
-
-	sprintf(invalid, "invalid(%d)", state);
-	return invalid;
+	return anetz_state_names[state];
 }
 
 static void anetz_display_status(void)
@@ -216,6 +209,7 @@ int anetz_create(const char *kanal, const char *device, int use_sdr, int sampler
 		LOGP(DANETZ, LOGL_ERROR, "Failed to init 'Sender' processing!\n");
 		goto error;
 	}
+	anetz->sender.state_names = anetz_state_names;
 
 	/* init audio processing */
 	rc = dsp_init_sender(anetz, page_gain, page_sequence, squelch_db);

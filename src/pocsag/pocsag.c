@@ -94,11 +94,12 @@ double pocsag_channel2freq(const char *kanal, double *deviation, double *polarit
 	return atof(kanal) * 1e6;
 }
 
-const char *pocsag_state_name[] = {
+static const char *const pocsag_state_name[] = {
 	"IDLE",
 	"PREAMBLE",
 	"MESSAGE",
 	"SILENCE",
+	NULL
 };
 
 /*
@@ -500,6 +501,7 @@ int pocsag_create(const char *kanal, double frequency, const char *device, int u
 		LOGP(DPOCSAG, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	pocsag->sender.state_names = pocsag_state_name;
 
 	/* init audio processing */
 	rc = dsp_init_sender(pocsag, samplerate, (double)baudrate, deviation, polarity, auto_baud, auto_polarity);

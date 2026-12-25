@@ -27,6 +27,8 @@ typedef struct sender {
 
 	/* system info */
 	const char		*kanal;			/* channel number */
+	const char *const	*state_names;		/* all states the status display can show, NULL terminated; NULL: none are told */
+	const char *const	*type_names;		/* the same of the channel types */
 	double			sendefrequenz;		/* transmitter frequency */
 	double			empfangsfrequenz;	/* receiver frequency */
 	double			ruffrequenz;		/* special paging frequency used for B-Netz */

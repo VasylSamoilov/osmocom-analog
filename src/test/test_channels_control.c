@@ -55,6 +55,10 @@ static int is(const char *addr, const char *value)
 	return strstr(ask(request), expected) != NULL;
 }
 
+static const char *const states[] = { "IDLE", "BUSY", "ALERT", "BUSY", NULL };
+static const char *const types_of_cc[] = { "CC", NULL };
+static const char *const types_of_tc[] = { "TC", "CC", NULL };
+
 static void show(const char *state, int phones)
 {
 	char number[16];
@@ -117,6 +121,9 @@ int main(void)
 	logging_init();
 	senders[0] = (sender_t){ .next = &senders[1], .kanal = "1", .sendefrequenz = 463e6, .empfangsfrequenz = 453e6 };
 	senders[1] = (sender_t){ .kanal = "23", .sendefrequenz = 463.55e6 };
+	senders[0].state_names = states;
+	senders[0].type_names = types_of_cc;
+	senders[1].type_names = types_of_tc;
 	display_measurements_init(&senders[0].dispmeas, 48000, "1");
 	last = display_measurements_add(&senders[0].dispmeas, "Frame Level", "%.1f %% (last)", DISPLAY_MEAS_LAST, DISPLAY_MEAS_LEFT, 0.0, 150.0, 100.0);
 	average = display_measurements_add(&senders[0].dispmeas, "RF Level", "%.1f dB", DISPLAY_MEAS_AVG, DISPLAY_MEAS_LEFT, -96.0, 0.0, -INFINITY);
@@ -132,6 +139,9 @@ int main(void)
 	check(is("ch1.rx_freq", "null"), "one that only sends");
 	check(is("ch1.state", "\"\"") && is("ch1.subscriber_count", "0"), "no state before the program has one");
 	show("BUSY", 2);
+	got = ask("{\"op\":\"list\",\"addr\":\"net/ch1\"}");
+	check(strstr(got, "{\"name\":\"type\",\"type\":\"string\",\"choices\":[\"CC\",\"TC\"]") && strstr(got, "{\"name\":\"state\",\"type\":\"string\",\"choices\":[\"IDLE\",\"BUSY\",\"ALERT\"]"),
+	      "all types and states of the network's channels, each once");
 	check(is("ch0.type", "\"CC\"") && is("ch0.state", "\"IDLE\"") && is("ch0.subscribers", "[]"), "type and state");
 	check(is("ch1.state", "\"BUSY\"") && is("ch1.subscribers", "[{\"number\":\"5550000\",\"state\":null},{\"number\":\"5550001\",\"state\":\"waits\"}]") && is("ch1.subscriber_count", "2"), "the phones on a channel");
 	got = ask("{\"op\":\"subscribe\",\"addr\":\"net/ch1\",\"every\":0.1}");

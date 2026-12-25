@@ -177,39 +177,25 @@ void imts_list_channels(void)
 #define RECEIVE_TIME	0.200		/* Time until detecting receive signal (Guard tone) from mobile */
 #define ANSWER_TIME	0.200		/* Time until detecting answer signal (Connect tone) from mobile */
 
+static const char *const imts_state_names[] = {
+	[IMTS_NULL] = "(NULL)",
+	[IMTS_OFF] = "IDLE (off)",
+	[IMTS_IDLE] = "IDLE (tone)",
+	[IMTS_SEIZE] = "SEIZE (mobile call)",
+	[IMTS_ANI] = "ANI (mobile call)",
+	[IMTS_DIALING] = "DIALING (mobile call)",
+	[IMTS_PAGING] = "PAGING (station call)",
+	[IMTS_RINGING] = "RINGING (station call)",
+	[IMTS_CONVERSATION] = "CONVERSATION",
+	[IMTS_RELEASE] = "RELEASE",
+	[IMTS_PAGING_TEST] = "PAGING TEST",
+	[IMTS_DETECTOR_TEST] = "DETECTOR TEST",
+	NULL
+};
+
 static const char *imts_state_name(enum imts_state state)
 {
-	static char invalid[16];
-
-	switch (state) {
-	case IMTS_NULL:
-		return "(NULL)";
-	case IMTS_OFF:
-		return "IDLE (off)";
-	case IMTS_IDLE:
-		return "IDLE (tone)";
-	case IMTS_SEIZE:
-		return "SEIZE (mobile call)";
-	case IMTS_ANI:
-		return "ANI (mobile call)";
-	case IMTS_DIALING:
-		return "DIALING (mobile call)";
-	case IMTS_PAGING:
-		return "PAGING (station call)";
-	case IMTS_RINGING:
-		return "RINGING (station call)";
-	case IMTS_CONVERSATION:
-		return "CONVERSATION";
-	case IMTS_RELEASE:
-		return "RELEASE";
-	case IMTS_PAGING_TEST:
-		return "PAGING TEST";
-	case IMTS_DETECTOR_TEST:
-		return "DETECTOR TEST";
-	}
-
-	sprintf(invalid, "invalid(%d)", state);
-	return invalid;
+	return imts_state_names[state];
 }
 
 static void imts_display_status(void)
@@ -343,6 +329,7 @@ int imts_create(const char *kanal, const char *device, int use_sdr, int samplera
 		LOGP(DIMTS, LOGL_ERROR, "Failed to init 'Sender' processing!\n");
 		goto error;
 	}
+	imts->sender.state_names = imts_state_names;
 
 	/* init audio processing */
 	rc = dsp_init_transceiver(imts, squelch_db, ptt);

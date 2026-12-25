@@ -56,10 +56,13 @@ typedef struct channel_status {
 #define FIELD(member, field_type, field_unit, field_help) \
 	{ .name = #member, .type = field_type, .offset = offsetof(channel_status_t, member), .unit = field_unit, .help = field_help }
 
-static const control_field_t channel_fields[] = {
+/* what the channels of the program can show, each word once */
+static const char *type_choices[16], *state_choices[32];
+
+static control_field_t channel_fields[] = {
 	FIELD(channel, CONTROL_STRING, NULL, "number or name of the channel in the network"),
 	FIELD(type, CONTROL_STRING, NULL, "what the network uses it for, empty: the network has only one type"),
-	FIELD(state, CONTROL_STRING, NULL, NULL),
+	FIELD(state, CONTROL_STRING, NULL, "as the status display shows it, empty: the network tells none"),
 	FIELD(subscribers, CONTROL_LIST, NULL, "phones or pagers that are served or wait on it, at most 32: number and state (null: the network tells none)"),
 	FIELD(subscriber_count, CONTROL_INT, NULL, "all of them"),
 	FIELD(tx_freq, CONTROL_DOUBLE, "Hz", "of the base station"),
@@ -201,6 +204,42 @@ static void add_streams(channel_t *channel, int tx, int rx)
 	}
 }
 
+/* Add names to choices of so many places; without place for all of them there are no choices */
+static void add_choices(const char **choices, int size, const char *const *names)
+{
+	int i;
+
+	for (; names && *names; names++) {
+		for (i = 0; choices[i] && strcmp(choices[i], *names); i++)
+			;
+		if (i == size - 1) {
+			choices[0] = NULL;
+			return;
+		}
+		choices[i] = *names;
+	}
+}
+
+/* The words that type and state of the channels can be, where the network tells them */
+static void set_choices(void)
+{
+	const sender_t *sender;
+	control_field_t *f;
+
+	memset(type_choices, 0, sizeof(type_choices));
+	memset(state_choices, 0, sizeof(state_choices));
+	for (sender = sender_head; sender; sender = sender->next) {
+		add_choices(type_choices, sizeof(type_choices) / sizeof(type_choices[0]), sender->type_names);
+		add_choices(state_choices, sizeof(state_choices) / sizeof(state_choices[0]), sender->state_names);
+	}
+	for (f = channel_fields; f->name; f++) {
+		if (!strcmp(f->name, "type"))
+			f->choices = type_choices[0] ? type_choices : NULL;
+		if (!strcmp(f->name, "state"))
+			f->choices = state_choices[0] ? state_choices : NULL;
+	}
+}
+
 int channels_control_add(const char *program, int tx, int rx)
 {
 	sender_t *sender;
@@ -209,6 +248,7 @@ int channels_control_add(const char *program, int tx, int rx)
 
 	channels_control_remove();
 	control_program(program, "network");
+	set_choices();
 	for (sender = sender_head; sender && channels_n < MAX_SENDER; sender = sender->next) {
 		channel = &channels[channels_n];
 		snprintf(channel->path, sizeof(channel->path), "%s/ch%d", program, channels_n);

@@ -66,12 +66,13 @@ static const char *flex_grp_tag(int temp_delivery_slot)
 	return buf;
 }
 
-static const char *flex_state_name[] = {
+static const char *const flex_state_name[] = {
 	"IDLE",
 	"ERS",
 	"MESSAGE",
 	"NET_ERS",
 	"NET_FRAME",
+	NULL
 };
 
 static const char *flex_msg_type_names[] = {
@@ -3433,6 +3434,7 @@ int flex_create(const char *kanal, double frequency, const char *device, int use
 		LOGP(DFLEX, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	flex->sender.state_names = flex_state_name;
 
 	/* init audio processing */
 	rc = dsp_init_sender(flex, samplerate, deviation, polarity, 0);

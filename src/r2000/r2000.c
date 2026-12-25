@@ -137,53 +137,32 @@ const char *r2000_number_valid(const char *number)
 	return NULL;
 }
 
+static const char *const r2000_state_names[] = {
+	[STATE_NULL] = "(NULL)",
+	[STATE_IDLE] = "IDLE",
+	[STATE_INSCRIPTION] = "INSCRIPTION",
+	[STATE_OUT_ASSIGN] = "OUT ASSIGN",
+	[STATE_IN_ASSIGN] = "IN ASSIGN",
+	[STATE_RECALL_ASSIGN] = "RECALL ASSIGN",
+	[STATE_OUT_IDENT] = "OUT IDENT",
+	[STATE_IN_IDENT] = "IN IDENT",
+	[STATE_RECALL_IDENT] = "RECALL IDENT",
+	[STATE_OUT_DIAL1] = "OUT DIAL1",
+	[STATE_OUT_DIAL2] = "OUT DIAL2",
+	[STATE_SUSPEND] = "SUSPEND",
+	[STATE_RECALL_WAIT] = "RECALL WAIT",
+	[STATE_IN_ALERT] = "IN ALERT",
+	[STATE_OUT_ALERT] = "OUT ALERT",
+	[STATE_RECALL_ALERT] = "RECALL ALERT",
+	[STATE_ACTIVE] = "ACTIVE",
+	[STATE_RELEASE_CC] = "RELEASE CC",
+	[STATE_RELEASE_TC] = "RELEASE TC",
+	NULL
+};
+
 static const char *r2000_state_name(enum r2000_state state)
 {
-	static char invalid[16];
-
-	switch (state) {
-	case STATE_NULL:
-		return "(NULL)";
-	case STATE_IDLE:
-		return "IDLE";
-	case STATE_INSCRIPTION:
-		return "INSCRIPTION";
-	case STATE_OUT_ASSIGN:
-		return "OUT ASSIGN";
-	case STATE_IN_ASSIGN:
-		return "IN ASSIGN";
-	case STATE_RECALL_ASSIGN:
-		return "RECALL ASSIGN";
-	case STATE_OUT_IDENT:
-		return "OUT IDENT";
-	case STATE_IN_IDENT:
-		return "IN IDENT";
-	case STATE_RECALL_IDENT:
-		return "RECALL IDENT";
-	case STATE_OUT_DIAL1:
-		return "OUT DIAL1";
-	case STATE_OUT_DIAL2:
-		return "OUT DIAL2";
-	case STATE_SUSPEND:
-		return "SUSPEND";
-	case STATE_RECALL_WAIT:
-		return "RECALL WAIT";
-	case STATE_IN_ALERT:
-		return "IN ALERT";
-	case STATE_OUT_ALERT:
-		return "OUT ALERT";
-	case STATE_RECALL_ALERT:
-		return "RECALL ALERT";
-	case STATE_ACTIVE:
-		return "ACTIVE";
-	case STATE_RELEASE_CC:
-		return "RELEASE CC";
-	case STATE_RELEASE_TC:
-		return "RELEASE TC";
-	}
-
-	sprintf(invalid, "invalid(%d)", state);
-	return invalid;
+	return r2000_state_names[state];
 }
 
 static const char *print_subscriber_subscr(r2000_subscriber_t *subscr);
@@ -216,6 +195,17 @@ static struct r2000_channels {
 	{ CHAN_TYPE_CC_TC,	"CC/TC","combined control & taffic channel" },
 	{ 0, NULL, NULL }
 };
+
+/* The short names of the channel types, NULL terminated */
+static const char *const *channel_type_names(void)
+{
+	static const char *names[sizeof(r2000_channels) / sizeof(r2000_channels[0])];
+	int i, n = 0;
+
+	for (i = 0; r2000_channels[i].short_name; i++)
+		names[n++] = r2000_channels[i].short_name;
+	return names;
+}
 
 void r2000_channel_list(void)
 {
@@ -420,6 +410,8 @@ int r2000_create(int band, const char *kanal, enum r2000_chan_type chan_type, co
 		LOGP(DR2000, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	r2000->sender.state_names = r2000_state_names;
+	r2000->sender.type_names = channel_type_names();
 
 	osmo_timer_setup(&r2000->timer, r2000_timeout, r2000);
 	r2000->sysinfo.relais = relais;

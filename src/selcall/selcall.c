@@ -97,10 +97,11 @@ const char *bos_freq2kanal(const char *freq)
 	return options_strdup(freq);
 }
 
-const char *selcall_state_name[] = {
+static const char *const selcall_state_name[] = {
 	"IDLE",
 	"RUF",
 	"DURCHSAGE",
+	NULL
 };
 
 /* check if number is a valid pager ID */
@@ -373,6 +374,7 @@ int selcall_create(const char *kanal, double frequency, const char *device, int 
 		LOGP(DSELCALL, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	selcall->sender.state_names = selcall_state_name;
 
 	selcall->tx = tx;
 	selcall->rx = rx;

@@ -160,7 +160,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `sdr/rx/ch<n>/receiver.mpx`, `sdr/rx/ch<n>/receiver.audio` | streams of `osmoradio`: what the discriminator gives in Hz (FM), and the received audio with one or two channels, 1 is full scale |
 | `<network>/ch<n>.wave` | a stream (see Protocol): the received signal as the decoder of the channel gets it, demodulated, after gain and de-emphasis; 1 is the deviation of speech level |
 | `<network>/ch<n>.sent` | a stream: what modulates the transmitter of the channel, in Hz with FM, also while the carrier is off |
-| `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it (`subscribers`, a list of the first 32, each with `number` and `state`; `subscriber_count`: all of them), frequencies. A subscriber is told a new state and new phones at once, not at its `every`; `ermes`, `golay` and `mobitex` show no state |
+| `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...) and state in the words of the status display (all of them are the `choices` in `list`, without MPT 1327), the phones or pagers that are served or wait on it (`subscribers`, a list of the first 32, each with `number` and `state`; `subscriber_count`: all of them), frequencies. A subscriber is told a new state and new phones at once, not at its `every`; `ermes`, `golay` and `mobitex` show no state |
 | `config` | the config file and how many settings were changed since the start and not saved; `save` |
 | `program` | every program: `root`, the path of its own components (`nmt`, empty for a tool); `kind`: `network`, `pager`, `radio`, `backend` or `tool`; `started_at`, seconds since 1970. Event `exit` with the exit `code` when the program ends, before the connections are closed |
 | `sdr.tx_broken` | an event: the device takes no more samples to send, the program ends with the exit `code` that follows in `program.exit` |
@@ -248,7 +248,7 @@ that are not as they were at the start, whatever has changed them, into the conf
 program (`config.file`), as the command line option with the same value. All other lines of the file stay as they are; a line of
 the same option is replaced. Names on the socket have no dash: `dcs_sense` of `subaudible` and `tx_dev`, `tx_ch`, `tx_file`,
 `rx_dev`, `rx_ch`, `rx_file` of a subcarrier are `dcs-sense`, `tx-dev` ... in the lists of the command line and of the file.
-A value of a status is one word as well (`disk_full`, `not_synchronised`, `waiting_for_carrier`). The answer lists what is `saved` and what is `not_saved`, with the
+The values of an `enum` are single words as well (`disk_full`, `not_synchronised`, `waiting_for_carrier`). The answer lists what is `saved` and what is `not_saved`, with the
 reason.
 
 - Saved are gain, bandwidth, antenna and ppm of `sdr/rx` and `sdr/tx`, `sdr/rpitx`, the trim of

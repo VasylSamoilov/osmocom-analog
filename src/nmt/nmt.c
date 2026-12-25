@@ -140,53 +140,32 @@ static uint8_t nmt_encode_band_limit(int channel)
 	return (uint8_t)((channel >> 2) & 0xFF);
 }
 
+static const char *const nmt_state_names[] = {
+	[STATE_NULL] = "(NULL)",
+	[STATE_IDLE] = "IDLE",
+	[STATE_ROAMING_IDENT] = "ROAMING IDENT",
+	[STATE_ROAMING_CONFIRM] = "ROAMING CONFIRM",
+	[STATE_MO_IDENT] = "MO CALL IDENT",
+	[STATE_MO_CONFIRM] = "MO CALL CONFIRM",
+	[STATE_MO_DIALING] = "MO CALL DIALING",
+	[STATE_MO_COMPLETE] = "MO CALL COMPLETE",
+	[STATE_MT_IDENT] = "MT CALL IDENT",
+	[STATE_MT_AUTOANSWER] = "MT CALL AUTOANSWER",
+	[STATE_MT_RINGING] = "MT CALL RINGING",
+	[STATE_MT_COMPLETE] = "MT CALL COMPLETE",
+	[STATE_ACTIVE] = "ACTIVE",
+	[STATE_SCIP_ORDER] = "SCIP ORDER",
+	[STATE_SCIP_IDENT] = "SCIP IDENT",
+	[STATE_SCIP_IDENT_REQ] = "SCIP IDENT REQ",
+	[STATE_SCIP_RELEASE] = "SCIP RELEASE",
+	[STATE_MO_RELEASE] = "RELEASE MTX->MS",
+	[STATE_MT_RELEASE] = "RELEASE MTX->MS",
+	NULL
+};
+
 static const char *nmt_state_name(enum nmt_state state)
 {
-	static char invalid[16];
-
-	switch (state) {
-	case STATE_NULL:
-		return "(NULL)";
-	case STATE_IDLE:
-		return "IDLE";
-	case STATE_ROAMING_IDENT:
-		return "ROAMING IDENT";
-	case STATE_ROAMING_CONFIRM:
-		return "ROAMING CONFIRM";
-	case STATE_MO_IDENT:
-		return "MO CALL IDENT";
-	case STATE_MO_CONFIRM:
-		return "MO CALL CONFIRM";
-	case STATE_MO_DIALING:
-		return "MO CALL DIALING";
-	case STATE_MO_COMPLETE:
-		return "MO CALL COMPLETE";
-	case STATE_MT_IDENT:
-		return "MT CALL IDENT";
-	case STATE_MT_AUTOANSWER:
-		return "MT CALL AUTOANSWER";
-	case STATE_MT_RINGING:
-		return "MT CALL RINGING";
-	case STATE_MT_COMPLETE:
-		return "MT CALL COMPLETE";
-	case STATE_ACTIVE:
-		return "ACTIVE";
-	case STATE_SCIP_ORDER:
-		return "SCIP ORDER";
-	case STATE_SCIP_IDENT:
-		return "SCIP IDENT";
-	case STATE_SCIP_IDENT_REQ:
-		return "SCIP IDENT REQ";
-	case STATE_SCIP_RELEASE:
-		return "SCIP RELEASE";
-	case STATE_MO_RELEASE:
-		return "RELEASE MTX->MS";
-	case STATE_MT_RELEASE:
-		return "RELEASE MTX->MS";
-	}
-
-	sprintf(invalid, "invalid(%d)", state);
-	return invalid;
+	return nmt_state_names[state];
 }
 
 static void nmt_display_status(void)
@@ -249,6 +228,19 @@ static struct nmt_channels {
 	{ 0,	CHAN_TYPE_TEST,	"TEST",	"test channel" },
 	{ 0,	0, NULL, NULL }
 };
+
+/* The short names of the channel types, NULL terminated */
+static const char *const *channel_type_names(int nmt_system)
+{
+	static const char *names[sizeof(nmt_channels) / sizeof(nmt_channels[0])];
+	int i, n = 0;
+
+	for (i = 0; nmt_channels[i].short_name; i++) {
+		if (!nmt_channels[i].system || nmt_channels[i].system == nmt_system)
+			names[n++] = nmt_channels[i].short_name;
+	}
+	return names;
+}
 
 void nmt_channel_list(int nmt_system)
 {
@@ -439,6 +431,8 @@ int nmt_create(int nmt_system, const char *country, const char *kanal, enum nmt_
 		LOGP(DNMT, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	nmt->sender.state_names = nmt_state_names;
+	nmt->sender.type_names = channel_type_names(nmt_system);
 
 	/* the RX channel filter (SDR, libsdr "The FM channels' filter"): a calling
 	 * channel's FFSK (+-3.5 kHz, 1200 Bd) as wide as its data and the offset

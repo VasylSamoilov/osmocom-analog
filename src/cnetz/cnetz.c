@@ -231,21 +231,18 @@ static uint8_t cnetz_power2bits(int power)
 	}
 }
 
+static const char *const cnetz_state_names[] = {
+	[CNETZ_NULL] = "(NULL)",
+	[CNETZ_IDLE] = "IDLE",
+	[CNETZ_BUSY] = "BUSY",
+	NULL
+};
+
+static const char *const *channel_type_names(void);
+
 static const char *cnetz_state_name(enum cnetz_state state)
 {
-	static char invalid[16];
-
-	switch (state) {
-	case CNETZ_NULL:
-		return "(NULL)";
-	case CNETZ_IDLE:
-		return "IDLE";
-	case CNETZ_BUSY:
-		return "BUSY";
-	}
-
-	sprintf(invalid, "invalid(%d)", state);
-	return invalid;
+	return cnetz_state_names[state];
 }
 
 void cnetz_display_status(void)
@@ -364,6 +361,8 @@ int cnetz_create(const char *kanal_name, enum cnetz_chan_type chan_type, const c
 		LOGP(DCNETZ, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	cnetz->sender.state_names = cnetz_state_names;
+	cnetz->sender.type_names = channel_type_names();
 
 #if 0
 	#warning hacking: applying different clock to slave
@@ -815,6 +814,17 @@ static struct cnetz_channels {
 	{ CHAN_TYPE_SPK,	"SpK",	"voice channel" },
 	{ 0, NULL, NULL }
 };
+
+/* The short names of the channel types, NULL terminated */
+static const char *const *channel_type_names(void)
+{
+	static const char *names[sizeof(cnetz_channels) / sizeof(cnetz_channels[0])];
+	int i, n = 0;
+
+	for (i = 0; cnetz_channels[i].short_name; i++)
+		names[n++] = cnetz_channels[i].short_name;
+	return names;
+}
 
 void cnetz_channel_list(void)
 {

@@ -441,21 +441,16 @@ static int amps_mpci_is_dualmode(uint8_t mpci)
 	return (mpci == 1 || mpci == 3);
 }
 
+static const char *const amps_state_names[] = {
+	[STATE_NULL] = "(NULL)",
+	[STATE_IDLE] = "IDLE",
+	[STATE_BUSY] = "BUSY",
+	NULL
+};
+
 static const char *amps_state_name(enum amps_state state)
 {
-	static char invalid[16];
-
-	switch (state) {
-	case STATE_NULL:
-		return "(NULL)";
-	case STATE_IDLE:
-		return "IDLE";
-	case STATE_BUSY:
-		return "BUSY";
-	}
-
-	sprintf(invalid, "invalid(%d)", state);
-	return invalid;
+	return amps_state_names[state];
 }
 
 void amps_display_status(void)
@@ -950,6 +945,17 @@ static struct amps_channels {
 	{ 0, NULL, NULL }
 };
 
+/* The short names of the channel types, NULL terminated */
+static const char *const *channel_type_names(void)
+{
+	static const char *names[sizeof(amps_channels) / sizeof(amps_channels[0])];
+	int i, n = 0;
+
+	for (i = 0; amps_channels[i].short_name; i++)
+		names[n++] = amps_channels[i].short_name;
+	return names;
+}
+
 void amps_channel_list(void)
 {
 	int i;
@@ -1165,6 +1171,8 @@ int amps_create(const char *kanal, enum amps_chan_type chan_type, const char *de
 		LOGP(DAMPS, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	amps->sender.state_names = amps_state_names;
+	amps->sender.type_names = channel_type_names();
 
 	/* the RX channel filter (SDR, libsdr "The FM channels' filter"): a control
 	 * channel's RECC (+-8 kHz Manchester, AMPS; +-6.4 kHz TACS) as wide as its

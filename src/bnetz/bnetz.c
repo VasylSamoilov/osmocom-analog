@@ -51,33 +51,22 @@
 #define METERING_DURATION_US	140000		/* duration of metering pulse (according to FTZ 1727 Pfl 32 Clause 3.2.6.6.1) */
 #define METERING_START		1,0		/* start metering 1 second after call start */
 
+static const char *const bnetz_state_names[] = {
+	[BNETZ_NULL] = "(NULL)",
+	[BNETZ_FREI] = "FREI",
+	[BNETZ_WAHLABRUF] = "WAHLABRUF",
+	[BNETZ_SELEKTIVRUF_EIN] = "SELEKTIVRUF_EIN",
+	[BNETZ_SELEKTIVRUF_AUS] = "SELEKTIVRUF_AUS",
+	[BNETZ_RUFBESTAETIGUNG] = "RUFBESTAETIGUNG",
+	[BNETZ_RUFHALTUNG] = "RUFHALTUNG",
+	[BNETZ_GESPRAECH] = "GESPRAECH",
+	[BNETZ_TRENNEN] = "TRENNEN",
+	NULL
+};
+
 static const char *bnetz_state_name(enum bnetz_state state)
 {
-	static char invalid[16];
-
-	switch (state) {
-	case BNETZ_NULL:
-		return "(NULL)";
-	case BNETZ_FREI:
-		return "FREI";
-	case BNETZ_WAHLABRUF:
-		return "WAHLABRUF";
-	case BNETZ_SELEKTIVRUF_EIN:
-		return "SELEKTIVRUF_EIN";
-	case BNETZ_SELEKTIVRUF_AUS:
-		return "SELEKTIVRUF_AUS";
-	case BNETZ_RUFBESTAETIGUNG:
-		return "RUFBESTAETIGUNG";
-	case BNETZ_RUFHALTUNG:
-		return "RUFHALTUNG";
-	case BNETZ_GESPRAECH:
-		return "GESPRAECH";
-	case BNETZ_TRENNEN:
-		return "TRENNEN";
-	}
-
-	sprintf(invalid, "invalid(%d)", state);
-	return invalid;
+	return bnetz_state_names[state];
 }
 
 static void bnetz_display_status(void)
@@ -226,6 +215,7 @@ error_paging:
 		LOGP(DBNETZ, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	bnetz->sender.state_names = bnetz_state_names;
 	bnetz->sender.ruffrequenz = bnetz_kanal2freq(19, 0);
 
 	/* init audio processing */

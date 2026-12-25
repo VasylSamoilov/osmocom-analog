@@ -395,6 +395,10 @@ static const char *state_name(enum call_state state)
 	return invalid;
 }
 
+/* what the status display shows of a SpK and of a ZZK */
+static const char *const fuvst_state_names[] = { "IDLE", "BUSY", "Link DOWN", "Link UP", NULL };
+static const char *const fuvst_type_names[] = { "SpK", "ZZK", NULL };
+
 static void display_status(void)
 {
 	sender_t *sender;
@@ -1131,6 +1135,8 @@ int fuvst_create(const char *kanal, enum fuvst_chan_type chan_type, const char *
 		LOGP(DCNETZ, LOGL_ERROR, "Failed to init transceiver process!\n");
 		goto error;
 	}
+	fuvst->sender.state_names = fuvst_state_names;
+	fuvst->sender.type_names = fuvst_type_names;
 	fuvst->chan_num = atoi(kanal);
 	fuvst->chan_type = chan_type;
 

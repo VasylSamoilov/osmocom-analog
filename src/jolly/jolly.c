@@ -153,31 +153,21 @@
 #define SPEECH_DELAY_VERIFY	2,0	/* time before speaking verifying sequence */
 #define SPEECH_DELAY_RELEASE	2,0	/* time before speaking release sequence */
 
+static const char *const jolly_state_names[] = {
+	[STATE_NULL] = "(NULL)",
+	[STATE_IDLE] = "IDLE",
+	[STATE_OUT_DIALING] = "OUT-DIALING",
+	[STATE_OUT_VERIFY] = "OUT-VERIFY",
+	[STATE_CALL] = "CALL",
+	[STATE_CALL_DIALING] = "CALL-DIALING",
+	[STATE_IN_PAGING] = "IN-PAGING",
+	[STATE_RELEASED] = "RELEASED",
+	NULL
+};
+
 static const char *jolly_state_name(enum jolly_state state)
 {
-	static char invalid[16];
-
-	switch (state) {
-	case STATE_NULL:
-		return "(NULL)";
-	case STATE_IDLE:
-		return "IDLE";
-	case STATE_OUT_DIALING:
-		return "OUT-DIALING";
-	case STATE_OUT_VERIFY:
-		return "OUT-VERIFY";
-	case STATE_CALL:
-		return "CALL";
-	case STATE_CALL_DIALING:
-		return "CALL-DIALING";
-	case STATE_IN_PAGING:
-		return "IN-PAGING";
-	case STATE_RELEASED:
-		return "RELEASED";
-	}
-
-	sprintf(invalid, "invalid(%d)", state);
-	return invalid;
+	return jolly_state_names[state];
 }
 
 static void jolly_display_status(void)
@@ -231,6 +221,7 @@ int jolly_create(const char *kanal, double dl_freq, double ul_freq, double step,
 		LOGP(DJOLLY, LOGL_ERROR, "Failed to init 'Sender' processing!\n");
 		goto error;
 	}
+	jolly->sender.state_names = jolly_state_names;
 
 	/* init audio processing */
 	rc = dsp_init_sender(jolly, nbfm, squelch_db, repeater);
