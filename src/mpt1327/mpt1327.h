@@ -127,10 +127,19 @@ typedef struct mpt1327_party {
 	int			group;
 } mpt1327_party_t;
 
+/* availability check on a radio unit that waits for its call (MPT 1327 9.1.1.7) */
+typedef struct mpt1327_caller_check {
+	struct osmo_timer_list	timer;			/* the next check */
+	struct timeval		heard;			/* when the radio unit's last message for the call was received */
+	int			tries;			/* how often it may be asked again without a response */
+	int			asked;			/* AHY was sent, no response yet */
+} mpt1327_caller_check_t;
+
 typedef struct mpt1327_call {
 	struct mpt1327_call	*next;
 	enum mpt1327_call_state	state;
 	struct osmo_timer_list	timer;			/* timeout of the current state */
+	mpt1327_caller_check_t	check;			/* of the calling unit until it is sent to the traffic channel */
 	struct mpt1327		*cc;			/* control channel of the call's messages */
 	struct mpt1327		*tc;			/* reserved traffic channel */
 	uint8_t			prefix;			/* calling unit */

@@ -134,7 +134,7 @@ void print_help(const char *arg0)
 	printf("    --queue <seconds> | 0\n");
 	printf("        A call waits this long, if all Traffic Channels are in use or the called\n");
 	printf("        Radio Unit is in a call. The calling Radio Unit is told that its call\n");
-	printf("        waits. Use 0 to refuse such calls at once. (default = 45, maximum 50)\n");
+	printf("        waits. Use 0 to refuse such calls at once. (default = 45, maximum 600)\n");
 	printf(" -Q --squelch <dB> | auto\n");
 	printf("        Mute the uplink of a Traffic Channel while the RF level is below this one.\n");
 	printf("        If 'Pressel On' is disabled, the squelch also detects the transmission: the\n");

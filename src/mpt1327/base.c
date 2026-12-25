@@ -44,6 +44,10 @@
 #define INCLUDE_TIMEOUT		0,600000 /* the same for another party of a call: all tries within TI (2 s, MPT 1343 B.2) */
 #define RING_TIMEOUT		60,0	/* a called unit waits that long (TA, MPT 1327 9.2.2.4) */
 #define DATA_TIMEOUT		300,0	/* limit of a data call, radio units send no call maintenance messages then */
+#define CALLER_CHECK_SECONDS	40	/* a waiting calling unit is asked that long after its last message */
+#define CALLER_CHECK_RETRY	3,0	/* asked again; all tries end below TW (60 s) less its tolerance of 10 % (9.1.1.10) */
+#define CALLER_CHECK_LIMIT	54	/* no message to the calling unit later than this (s) */
+#define TRIES_CALLER_CHECK	3
 #define TRIES_AHY		2
 #define TRIES_AHYC		2
 #define TRIES_DELIVERY		2
@@ -260,6 +264,60 @@ static void queue_ack(mpt1327_t *cc, int sends, enum mpt1327_codeword_type type,
 	queue_message(cc, NULL, sends, type, prefix, ident1, ident2)->params[MPT_QUAL] = qual;
 }
 
+/*
+ * Availability check on a calling unit that waits (9.1.1.7): it restarts the unit's timer TW
+ */
+
+static int caller_check_age(const mpt1327_caller_check_t *check)
+{
+	struct timeval now;
+
+	osmo_gettimeofday(&now, NULL);
+	return now.tv_sec - check->heard.tv_sec;
+}
+
+/* heard: when the unit's last message was received, NULL: now */
+static void caller_check_start(mpt1327_caller_check_t *check, void (*timeout)(void *), void *owner, const struct timeval *heard)
+{
+	int left;
+
+	osmo_timer_setup(&check->timer, timeout, owner);
+	if (heard)
+		check->heard = *heard;
+	else
+		osmo_gettimeofday(&check->heard, NULL);
+	check->tries = TRIES_CALLER_CHECK;
+	check->asked = 0;
+	left = CALLER_CHECK_SECONDS - caller_check_age(check);
+	osmo_timer_schedule(&check->timer, (left > 0) ? left : 0, (left > 0) ? 0 : 100000);
+}
+
+/* A message for the call was received from the unit. */
+static void caller_check_heard(mpt1327_caller_check_t *check)
+{
+	osmo_gettimeofday(&check->heard, NULL);
+	check->tries = TRIES_CALLER_CHECK;
+	check->asked = 0;
+	osmo_timer_schedule(&check->timer, CALLER_CHECK_SECONDS, 0);
+}
+
+/* Ask the unit. Returns 0 if it has not responded and may have given up by now. */
+static int caller_check_ask(mpt1327_caller_check_t *check, mpt1327_t *cc, uint8_t prefix, uint16_t request_ident, uint16_t ident, int emergency, int data)
+{
+	mpt1327_codeword_t *codeword;
+
+	if (!check->tries || caller_check_age(check) >= CALLER_CHECK_LIMIT)
+		return 0;
+	codeword = queue_message(cc, NULL, 1, MPT_AHY, prefix, request_ident, ident);
+	codeword->params[MPT_POINT] = 1;
+	codeword->params[MPT_D] = data;
+	codeword->params[MPT_E] = emergency;
+	check->tries--;
+	check->asked = 1;
+	osmo_timer_schedule(&check->timer, CALLER_CHECK_RETRY);
+	return 1;
+}
+
 static int is_queued(const mpt1327_t *cc, const mpt1327_call_t *call)
 {
 	const mpt1327_message_t *message;
@@ -301,6 +359,27 @@ static void unqueue_ahyx(mpt1327_t *cc, uint8_t prefix, uint16_t ident1, uint16_
 		 || message->codeword.params[MPT_PFIX] != prefix
 		 || message->codeword.params[MPT_IDENT1] != ident1
 		 || message->codeword.params[MPT_IDENT2] != ident2) {
+			messagep = &message->next;
+			continue;
+		}
+		*messagep = message->next;
+		free(message);
+	}
+}
+
+/* Remove the availability checks on a calling unit for its request, with acks also the acknowledgements. */
+static void unqueue_progress(mpt1327_t *cc, uint8_t prefix, uint16_t request_ident, uint16_t ident, int acks)
+{
+	mpt1327_message_t **messagep = &cc->queue, *message;
+	enum mpt1327_codeword_type type;
+
+	while ((message = *messagep)) {
+		type = message->codeword.type;
+		if (message->call || message->transfer
+		 || !((acks && type >= MPT_ACK && type <= MPT_ACKB) || (type == MPT_AHY && message->codeword.params[MPT_POINT]))
+		 || message->codeword.params[MPT_PFIX] != prefix
+		 || message->codeword.params[MPT_IDENT1] != request_ident
+		 || message->codeword.params[MPT_IDENT2] != ident) {
 			messagep = &message->next;
 			continue;
 		}
@@ -375,6 +454,7 @@ static void call_free(mpt1327_call_t *call)
 	mpt1327_call_t **callp;
 
 	osmo_timer_del(&call->timer);
+	osmo_timer_del(&call->check.timer);
 	include_free(call, 1);
 	if (call->state == CALL_ACTIVE || call->state == CALL_CLEAR)
 		mpt1327_flush_queue(call->tc);
@@ -549,6 +629,8 @@ static void call_fail(mpt1327_call_t *call, enum mpt1327_codeword_type type, int
 {
 	call_release_network(call, cause);
 	unqueue_call(call->cc, call);
+	if (!call->from_network)
+		unqueue_progress(call->cc, call->prefix, call->request_ident, call->ident, 0);
 	if (call->asked)
 		queue_message(call->cc, NULL, SEND_AHYX, MPT_AHYX, call->called_prefix, call->called_ident, call_calling_ident(call));
 	if (type && !call->from_network)
@@ -823,6 +905,23 @@ static void call_timeout(void *data)
 	default:
 		LOGP(DMPT1327, LOGL_ERROR, "Timeout in state %s, please fix!\n", call_state_name(call->state));
 	}
+}
+
+static void call_check_timeout(void *data)
+{
+	mpt1327_call_t *call = data;
+
+	if (call->state == CALL_ASSIGN || call->state == CALL_ACTIVE || call->state == CALL_CLEAR)
+		return;
+	/* the response would look like the one of the called unit */
+	if (call->state == CALL_CHECK) {
+		osmo_timer_schedule(&call->check.timer, RESPONSE_TIMEOUT);
+		return;
+	}
+	if (caller_check_ask(&call->check, call->cc, call->prefix, call->request_ident, call->ident, call->emergency, call->data))
+		return;
+	LOGP(DMPT1327, LOGL_NOTICE, "Calling Radio Unit does not respond, releasing.\n");
+	call_fail(call, 0, 0, CAUSE_NORMAL);
 }
 
 /*
@@ -1723,7 +1822,8 @@ static void message_sent(mpt1327_t *mpt1327, mpt1327_call_t *call, mpt1327_trans
 		mpt1327->tx_sched.dummy_slot = codeword->params[MPT_SLOTS] - 1;
 		break;
 	case MPT_AHY:
-		osmo_timer_schedule(&call->timer, RESPONSE_TIMEOUT);
+		if (call)
+			osmo_timer_schedule(&call->timer, RESPONSE_TIMEOUT);
 		break;
 	case MPT_GTC:
 		/* a combined channel stays control channel until everybody was told to change */
@@ -1966,13 +2066,14 @@ typedef struct mpt1327_waiting {
 	mpt1327_t		*cc;
 	mpt1327_codeword_t	request;	/* the RQS as received */
 	int			qual;		/* QUAL of the ACKQ that was sent */
-	struct osmo_timer_list	timer;
+	struct osmo_timer_list	timer;		/* the longest time to wait */
+	mpt1327_caller_check_t	check;
 } mpt1327_waiting_t;
 
 static mpt1327_waiting_t *waiting_list = NULL;
-#define MAX_WAITING_SECONDS	50	/* with the call set-up after it below TW (60 s) less its tolerance of 10 % (9.1.1.10) */
+#define MAX_WAITING_SECONDS	600
 static int waiting_seconds = 45;	/* 0: calls do not wait */
-static int waiting_serving = 0;		/* the request being handled has waited */
+static const struct timeval *waiting_serving = NULL;	/* the request being handled has waited: when its unit was heard last */
 
 static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword);
 
@@ -2005,6 +2106,8 @@ static void waiting_free(mpt1327_waiting_t *waiting)
 	mpt1327_waiting_t **waitingp;
 
 	osmo_timer_del(&waiting->timer);
+	osmo_timer_del(&waiting->check.timer);
+	unqueue_progress(waiting->cc, waiting->request.params[MPT_PFIX], waiting_request_ident(waiting), waiting->request.params[MPT_IDENT2], 0);
 	for (waitingp = &waiting_list; *waitingp != waiting; waitingp = &((*waitingp)->next))
 		;
 	*waitingp = waiting->next;
@@ -2022,8 +2125,22 @@ static void waiting_timeout(void *data)
 	mpt1327_waiting_t *waiting = data;
 
 	LOGP(DMPT1327, LOGL_NOTICE, "The call of Radio Unit (Prefix:%d Ident:%d) has waited too long, it is given up.\n", (int)waiting->request.params[MPT_PFIX], (int)waiting->request.params[MPT_IDENT2]);
-	if (waiting->cc->dsp_mode == DSP_MODE_CONTROL)
+	if (waiting->cc->dsp_mode == DSP_MODE_CONTROL && caller_check_age(&waiting->check) < CALLER_CHECK_LIMIT)
 		queue_ack(waiting->cc, SEND_REJECT, MPT_ACKV, 0, waiting->request.params[MPT_PFIX], waiting_request_ident(waiting), waiting->request.params[MPT_IDENT2]);
+	waiting_free(waiting);
+}
+
+static void waiting_check_timeout(void *data)
+{
+	mpt1327_waiting_t *waiting = data;
+
+	if (waiting->cc->dsp_mode != DSP_MODE_CONTROL) {
+		osmo_timer_schedule(&waiting->check.timer, RESPONSE_TIMEOUT);
+		return;
+	}
+	if (caller_check_ask(&waiting->check, waiting->cc, waiting->request.params[MPT_PFIX], waiting_request_ident(waiting), waiting->request.params[MPT_IDENT2], 0, waiting->request.params[MPT_DT]))
+		return;
+	LOGP(DMPT1327, LOGL_NOTICE, "Radio Unit (Prefix:%d Ident:%d) does not respond, its waiting call is given up.\n", (int)waiting->request.params[MPT_PFIX], (int)waiting->request.params[MPT_IDENT2]);
 	waiting_free(waiting);
 }
 
@@ -2050,9 +2167,21 @@ static int waiting_add(mpt1327_t *cc, const mpt1327_codeword_t *codeword, int qu
 	waiting->qual = qual;
 	osmo_timer_setup(&waiting->timer, waiting_timeout, waiting);
 	osmo_timer_schedule(&waiting->timer, waiting_seconds, 0);
+	caller_check_start(&waiting->check, waiting_check_timeout, waiting, NULL);
 	LOGP(DMPT1327, LOGL_INFO, "The call waits for %s.\n", (qual) ? "the called Radio Unit" : "a Traffic Channel");
 	queue_ack(cc, 1, MPT_ACKQ, qual, codeword->params[MPT_PFIX], waiting_request_ident(waiting), codeword->params[MPT_IDENT2]);
 	return 1;
+}
+
+static int waits_for_channel(const mpt1327_t *cc)
+{
+	const mpt1327_waiting_t *waiting;
+
+	for (waiting = waiting_list; waiting; waiting = waiting->next) {
+		if (waiting->cc == cc && !waiting->qual)
+			return 1;
+	}
+	return 0;
 }
 
 /* The radio unit is sent to a traffic channel or is on it. */
@@ -2074,6 +2203,7 @@ static void waiting_serve(mpt1327_t *cc)
 {
 	mpt1327_waiting_t *waiting, *next;
 	mpt1327_codeword_t request;
+	struct timeval heard;
 
 	if (!waiting_list || !search_free_tc())
 		return;
@@ -2082,19 +2212,24 @@ static void waiting_serve(mpt1327_t *cc)
 		if (waiting->cc != cc)
 			continue;
 		/* the calling unit is in another call by now */
-		if (on_traffic_channel(waiting->request.params[MPT_PFIX], waiting->request.params[MPT_IDENT2])) {
+		if (on_traffic_channel(waiting->request.params[MPT_PFIX], waiting->request.params[MPT_IDENT2])
+		 || caller_check_age(&waiting->check) >= CALLER_CHECK_LIMIT) {
 			waiting_free(waiting);
 			continue;
 		}
+		/* its response would look like the one of the called unit */
+		if (waiting->check.asked)
+			continue;
 		if (is_busy(waiting->request.params[MPT_PFIX], waiting->request.params[MPT_IDENT2]))
 			continue;
 		if (!waiting->request.params[MPT_EXT] && is_busy(waiting->request.params[MPT_PFIX], waiting->request.params[MPT_IDENT1]))
 			continue;
 		request = waiting->request;
+		heard = waiting->check.heard;
 		waiting_free(waiting);
-		waiting_serving = 1;
+		waiting_serving = &heard;
 		receive_call(cc, &request);
-		waiting_serving = 0;
+		waiting_serving = NULL;
 		return;
 	}
 }
@@ -2124,14 +2259,20 @@ static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 	if (waiting && waiting->request.type == codeword->type && !memcmp(waiting->request.params, codeword->params, sizeof(codeword->params))) {
 		/* the radio unit has not heard our response */
 		queue_ack(mpt1327, 1, MPT_ACKQ, waiting->qual, prefix, request_ident, ident);
+		caller_check_heard(&waiting->check);
 		return;
 	}
-	if (waiting)
+	if (waiting) {
+		/* after an emergency request the unit gets no more messages for its previous call (10.1.3) */
+		if (emergency)
+			unqueue_progress(mpt1327, prefix, waiting_request_ident(waiting), ident, 1);
 		waiting_free(waiting);
+	}
 
 	call = find_call_from(prefix, ident);
 	if (call && call->request_ident == request_ident && call->emergency == emergency) {
 		/* the radio unit has not heard our response */
+		caller_check_heard(&call->check);
 		if (is_queued(mpt1327, call))
 			return;
 		if (call->state == CALL_NUMBER && mpt1327->rx_sched.call == call)
@@ -2146,6 +2287,8 @@ static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 		}
 	}
 	/* after an emergency request the unit gets no more messages for its previous call (10.1.3) */
+	if (call && emergency)
+		unqueue_progress(mpt1327, prefix, call->request_ident, ident, 1);
 	if (call && emergency && call->state != CALL_ACTIVE && call->state != CALL_CLEAR)
 		call_fail(call, 0, 0, CAUSE_NORMAL);
 	else if (call)
@@ -2178,9 +2321,12 @@ static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 		queue_ack(mpt1327, SEND_REJECT, MPT_ACKV, 1, prefix, request_ident, ident);
 		return;
 	}
-	if (!tc) {
+	/* a free channel is for the call that waits for one */
+	if (!tc || (!waiting_serving && waits_for_channel(mpt1327))) {
 		if (!emergency && !extended && waiting_add(mpt1327, codeword, 0))
 			return;
+	}
+	if (!tc) {
 		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "No free Traffic Channel, call is rejected.\n");
 		queue_ack(mpt1327, SEND_REJECT, MPT_ACKX, 1, prefix, request_ident, ident);
 		return;
@@ -2190,6 +2336,7 @@ static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 	call->request_ident = request_ident;
 	call->emergency = emergency;
 	call->data = data;
+	caller_check_start(&call->check, call_check_timeout, call, waiting_serving);
 
 	if (ext) {
 		int exchange = ((codeword->params[MPT_FLAG1] << 1) | codeword->params[MPT_FLAG2]) + 1;
@@ -2234,6 +2381,8 @@ static void leave_calls(uint8_t prefix, uint16_t ident)
 {
 	mpt1327_call_t *call;
 
+	if (find_waiting(prefix, ident))
+		waiting_free(find_waiting(prefix, ident));
 	call = find_call_from(prefix, ident);
 	if (call)
 		call_abandoned(call, prefix, ident);
@@ -2626,6 +2775,38 @@ static void receive_ack(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 	}
 }
 
+/* The response of a calling unit that was asked whether it still waits (9.2.2.3). Returns 0 if it is none. */
+static int receive_check_response(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
+{
+	uint8_t prefix = codeword->params[MPT_PFIX];
+	uint16_t ident1 = codeword->params[MPT_IDENT1];
+	uint16_t ident2 = codeword->params[MPT_IDENT2];
+	mpt1327_waiting_t *waiting;
+	mpt1327_call_t *call;
+
+	if (codeword->params[MPT_QUAL] || (codeword->type != MPT_ACK && codeword->type != MPT_ACKX))
+		return 0;
+	waiting = find_waiting(prefix, ident2);
+	if (waiting && waiting->check.asked && waiting_request_ident(waiting) == ident1) {
+		if (codeword->type == MPT_ACK)
+			caller_check_heard(&waiting->check);
+		else
+			waiting_free(waiting);
+		return 1;
+	}
+	call = find_call_from(prefix, ident2);
+	if (call && call->check.asked && call->request_ident == ident1 && call->state != CALL_CHECK) {
+		if (codeword->type == MPT_ACK)
+			caller_check_heard(&call->check);
+		else {
+			LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) does not wait for its call any more.\n", prefix, ident2);
+			call_fail(call, 0, 0, CAUSE_NORMAL);
+		}
+		return 1;
+	}
+	return 0;
+}
+
 /* Status message; 0 and 31 to the base station are the answer to a call */
 static void receive_status(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 {
@@ -2797,7 +2978,8 @@ static void receive_codeword_control(mpt1327_t *mpt1327, mpt1327_codeword_t *cod
 	case MPT_ACKX:
 	case MPT_ACKV:
 	case MPT_ACKB:
-		receive_ack(mpt1327, codeword);
+		if (!receive_check_response(mpt1327, codeword))
+			receive_ack(mpt1327, codeword);
 		break;
 	case MPT_ALH: /* control channel Aloha for loopback mode */
 	case MPT_ALHS:
