@@ -1280,7 +1280,7 @@ void call_clock(void)
 			call_down_audio(decode_l16, process, process->callref, process->mt_seq++, 0, process->mt_ts, 0, (uint8_t *)be, sizeof(be));
 			process->mt_ts += 160;
 		}
-		if (process->tones.tone != TONES_TONE_OFF) {
+		if (process->tones.tone != TONES_TONE_OFF && process->codec) {
 			int16_t spl[160];
 			uint8_t *payload;
 			int payload_len;
