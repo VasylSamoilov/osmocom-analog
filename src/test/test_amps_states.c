@@ -1687,7 +1687,7 @@ static void test_control_socket(void)
 
 		amps_number2min(NUMBER, &min1, &min2);
 		amps_rx_recc(cc, 1, 0, 0, 0x12345678, min1, min2, 3, 0, 5, NULL, 0, 0, 0, 0);
-		CHECK(strstr(ask("{\"op\":\"hello\"}"), "\"values\":{\"from\":\"" NUMBER "\",\"order\":\"mwi\",\"value\":\"3\"}"), "an idle phone confirms message waiting");
+		CHECK(strstr(ask("{\"op\":\"hello\"}"), "\"values\":{\"to\":\"" NUMBER "\",\"order\":\"mwi\",\"value\":\"3\"}"), "an idle phone confirms message waiting");
 		setup(TRANS_CALL_MAINTENANCE_SEND);
 		transaction_timeout(trans);
 		got = ask("{\"op\":\"hello\"}");

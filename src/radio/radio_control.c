@@ -715,7 +715,7 @@ typedef struct received_page {
 } received_page_t;
 
 static const control_field_t rds_page_fields[] = {
-	FIELD(received_page_t, address, CONTROL_STRING, NULL, "the pager, 6 digits"),
+	{ .name = "to", .type = CONTROL_STRING, .offset = offsetof(received_page_t, address), .help = "the pager, 6 digits" },
 	FIELD(received_page_t, type, CONTROL_TEXT, NULL, NULL),
 	FIELD(received_page_t, text, CONTROL_TEXT, NULL, NULL),
 	FIELD(received_page_t, tone, CONTROL_INT, NULL, "with a tone: which one"),

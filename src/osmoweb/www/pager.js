@@ -38,14 +38,14 @@ App.pages.pager = (() => {
 				const v = n => showValue(prog.values[path + '.' + n], metaOf(prog, path, 'status', n));
 				const cancel = metaOf(prog, path, 'actions', 'cancel');
 				readCounting(prog, path);
-				return [path.slice(path.lastIndexOf('/') + 1), v('address'), v('type'), v('state'), v('sent'), v('repeat'), v('queued_at'),
+				return [path.slice(path.lastIndexOf('/') + 1), v('to'), v('type'), v('state'), v('sent'), v('repeat'), v('queued_at'),
 					prog.values[path + '.due_at'] == null ? 'at once' : v('due_at'),
 					cancel ? el('button', { onclick: () => request(name, { op: 'do', addr: path + '.cancel' }) }, 'Cancel') : ''];
 			});
 			const happened = prog.events.filter(e => e.addr === system + '/queue.sent');
 			sent.update(happened.map(e => String(e.seq)), key => {
 				const e = happened.find(x => String(x.seq) === key);
-				return [when(e.t), show(e.values.msg), show(e.values.address), show(e.values.type)];
+				return [when(e.t), show(e.values.msg), show(e.values.to), show(e.values.type)];
 			});
 			const got = prog.events.filter(e => e.addr === system + '.received');
 			received.update(got.map(e => String(e.seq)), key => {

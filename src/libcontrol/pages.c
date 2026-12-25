@@ -20,7 +20,7 @@ static char network[32];
 static const char *const states[] = { "waiting", "sending", "waiting for carrier", NULL };
 
 #define PAGE_FIELDS \
-	FIELD(page_info_t, address, CONTROL_STRING, NULL, "the pager"), \
+	{ .name = "to", .type = CONTROL_STRING, .offset = offsetof(page_info_t, address), .help = "the pager" }, \
 	FIELD(page_info_t, type, CONTROL_STRING, NULL, NULL), \
 	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(page_info_t, state), .choices = states }, \
 	FIELD(page_info_t, sent, CONTROL_INT, NULL, "transmissions done"), \
@@ -88,7 +88,7 @@ typedef struct page_sent {
 
 static const control_field_t sent_fields[] = {
 	{ .name = "msg", .type = CONTROL_INT, .offset = offsetof(page_sent_t, msg), .help = "its number in the queue" },
-	{ .name = "address", .type = CONTROL_STRING, .offset = offsetof(page_sent_t, info.address) },
+	{ .name = "to", .type = CONTROL_STRING, .offset = offsetof(page_sent_t, info.address), .help = "the pager" },
 	{ .name = "type", .type = CONTROL_STRING, .offset = offsetof(page_sent_t, info.type) },
 	{ .name = NULL }
 };
@@ -107,7 +107,7 @@ static const char *const parts[] = { "part", "whole", NULL };
 
 static const control_field_t received_fields[] = {
 	FIELD(page_received_t, channel, CONTROL_TEXT, NULL, NULL),
-	FIELD(page_received_t, address, CONTROL_TEXT, NULL, "the pager"),
+	{ .name = "to", .type = CONTROL_TEXT, .offset = offsetof(page_received_t, address), .help = "the pager" },
 	FIELD(page_received_t, type, CONTROL_TEXT, NULL, NULL),
 	FIELD(page_received_t, text, CONTROL_TEXT, NULL, NULL),
 	{ .name = "message", .type = CONTROL_ENUM, .offset = offsetof(page_received_t, whole), .choices = parts,

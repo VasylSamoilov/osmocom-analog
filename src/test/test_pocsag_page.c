@@ -125,7 +125,7 @@ int main(void)
 	check(strstr(page("\"to\":\"200\",\"text\":\"Gr\303\274n\""), "no code in codepage") != NULL, "a character that the codepage does not have");
 	check(strstr(page("\"to\":\"200\",\"text\":\"12x\",\"type\":\"numeric\""), "EINVAL") != NULL, "letters in a numeric message");
 	check(is(".waiting", "2") && is(".taken", "2"), "two in the queue");
-	check(is("/1.address", "\"1234567B\"") && is("/1.type", "\"alpha\"") && is("/1.state", "\"waiting\"") && is("/1.due_at", "null"), "the first one waits");
+	check(is("/1.to", "\"1234567B\"") && is("/1.type", "\"alpha\"") && is("/1.state", "\"waiting\"") && is("/1.due_at", "null"), "the first one waits");
 	check(fabs(moment("/1.queued_at")) < 3.0 && fabs(moment("/2.due_at") - 3600.0) < 3.0, "the moments: when it was given, when it may be sent");
 	check(strstr(ask("{\"op\":\"list\",\"addr\":\"pocsag/queue/2\"}"), "{\"name\":\"due_at\",\"type\":\"time\"") && !strstr(answer, "\"name\":\"due\"")
 	   && !strstr(answer, "\"name\":\"waiting\""), "they are moments, nothing counts");
@@ -147,7 +147,7 @@ int main(void)
 	ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag/queue\"}");
 	ask("{\"op\":\"subscribe\",\"addr\":\"pocsag\",\"every\":1000}");
 	pages_received(&(page_received_t){ .channel = "1", .address = "200A", .type = "alpha", .text = "Gr\303\274n \"1\"", .whole = 0, .corrected = 2, .lost = 1 });
-	check(strstr(ask("{\"op\":\"hello\"}"), "\"addr\":\"pocsag.received\"") && strstr(answer, "\"values\":{\"channel\":\"1\",\"address\":\"200A\",\"type\":\"alpha\",\"text\":\"Gr\303\274n \\\"1\\\"\",\"message\":\"part\",\"corrected\":2,\"lost\":1,"), "a received message");
+	check(strstr(ask("{\"op\":\"hello\"}"), "\"addr\":\"pocsag.received\"") && strstr(answer, "\"values\":{\"channel\":\"1\",\"to\":\"200A\",\"type\":\"alpha\",\"text\":\"Gr\303\274n \\\"1\\\"\",\"message\":\"part\",\"corrected\":2,\"lost\":1,"), "a received message");
 	ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag\"}");
 	check(is("/1.sent", "1") && is("/1.state", "\"waiting\"") && moment("/1.due_at") > 1.0 && is(".sent_count", "1"), "sent, it waits for its repeat");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/1.cancel\"}"), "\"ok\":true") && !queued(1234567) && is(".waiting", "1") && is(".cancelled", "1"), "the repeat is cancelled");

@@ -310,7 +310,7 @@ static void test_queue(void)
 	sms_deliver_report(tc, 0, 0, 0);
 	sms_release(tc);
 	ms_clears();
-	CHECK(happened("nmt/sms.delivered", "\"values\":{\"msg\":2,\"to\":\"5123456\",\"tries\":3,\"cause\":0}"), "the event");
+	CHECK(happened("nmt/sms.confirmed", "\"values\":{\"msg\":2,\"to\":\"5123456\",\"tries\":3,\"cause\":0}"), "the event");
 	CHECK(is("nmt/sms.confirmed_count", "1") && is("nmt/sms/queue.waiting", "1") && is("nmt/sms/queue.sent_count", "1"), "delivered");
 	queue_time(3);
 	CHECK(get_transaction_list() && get_transaction_list()->sms->page.id == 3 && ms_answers(), "then the second one");

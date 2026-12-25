@@ -438,14 +438,14 @@ typedef struct answer {
 	{ .name = #member, .type = field_type, .offset = offsetof(answer_t, member), .help = field_help }
 
 static const control_field_t confirmed_fields[] = {
-	FIELD(from, CONTROL_TEXT, "the phone"),
+	{ .name = "to", .type = CONTROL_TEXT, .offset = offsetof(answer_t, from), .help = "the phone the order went to" },
 	FIELD(order, CONTROL_TEXT, "the action it was sent with; mwi: mwi.set, disable_dtmf: test.disable_dtmf"),
 	FIELD(value, CONTROL_STRING, "what the phone has told with it"),
 	{ .name = NULL }
 };
 
 static const control_field_t failed_fields[] = {
-	FIELD(from, CONTROL_TEXT, "the phone"),
+	{ .name = "to", .type = CONTROL_TEXT, .offset = offsetof(answer_t, from), .help = "the phone the order went to" },
 	FIELD(order, CONTROL_TEXT, "the action it was sent with; mwi: mwi.set, disable_dtmf: test.disable_dtmf"),
 	FIELD(value, CONTROL_STRING, "why"),
 	{ .name = NULL }

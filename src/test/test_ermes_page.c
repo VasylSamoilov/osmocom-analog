@@ -109,7 +109,7 @@ int main(void)
 	check(strstr(page("\"to\":\"200\",\"type\":\"numeric\",\"text\":\"12\",\"priority\":\"high\",\"repeat\":2,\"interval\":30,\"alert\":3,\"urgent\":true"), "\"msg\":2") != NULL, "one with everything");
 	m = m->next;
 	check(m && m->page.category == ERMES_CAT_NUMERIC && m->priority == ERMES_PRIORITY_HIGH && m->retransmit == 2 && m->retransmit_window == 60 && m->page.alert == 3 && m->page.urgent, "as it was given");
-	check(strstr(page("\"to\":\"tempgroup:101 202\",\"text\":\"group\""), "\"msg\":3") && is("/3.address", "\"tempgroup of 2\""), "a group call");
+	check(strstr(page("\"to\":\"tempgroup:101 202\",\"text\":\"group\""), "\"msg\":3") && is("/3.to", "\"tempgroup of 2\""), "a group call");
 	check(strstr(page("\"to\":\"300\",\"delay\":600"), "\"msg\":4") && is("/4.type", "\"tone\"") && is("/4.due", "600"), "a tone for later");
 	check(strstr(page("\"to\":\"12x\""), "EINVAL") && strstr(page("\"to\":\"100 200\""), "Too many addresses"), "addresses that do not exist");
 	check(strstr(page("\"to\":\"100\",\"at\":\"25:00\""), "not HH:MM") && strstr(page("\"to\":\"100\",\"at\":\"10:00 ssn=1\""), "EINVAL"), "times that do not exist");

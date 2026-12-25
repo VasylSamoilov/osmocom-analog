@@ -222,7 +222,7 @@ void nmt_sms_ended(nmt_sms_t *sms)
 	memcpy(to, sms->to, sizeof(to));
 	if (sms->reported && sms->delivered) {
 		status.delivered++;
-		tell("delivered", sms);
+		tell("confirmed", sms);
 		pages_sent(&sms->page);
 		forget(sms);
 		/* the next one */
@@ -349,7 +349,7 @@ static const control_field_t received_fields[] = {
 
 static const control_event_t sms_events[] = {
 	{ .name = "received", .help = "a message from a phone", .fields = received_fields },
-	{ .name = "delivered", .help = "a phone has taken a message", .fields = result_fields },
+	{ .name = "confirmed", .help = "a phone has taken a message", .fields = result_fields },
 	{ .name = "failed", .help = "a phone has refused a message", .fields = result_fields },
 	{ .name = "expired", .help = "a message is not delivered in time", .fields = result_fields },
 	{ .name = NULL }

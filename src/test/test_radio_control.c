@@ -682,7 +682,7 @@ static void test_paging(void)
 	rds_rx_app_set_paging_callback(&rx.rds_app, received, NULL);
 	on_air(2.0, 0.0);
 	check(strstr(page("\"to\":\"200078\",\"text\":\"R\303\244dio $1 <0x41>\",\"repeat\":1,\"interval\":2"), "\"result\":{\"msg\":1}") != NULL, "a text is taken");
-	check(!strcmp(get("tx/ch0/rds/queue/1.address"), "\"200078\"") && !strcmp(get("tx/ch0/rds/queue/1.type"), "\"ALPHA\"")
+	check(!strcmp(get("tx/ch0/rds/queue/1.to"), "\"200078\"") && !strcmp(get("tx/ch0/rds/queue/1.type"), "\"ALPHA\"")
 	   && !strcmp(get("tx/ch0/rds/queue/1.state"), "\"sending\"") && !strcmp(get("tx/ch0/rds/queue/1.repeat"), "1"), "and is sent at once");
 	check(refused(run("tx/ch0/rds/queue/1.cancel", ""), "EBUSY"), "while it is sent it cannot be cancelled");
 	check(strstr(page("\"to\":\"5\",\"text\":\"0123456789\""), "\"msg\":2") && !strcmp(get("tx/ch0/rds/queue/2.type"), "\"NUM10\"")
@@ -696,8 +696,8 @@ static void test_paging(void)
 	{
 		const char *events = ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx/ch0/rds\"}");
 
-		check(strstr(events, "\"addr\":\"sdr/rx/ch0/rds.received\"") && strstr(events, "\"values\":{\"address\":\"200078\",\"type\":\"ALPHA\",\"text\":\"R\303\244dio $1 A\"")
-		   && strstr(events, "{\"address\":\"000005\",\"type\":\"NUM10\",\"text\":\"0123456789\""), "events for the calls, the text in UTF-8");
+		check(strstr(events, "\"addr\":\"sdr/rx/ch0/rds.received\"") && strstr(events, "\"values\":{\"to\":\"200078\",\"type\":\"ALPHA\",\"text\":\"R\303\244dio $1 A\"")
+		   && strstr(events, "{\"to\":\"000005\",\"type\":\"NUM10\",\"text\":\"0123456789\""), "events for the calls, the text in UTF-8");
 	}
 	check(call(200078, "R\221dio \2531 A") >= 1, "the text arrives in the code of the pager");
 	check(call(5, "0123456789") == 1 && !call(6, "never"), "the digits arrive, the cancelled one does not");

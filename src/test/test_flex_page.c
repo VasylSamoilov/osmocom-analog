@@ -114,7 +114,7 @@ int main(void)
 	flex.tx = 1;
 	n = page("\"to\":\"1234567\",\"text\":\"Hello<LF>\"");
 	check(n && flex.msg_list && flex.msg_list->capcode == 1234567 && flex.msg_list->msg_type == FLEX_MSG_TYPE_ALPHA && !strcmp(flex.msg_list->data, "Hello\n") && flex.msg_list->speed == 1600, "a message is taken as it was given");
-	check(is(n, "address", "\"1234567\"") && is(n, "type", "\"alpha\"") && is(n, "state", "\"waiting\"") && is(n, "due", "0"), "and shown");
+	check(is(n, "to", "\"1234567\"") && is(n, "type", "\"alpha\"") && is(n, "state", "\"waiting\"") && is(n, "due", "0"), "and shown");
 	frame(1);
 	check(is(0, "sent_count", "1") && is(0, "waiting", "0") && !flex.msg_list, "and sent");
 
@@ -161,7 +161,7 @@ int main(void)
 	check(strstr(cancel(n), "\"ok\":true") && !flex.msg_list && is(0, "waiting", "0"), "then it is");
 
 	n = page("\"to\":\"1234567 1234569\",\"text\":\"group\"");
-	check(n && is(n, "address", "\"tempgroup of 2\"") && is(0, "waiting", "1"), "a group is one message");
+	check(n && is(n, "to", "\"tempgroup of 2\"") && is(0, "waiting", "1"), "a group is one message");
 	check(strstr(cancel(n), "EBUSY") != NULL, "that is not cancelled");
 	for (i = 0; i < 20 && flex.msg_list; i++)
 		frame(1);
