@@ -836,8 +836,8 @@ static int flex_max_chars(const flex_msg_t *msg, int words)
 		chars = (words - 2) * 5;
 		limit = FLEX_MAX_CHARS_HEX_SINGLE;
 	} else {
-		/* a header word, 3 characters a word, without the signature and an ETX */
-		chars = (words - 1) * 3 - 2;
+		/* a header word, 3 characters a word, without the signature */
+		chars = (words - 1) * 3 - 1;
 		limit = FLEX_MAX_CHARS_ALPHA;
 	}
 	if (chars > limit)

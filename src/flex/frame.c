@@ -1517,8 +1517,8 @@ int flex_body_length(const flex_frame_msg_t *msg)
 	case FLEX_FRAME_MSG_TYPE_ALPHA:
 		if (length > FLEX_MAX_CHARS_ALPHA)
 			return -1;
-		/* the first part also has room for the signature and an ETX */
-		return 1 + (length + (flex_is_first_part(msg) ? 4 : 2)) / 3;
+		/* a header word, then 3 characters a word; the signature of the first part takes the place of a character */
+		return 1 + (length + (flex_is_first_part(msg) ? 3 : 2)) / 3;
 	case FLEX_FRAME_MSG_TYPE_HEX:
 		if (length > FLEX_MAX_CHARS_HEX)
 			return -1;
