@@ -4294,13 +4294,6 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		LOGP(DRADIO, LOGL_INFO, "Sample rate of audio sink is %.0f Hz.\n", radio->rx_audio_samplerate);
 	LOGP(DRADIO, LOGL_INFO, "Sample rate of signal is %.0f Hz.\n", radio->signal_samplerate);
 
-	/* one or two audio channels */
-	if (radio->tx_audio_channels != 1 && radio->tx_audio_channels != 2)
-	{
-		LOGP(DRADIO, LOGL_ERROR, "Wrong number of audio channels, please fix!\n");
-		goto error;
-	}
-
 	rc = radio_init_tx_chain(radio, buffer_size, time_constant_us);
 	if (rc < 0)
 		goto error;

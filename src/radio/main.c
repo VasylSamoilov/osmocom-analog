@@ -2306,7 +2306,7 @@ static int station_init_rds_servers(station_t *s)
 }
 
 /* The rig control server of a station. Returns -1 when it cannot be started */
-static int station_init_rigctl(station_t *s, void *sdr)
+static int station_init_rigctl(station_t *s)
 {
 	int rc;
 
@@ -2326,44 +2326,6 @@ static int station_init_rigctl(station_t *s, void *sdr)
 		rigctl_server_set_radio(&s->rigctl_srv, &s->radio);
 		rigctl_server_set_meter(&s->rigctl_srv, s->meter);
 
-		/* Query and set SDR capabilities
-		 *
-		 * TODO: Currently sdr_query_caps() returns cached/configured values.
-		 *       Should query actual hardware frequency ranges at startup via:
-		 *       - soapy_query_freq_range() for SoapySDR devices
-		 *       - uhd_query_freq_range() for UHD devices
-		 *       Also need to update stored ranges on retune if SDR has tunable
-		 *       front-end filters. Account for upconverter offsets which
-		 *       may differ for RX and TX directions (e.g., transverter).
-		 *       The protocol has separate rx_range_list and tx_range_list.
-		 *       IMPORTANT: Never query hardware from subroutines! Query once
-		 *       during SDR setup/startup/retune and store results for later use. */
-		if (sdr) {
-			sdr_caps_t sdr_caps;
-			if (sdr_query_caps(&sdr_caps) == 0) {
-				rigctl_sdr_caps_t rigctl_caps = {
-					.rx_freq_min = sdr_caps.rx_freq_min,
-					.rx_freq_max = sdr_caps.rx_freq_max,
-					.tx_freq_min = sdr_caps.tx_freq_min,
-					.tx_freq_max = sdr_caps.tx_freq_max,
-					.rx_upconverter = sdr_caps.rx_upconverter,
-					.tx_upconverter = sdr_caps.tx_upconverter,
-					.rx_gain_min = sdr_caps.rx_gain_min,
-					.rx_gain_max = sdr_caps.rx_gain_max,
-					.tx_gain_min = sdr_caps.tx_gain_min,
-					.tx_gain_max = sdr_caps.tx_gain_max,
-					.has_rx = sdr_caps.has_rx,
-					.has_tx = sdr_caps.has_tx,
-					.is_split = sdr_caps.is_split,
-				};
-				strncpy(rigctl_caps.rx_gain_names, sdr_caps.rx_gain_names,
-					sizeof(rigctl_caps.rx_gain_names) - 1);
-				strncpy(rigctl_caps.tx_gain_names, sdr_caps.tx_gain_names,
-					sizeof(rigctl_caps.tx_gain_names) - 1);
-				rigctl_server_set_sdr_caps(&s->rigctl_srv, &rigctl_caps);
-			}
-		}
-
 		/* Set up callbacks */
 		rigctl_callbacks_t rigctl_cb = {
 			.set_rx_freq = rigctl_set_rx_freq,
@@ -2382,9 +2344,9 @@ static int station_init_rigctl(station_t *s, void *sdr)
 
 /* Start a station after the options and the SDR configuration: its radio,
  * meter, RDS files, paging, protocol servers and buffer. s->iq_rate is set.
- * The SDR is not open yet (sdr = NULL). Returns < 0 on error (the caller
+ * The SDR is not open yet. Returns < 0 on error (the caller
  * calls station_exit()); bad options exit. */
-static int station_init(station_t *s, void *sdr)
+static int station_init(station_t *s)
 {
 	int rc;
 
@@ -2463,7 +2425,7 @@ static int station_init(station_t *s, void *sdr)
 
 	if (station_init_rds_servers(s) < 0)
 		return -1;
-	if (station_init_rigctl(s, sdr) < 0)
+	if (station_init_rigctl(s) < 0)
 		return -1;
 
 	/* Set up RDS decoder callback for RX protocol servers (XDR-GTK, RDS-Spy) */
@@ -3488,7 +3450,7 @@ int main(int argc, char *argv[])
 
 	for (si = 0; si < num_stations; si++) {
 		station_log(&stations[si]);
-		rc = station_init(&stations[si], sdr);
+		rc = station_init(&stations[si]);
 		station_log(NULL);
 		num_started = si + 1;
 		if (rc < 0)
