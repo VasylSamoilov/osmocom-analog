@@ -74,6 +74,16 @@ static double dedup_window = 60.0;	/* RX dedup window in seconds (0=disabled) */
 static int network_mode = 0;		/* continuous TX: idle frames when queue empty */
 static int oneshot = 0;
 
+/* The options of one channel (-B, -D, -P, --oneshot given after its -k); given before the first -k they are for all channels */
+static struct chan_opt {
+	int	baudrate, baudrate_given;	/* bit/s */
+	double	deviation;			/* Hz */
+	int	deviation_given;
+	double	polarity;			/* -1.0 = normal, +1.0 = inverted */
+	int	polarity_given;
+	int	oneshot;
+} chan_opt[MAX_SENDER];
+
 void print_help(const char *arg0)
 {
 	main_mobile_print_help(arg0, "-k 466.230 | -k list ");
@@ -83,6 +93,10 @@ void print_help(const char *arg0)
 	printf(" -R --rx\n");
 	printf("        Receive POCSAG signal on given channel, so we are the receiver.\n");
 	printf("        If none of the options -T nor -R is given, only transmitter is enabled.\n");
+	printf("        The options -B, -D, -P and --oneshot belong to a channel: given after\n");
+	printf("        a -k they are for that channel only, given before the first -k they\n");
+	printf("        are for all channels. A channel without one of them takes the default\n");
+	printf("        (a channel by its name: the values of that name).\n");
 	printf(" -B --baud-rate 512 | 1200 | 2400\n");
 	printf("        Choose baud rate of transmitter. For RX, locks auto-detection to this\n");
 	printf("        rate. If not given, RX auto-detects from preamble timing.\n");
@@ -156,6 +170,8 @@ void print_help(const char *arg0)
 	printf("        Automatic single message TX: enqueue message from CLI args\n");
 	printf("        (capcode, -F function, -y type, -M message), transmit, then exit.\n");
 	printf("        Implies -T. No interactive console needed.\n");
+	printf("        With several channels the message is sent on every channel that has\n");
+	printf("        --oneshot; the program exits when all of them are done.\n");
 	printf("\n");
 	printf("RIC (Radio Identity Code) Structure:\n");
 	printf("      The RIC is a 21-bit pager address (0 to 2097151), formed as follows:\n");
@@ -254,6 +270,7 @@ static void add_options(void)
 static int handle_options(int short_option, int argi, char **argv)
 {
 	int rc;
+	double value;
 
 	switch (short_option) {
 	case 'T':
@@ -263,46 +280,64 @@ static int handle_options(int short_option, int argi, char **argv)
 		rx = 1;
 		break;
 	case 'B':
-		baudrate = atoi(argv[argi]);
-		if (baudrate != 512 && baudrate != 1200 && baudrate != 2400) {
+		value = atoi(argv[argi]);
+		if (value != 512 && value != 1200 && value != 2400) {
 			fprintf(stderr, "Given baud-rate is not 512, 1200 nor 2400, use '-h' for help.\n");
 			return -EINVAL;
 		}
-		baudrate_given = 1;
+		if (num_kanal) {
+			chan_opt[num_kanal - 1].baudrate = (int)value;
+			chan_opt[num_kanal - 1].baudrate_given = 1;
+		} else {
+			baudrate = (int)value;
+			baudrate_given = 1;
+		}
 		break;
 	case 'D':
 		if (argv[argi][0] == 'n' || argv[argi][0] == 'N')
-			deviation = 2500.0;
+			value = 2500.0;
 		else if (argv[argi][0] == 'w' || argv[argi][0] == 'W')
-			deviation = 4500.0;
+			value = 4500.0;
 		else
-			deviation = atof(argv[argi]) * 1000.0;
-		if (deviation < 1000.0) {
+			value = atof(argv[argi]) * 1000.0;
+		if (value < 1000.0) {
 			fprintf(stderr, "Given deviation is too low, use higher deviation.\n");
 			return -EINVAL;
 		}
-		if (deviation > 10000.0) {
+		if (value > 10000.0) {
 			fprintf(stderr, "Given deviation is too high, use lower deviation.\n");
 			return -EINVAL;
 		}
-		deviation_given = 1;
+		if (num_kanal) {
+			chan_opt[num_kanal - 1].deviation = value;
+			chan_opt[num_kanal - 1].deviation_given = 1;
+		} else {
+			deviation = value;
+			deviation_given = 1;
+		}
 		break;
 	case 'P':
 		if (argv[argi][0] == 'n' || argv[argi][0] == 'N')
-			polarity = -1.0;  /* "normal" or legacy "negative" */
+			value = -1.0;  /* "normal" or legacy "negative" */
 		else if (argv[argi][0] == 'p' || argv[argi][0] == 'P')
-			polarity = 1.0;   /* legacy "positive" */
+			value = 1.0;   /* legacy "positive" */
 		else if (argv[argi][0] == 'i' || argv[argi][0] == 'I')
-			polarity = 1.0;   /* "inverted" */
+			value = 1.0;   /* "inverted" */
 		else if (atoi(argv[argi]) == -1)
-			polarity = -1.0;
+			value = -1.0;
 		else if (atoi(argv[argi]) == 1)
-			polarity = 1.0;
+			value = 1.0;
 		else {
 			fprintf(stderr, "Given polarity is invalid, use 'normal', 'inverted', or '-h' for help.\n");
 			return -EINVAL;
 		}
-		polarity_given = 1;
+		if (num_kanal) {
+			chan_opt[num_kanal - 1].polarity = value;
+			chan_opt[num_kanal - 1].polarity_given = 1;
+		} else {
+			polarity = value;
+			polarity_given = 1;
+		}
 		break;
 	case 'F':
 		rc = pocsag_function_name2value(argv[argi]);
@@ -413,7 +448,10 @@ static int handle_options(int short_option, int argi, char **argv)
 		network_mode = 1;
 		break;
 	case OPT_ONESHOT:
-		oneshot = 1;
+		if (num_kanal)
+			chan_opt[num_kanal - 1].oneshot = 1;
+		else
+			oneshot = 1;
 		tx = 1;
 		break;
 	default:
@@ -436,10 +474,16 @@ static void myhandler(void)
 			LOGP(DPOCSAG, LOGL_ERROR, "Failed to send message, transmitter is not enabled!\n");
 	}
 
-	/* --oneshot: quit after transmission completes */
+	/* --oneshot: quit after the transmission of every channel that has it completes */
 	if (oneshot) {
-		pocsag_t *pocsag = (pocsag_t *)sender_head;
-		if (pocsag && pocsag->state == POCSAG_IDLE)
+		sender_t *s;
+		int i, done = 1;
+
+		for (s = sender_head, i = 0; s; s = s->next, i++) {
+			if (chan_opt[i].oneshot && ((pocsag_t *)s)->state != POCSAG_IDLE)
+				done = 0;
+		}
+		if (sender_head && done)
 			quit = 1;
 	}
 
@@ -560,6 +604,16 @@ int main(int argc, char *argv[])
 		goto fail;
 	}
 
+	/* --oneshot before the first -k: all channels; 'oneshot' from here on: a channel has it */
+	for (i = 0; i < num_kanal; i++) {
+		if (oneshot)
+			chan_opt[i].oneshot = 1;
+	}
+	for (i = 0; i < num_kanal; i++) {
+		if (chan_opt[i].oneshot)
+			oneshot = 1;
+	}
+
 	/* --oneshot conflicts with --network and scan */
 	if (oneshot && network_mode) {
 		fprintf(stderr, "--oneshot and --network are mutually exclusive.\n");
@@ -585,12 +639,20 @@ int main(int argc, char *argv[])
 
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {
-		frequency = pocsag_channel2freq(kanal[i], (deviation_given) ? NULL : &deviation, (polarity_given) ? NULL : &polarity, (baudrate_given) ? NULL : &baudrate);
+		struct chan_opt *o = &chan_opt[i];
+		int c_baudrate_given = o->baudrate_given || baudrate_given;
+		int c_deviation_given = o->deviation_given || deviation_given;
+		int c_polarity_given = o->polarity_given || polarity_given;
+		int c_baudrate = o->baudrate_given ? o->baudrate : baudrate;
+		double c_deviation = o->deviation_given ? o->deviation : deviation;
+		double c_polarity = o->polarity_given ? o->polarity : polarity;
+
+		frequency = pocsag_channel2freq(kanal[i], (c_deviation_given) ? NULL : &c_deviation, (c_polarity_given) ? NULL : &c_polarity, (c_baudrate_given) ? NULL : &c_baudrate);
 		if (frequency == 0.0) {
 			printf("Invalid channel '%s', Use '-k list' to get a list of all channels.\n\n", kanal[i]);
 			goto fail;
 		}
-		rc = pocsag_create(kanal[i], frequency, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, charset, baudrate, deviation, polarity, function, msg_type, message, padding, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, !baudrate_given, !polarity_given, dedup_window, max_batches, network_mode);
+		rc = pocsag_create(kanal[i], frequency, dsp_device[i], use_sdr, dsp_samplerate, rx_gain, tx_gain, tx, rx, charset, c_baudrate, c_deviation, c_polarity, function, msg_type, message, padding, scan_from, scan_to, write_rx_wave, write_tx_wave, read_rx_wave, read_tx_wave, loopback, !c_baudrate_given, !c_polarity_given, dedup_window, max_batches, network_mode);
 		if (rc < 0) {
 			fprintf(stderr, "Failed to create \"Sender\" instance. Quitting!\n");
 			goto fail;
@@ -613,8 +675,10 @@ int main(int argc, char *argv[])
 				       pocsag_function_name[function],
 				       pocsag_msg_type_name(msg_type),
 				       message);
-			if (len > 0 && len < (int)sizeof(fifo_line))
-				pocsag_msg_send(charset, fifo_line, len);
+			for (i = 0; i < num_kanal && len > 0 && len < (int)sizeof(fifo_line); i++) {
+				if (chan_opt[i].oneshot)
+					pocsag_msg_send_channel(kanal[i], charset, fifo_line, len);
+			}
 		}
 	}
 

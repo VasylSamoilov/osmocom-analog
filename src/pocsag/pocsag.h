@@ -118,6 +118,7 @@ struct pocsag_preamble_track {
 /* instance of outgoing message */
 /* What is to be sent, from the FIFO or the control socket */
 typedef struct pocsag_page {
+	const char		*kanal;			/* the channel by its name (-k); NULL: the first channel */
 	char			to[16];			/* RIC and an optional function, A when missing: "1234567B" */
 	int			type;			/* enum pocsag_msg_type */
 	const struct pager_charset *charset;		/* of an alphanumeric message */
@@ -375,6 +376,7 @@ void pocsag_msg_receive(const char *channel, uint32_t ric, enum pocsag_function 
 int pocsag_create(const char *kanal, double frequency, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int tx, int rx, const struct pager_charset *charset, int baudrate, double deviation, double polarity, enum pocsag_function function, enum pocsag_msg_type msg_type, const char *message, char padding, uint32_t scan_from, uint32_t scan_to, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, int auto_baud, int auto_polarity, double dedup_window, int max_batches, int network_mode);
 void pocsag_destroy(sender_t *sender);
 void pocsag_msg_send(const struct pager_charset *charset, const char *text, size_t text_length);
+void pocsag_msg_send_channel(const char *kanal, const struct pager_charset *charset, const char *text, size_t text_length);
 /* Put a message (UTF-8) into the queue; its number, or -errno with the reason in why */
 int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length, char *why, size_t len);
 extern const pages_ops_t pocsag_pages;

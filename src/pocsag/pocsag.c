@@ -774,7 +774,8 @@ static int is_numeric(char c)
 
 int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length, char *why, size_t len)
 {
-	pocsag_t *pocsag = (pocsag_t *)sender_head;
+	sender_t *sender = sender_head;
+	pocsag_t *pocsag;
 	enum pocsag_msg_type type = page->type;
 	enum pocsag_function function;
 	char message[text_length + 1];
@@ -784,6 +785,9 @@ int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length,
 	pocsag_msg_t *msg;
 	uint32_t ric;
 
+	while (page->kanal && sender && strcmp(sender->kanal, page->kanal))
+		sender = sender->next;
+	pocsag = (pocsag_t *)sender;
 	if (!pocsag) {
 		snprintf(why, len, "No transmitter instance!");
 		return -ENODEV;
@@ -830,7 +834,13 @@ int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length,
 /* A line of the FIFO: capcode,type,options,message */
 void pocsag_msg_send(const struct pager_charset *charset, const char *text, size_t text_length)
 {
-	pocsag_page_t page = { .charset = charset, .interval = 10.0 };
+	pocsag_msg_send_channel(NULL, charset, text, text_length);
+}
+
+/* A line of the FIFO for the channel of that name (NULL: the first channel) */
+void pocsag_msg_send_channel(const char *kanal, const struct pager_charset *charset, const char *text, size_t text_length)
+{
+	pocsag_page_t page = { .kanal = kanal, .charset = charset, .interval = 10.0 };
 	const char *end = text + text_length, *type, *opts, *data;
 	char type_string[16], message[text_length + 1], why[256] = "";
 	int message_length = 0;
