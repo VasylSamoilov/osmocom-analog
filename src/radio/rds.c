@@ -4362,6 +4362,249 @@ static void rds_build_group_8a(rds_encoder_t *rds, uint8_t *group);
 static void rds_build_group_9a(rds_encoder_t *rds, uint8_t *group);
 static void rds_build_group_15a(rds_encoder_t *rds, uint8_t *group);
 
+/* Group 4A in the first group after a change of the minute. Returns 1 when it was built */
+static int rds_generate_clock_time(rds_encoder_t *rds)
+{
+	time_t now = get_time_t() + rds->ct_correction;
+	struct tm t_now_buf, t_last_buf;
+
+	/* Use reentrant gmtime_r if available, or just copy immediately.
+	 * Since we can't assume gmtime_r exists on all platforms (though likely on Linux),
+	 * we'll use a safe pattern with standard gmtime */
+
+	struct tm *ptr = gmtime(&now);
+	if (ptr) memcpy(&t_now_buf, ptr, sizeof(struct tm));
+	else memset(&t_now_buf, 0, sizeof(struct tm));
+
+	ptr = gmtime(&rds->last_ct_minute);
+	if (ptr) memcpy(&t_last_buf, ptr, sizeof(struct tm));
+	else memset(&t_last_buf, 0, sizeof(struct tm));
+
+	if (t_now_buf.tm_min != t_last_buf.tm_min) {
+		rds_build_group_4a(rds, rds->group_buffer);
+		rds->last_ct_minute = now;
+		/* 4A is the first marker of interval 0 and anchors the
+		 * paging scan group clock */
+		rds->paging.clk_groups = 0;
+		rds->paging.clk_last_key = 0;
+		rds->paging.clk_last_0a = 0xffffffff;
+		/* 4A is the first marker of interval 0 */
+		rds->paging.clk_interval = 0;
+		rds->paging.clk_1a_n = 1;
+		if (rds->paging.enabled)
+			rds_paging_marker(&rds->paging);
+		rds->group_sequence++;
+		rds->group_bit_pos = 0;
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS TX 4A: CT interrupt\n");
+		return 1;
+	}
+	return 0;
+}
+
+/* A group of an open data application: that of the application registered for the group type, else 0A or 0B */
+static void rds_build_oda_group(rds_encoder_t *rds, enum rds_group_type type)
+{
+	int carrier_code = (int)type;
+	int is_version_b = (carrier_code & 1); /* odd = version B */
+	uint32_t blocks[4] = {0};
+	uint16_t b2, b3, b4;
+	int found = 0;
+
+	/* Check if this carrier has an active ODA */
+	for (int i = 0; i < rds->oda_count; i++) {
+		if (rds->oda[i].carrier_group == carrier_code && rds->oda[i].enabled) {
+			uint16_t aid = rds->oda[i].aid;
+
+			/* Block A: PI code */
+			blocks[0] = rds_build_block(rds->pi, RDS_OFFSET_A);
+
+			if (aid == RDS_ODA_AID_RT_PLUS) {
+				/* RT+ group -- always transmit tags alongside 3A. */
+				rds_build_rtplus_group(rds, &rds->rtplus, &b2, &b3, &b4);
+				b2 |= (type << RDS_B2_GROUP_SHIFT);
+				blocks[1] = rds_build_block(b2, RDS_OFFSET_B);
+				/* Version-B: block 3 = PI repeat at offset C' (EN 50067 S.3.1.3) */
+				if (is_version_b) {
+					blocks[2] = rds_build_block(rds->pi, RDS_OFFSET_Cp);
+				} else {
+					blocks[2] = rds_build_block(b3, RDS_OFFSET_C);
+				}
+				blocks[3] = rds_build_block(b4, RDS_OFFSET_D);
+				found = 1;
+				break;
+			} else if (aid == RDS_ODA_AID_ERT_PLUS) {
+				/* eRT+ group (same format as RT+) */
+				rds_build_rtplus_group(rds, &rds->ert_plus, &b2, &b3, &b4);
+				b2 |= (type << RDS_B2_GROUP_SHIFT);
+				blocks[1] = rds_build_block(b2, RDS_OFFSET_B);
+				if (is_version_b) {
+					blocks[2] = rds_build_block(rds->pi, RDS_OFFSET_Cp);
+				} else {
+					blocks[2] = rds_build_block(b3, RDS_OFFSET_C);
+				}
+				blocks[3] = rds_build_block(b4, RDS_OFFSET_D);
+				found = 1;
+				break;
+			} else if (aid == RDS_ODA_AID_ERT) {
+				/* eRT group */
+				rds_build_ert_group(rds, &b2, &b3, &b4);
+				b2 |= (type << RDS_B2_GROUP_SHIFT);
+				blocks[1] = rds_build_block(b2, RDS_OFFSET_B);
+				if (is_version_b) {
+					blocks[2] = rds_build_block(rds->pi, RDS_OFFSET_Cp);
+				} else {
+					blocks[2] = rds_build_block(b3, RDS_OFFSET_C);
+				}
+				blocks[3] = rds_build_block(b4, RDS_OFFSET_D);
+				found = 1;
+				break;
+			}
+		}
+	}
+
+	if (found) {
+		rds_group_pack(blocks, rds->group_buffer, 0);
+	} else {
+		/* No ODA configured for this group - fallback to 0A/0B */
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS TX: ODA group %d%c not configured, using %s\n",
+			     carrier_code >> 1, (carrier_code & 1) ? 'B' : 'A',
+			     rds->use_0b ? "0B" : "0A");
+		if (rds->use_0b)
+			rds_build_group_0b(rds, rds->group_buffer);
+		else
+			rds_build_group_0a(rds, rds->group_buffer);
+	}
+}
+
+/* The group of a type of the cyclic sequence; a type that has nothing to send gives 0A or 0B */
+static void rds_build_scheduled_group(rds_encoder_t *rds, enum rds_group_type type)
+{
+	switch (type) {
+	case RDS_GROUP_0A:
+		rds_build_group_0a(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_0B:
+		rds_build_group_0b(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_1A:
+		rds_build_group_1a(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_1B:
+		rds_build_group_1b(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_2A:
+		rds_build_group_2a(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_2B:
+		rds_build_group_2b(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_3A:
+		rds_build_group_3a(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_10A:
+		rds_build_group_10a(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_14A:
+		if (!rds_build_group_14a(rds, rds->group_buffer)) {
+			if (rds->use_0b)
+				rds_build_group_0b(rds, rds->group_buffer);
+			else
+				rds_build_group_0a(rds, rds->group_buffer);
+		}
+		break;
+	case RDS_GROUP_15B:
+		rds_build_group_15b(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_15A:
+		if (rds->long_ps_active) {
+			rds_build_group_15a(rds, rds->group_buffer);
+		} else {
+			rds_build_group_0a(rds, rds->group_buffer);
+		}
+		break;
+	/* Group 5: Transparent Data Channels */
+	case RDS_GROUP_5A:
+		rds_build_group_5a(rds, rds->group_buffer);
+		break;
+	case RDS_GROUP_5B:
+		rds_build_group_5b(rds, rds->group_buffer);
+		break;
+	/* Group 6: In-House applications */
+	case RDS_GROUP_6A:
+	case RDS_GROUP_6B:
+		if (rds->ih.active) {
+			rds_build_group_6(rds, rds->group_buffer);
+		} else {
+			rds_build_group_0a(rds, rds->group_buffer);
+		}
+		break;
+	/* Group 8: Traffic Message Channel (TMC) */
+	case RDS_GROUP_8A:
+		if (rds->tmc.active) {
+			rds_build_group_8a(rds, rds->group_buffer);
+		} else {
+			rds_build_group_0a(rds, rds->group_buffer);
+		}
+		break;
+	/* Group 9A: Emergency Warning System (EWS)
+	 * EN 50067 S.3.1.5.13, Figure 29.
+	 * 36 country-defined bits: B[3:0] + block C + block D. */
+	case RDS_GROUP_9A:
+		if (rds->ews_9a_active) {
+			rds_build_group_9a(rds, rds->group_buffer);
+		} else {
+			rds_build_group_0a(rds, rds->group_buffer);
+		}
+		break;
+	/* Group 7A: Radio Paging or ODA */
+	case RDS_GROUP_7A:
+		if (rds->paging.enabled) {
+			/* Try to start a queued message if nothing active */
+			if (!rds->paging.tx_active)
+				rds_paging_start_next(rds);
+			if (rds->paging.tx_active) {
+				rds_build_group_7a(rds, rds->group_buffer);
+				break;
+			}
+			/* Nothing to send -- fall back to 0A/0B */
+			if (rds->use_0b)
+				rds_build_group_0b(rds, rds->group_buffer);
+			else
+				rds_build_group_0a(rds, rds->group_buffer);
+			break;
+		}
+		/* An ODA group when paging is not enabled */
+		rds_build_oda_group(rds, type);
+		break;
+	/* Group 13A: Enhanced Radio Paging or ODA */
+	case RDS_GROUP_13A:
+		if (rds->paging.enabled && rds->paging.enhanced) {
+			rds_build_group_13a_paging(rds, rds->group_buffer);
+			break;
+		}
+		/* An ODA group when 13A notify is not active */
+		rds_build_oda_group(rds, type);
+		break;
+	/* ODA groups (11A-13B, etc.) - route to specific ODA builders */
+	case RDS_GROUP_11A:
+	case RDS_GROUP_11B:
+	case RDS_GROUP_12A:
+	case RDS_GROUP_12B:
+	case RDS_GROUP_13B:
+		rds_build_oda_group(rds, type);
+		break;
+	default:
+		/* Fallback for unhandled types in sequence */
+		if (rds->use_0b)
+			rds_build_group_0b(rds, rds->group_buffer);
+		else
+			rds_build_group_0a(rds, rds->group_buffer);
+		break;
+	}
+}
+
 static void rds_generate_group(rds_encoder_t *rds)
 {
 	if (rds->paging.enabled)
@@ -4417,42 +4660,8 @@ static void rds_generate_group(rds_encoder_t *rds)
 	 * Note 4 requires hardware-level timing (SDR sample counter aligned to GPS
 	 * PPS or an RTC interrupt), which is outside the scope of software TX.
 	 * Rate: 1 group per minute. */
-	if (rds->ct_enabled) {
-		time_t now = get_time_t() + rds->ct_correction;
-		struct tm t_now_buf, t_last_buf;
-
-		/* Use reentrant gmtime_r if available, or just copy immediately.
-		 * Since we can't assume gmtime_r exists on all platforms (though likely on Linux),
-		 * we'll use a safe pattern with standard gmtime */
-		
-		struct tm *ptr = gmtime(&now);
-		if (ptr) memcpy(&t_now_buf, ptr, sizeof(struct tm));
-		else memset(&t_now_buf, 0, sizeof(struct tm));
-
-		ptr = gmtime(&rds->last_ct_minute);
-		if (ptr) memcpy(&t_last_buf, ptr, sizeof(struct tm));
-		else memset(&t_last_buf, 0, sizeof(struct tm));
-
-		if (t_now_buf.tm_min != t_last_buf.tm_min) {
-			rds_build_group_4a(rds, rds->group_buffer);
-			rds->last_ct_minute = now;
-			/* 4A is the first marker of interval 0 and anchors the
-			 * paging scan group clock */
-			rds->paging.clk_groups = 0;
-			rds->paging.clk_last_key = 0;
-			rds->paging.clk_last_0a = 0xffffffff;
-			/* 4A is the first marker of interval 0 */
-			rds->paging.clk_interval = 0;
-			rds->paging.clk_1a_n = 1;
-			if (rds->paging.enabled)
-				rds_paging_marker(&rds->paging);
-			rds->group_sequence++;
-			rds->group_bit_pos = 0;
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS TX 4A: CT interrupt\n");
-			return;
-		}
-	}
+	if (rds->ct_enabled && rds_generate_clock_time(rds))
+		return;
 	
 	/* ============================================================
 	 * PRIORITY 2: Warmup Mode (First ~4 seconds after start/preset)
@@ -4549,200 +4758,7 @@ static void rds_generate_group(rds_encoder_t *rds)
 		}
 	}
 
-	switch (type) {
-	case RDS_GROUP_0A:
-		rds_build_group_0a(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_0B:
-		rds_build_group_0b(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_1A:
-		rds_build_group_1a(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_1B:
-		rds_build_group_1b(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_2A:
-		rds_build_group_2a(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_2B:
-		rds_build_group_2b(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_3A:
-		rds_build_group_3a(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_10A:
-		rds_build_group_10a(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_14A:
-		if (!rds_build_group_14a(rds, rds->group_buffer)) {
-			if (rds->use_0b)
-				rds_build_group_0b(rds, rds->group_buffer);
-			else
-				rds_build_group_0a(rds, rds->group_buffer);
-		}
-		break;
-	case RDS_GROUP_15B:
-		rds_build_group_15b(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_15A:
-		if (rds->long_ps_active) {
-			rds_build_group_15a(rds, rds->group_buffer);
-		} else {
-			rds_build_group_0a(rds, rds->group_buffer);
-		}
-		break;
-	/* Group 5: Transparent Data Channels */
-	case RDS_GROUP_5A:
-		rds_build_group_5a(rds, rds->group_buffer);
-		break;
-	case RDS_GROUP_5B:
-		rds_build_group_5b(rds, rds->group_buffer);
-		break;
-	/* Group 6: In-House applications */
-	case RDS_GROUP_6A:
-	case RDS_GROUP_6B:
-		if (rds->ih.active) {
-			rds_build_group_6(rds, rds->group_buffer);
-		} else {
-			rds_build_group_0a(rds, rds->group_buffer);
-		}
-		break;
-	/* Group 8: Traffic Message Channel (TMC) */
-	case RDS_GROUP_8A:
-		if (rds->tmc.active) {
-			rds_build_group_8a(rds, rds->group_buffer);
-		} else {
-			rds_build_group_0a(rds, rds->group_buffer);
-		}
-		break;
-	/* Group 9A: Emergency Warning System (EWS)
-	 * EN 50067 S.3.1.5.13, Figure 29.
-	 * 36 country-defined bits: B[3:0] + block C + block D. */
-	case RDS_GROUP_9A:
-		if (rds->ews_9a_active) {
-			rds_build_group_9a(rds, rds->group_buffer);
-		} else {
-			rds_build_group_0a(rds, rds->group_buffer);
-		}
-		break;
-	/* Group 7A: Radio Paging or ODA */
-	case RDS_GROUP_7A:
-		if (rds->paging.enabled) {
-			/* Try to start a queued message if nothing active */
-			if (!rds->paging.tx_active)
-				rds_paging_start_next(rds);
-			if (rds->paging.tx_active) {
-				rds_build_group_7a(rds, rds->group_buffer);
-				break;
-			}
-			/* Nothing to send -- fall back to 0A/0B */
-			if (rds->use_0b)
-				rds_build_group_0b(rds, rds->group_buffer);
-			else
-				rds_build_group_0a(rds, rds->group_buffer);
-			break;
-		}
-		/* Fall through to ODA routing when paging not enabled */
-		goto oda_route;
-	/* Group 13A: Enhanced Radio Paging or ODA */
-	case RDS_GROUP_13A:
-		if (rds->paging.enabled && rds->paging.enhanced) {
-			rds_build_group_13a_paging(rds, rds->group_buffer);
-			break;
-		}
-		/* Fall through to ODA routing when 13A notify not active */
-		goto oda_route;
-	/* ODA groups (11A-13B, etc.) - route to specific ODA builders */
-	case RDS_GROUP_11A:
-	case RDS_GROUP_11B:
-	case RDS_GROUP_12A:
-	case RDS_GROUP_12B:
-	case RDS_GROUP_13B:
-	oda_route:
-		/* Route to ODA-specific builders based on configured ODAs */
-		{
-			int carrier_code = (int)type;
-			int is_version_b = (carrier_code & 1); /* odd = version B */
-			uint32_t blocks[4] = {0};
-			uint16_t b2, b3, b4;
-			int found = 0;
-			
-			/* Check if this carrier has an active ODA */
-			for (int i = 0; i < rds->oda_count; i++) {
-				if (rds->oda[i].carrier_group == carrier_code && rds->oda[i].enabled) {
-					uint16_t aid = rds->oda[i].aid;
-					
-					/* Block A: PI code */
-					blocks[0] = rds_build_block(rds->pi, RDS_OFFSET_A);
-					
-					if (aid == RDS_ODA_AID_RT_PLUS) {
-						/* RT+ group -- always transmit tags alongside 3A. */
-						rds_build_rtplus_group(rds, &rds->rtplus, &b2, &b3, &b4);
-						b2 |= (type << RDS_B2_GROUP_SHIFT);
-						blocks[1] = rds_build_block(b2, RDS_OFFSET_B);
-						/* Version-B: block 3 = PI repeat at offset C' (EN 50067 S.3.1.3) */
-						if (is_version_b) {
-							blocks[2] = rds_build_block(rds->pi, RDS_OFFSET_Cp);
-						} else {
-							blocks[2] = rds_build_block(b3, RDS_OFFSET_C);
-						}
-						blocks[3] = rds_build_block(b4, RDS_OFFSET_D);
-						found = 1;
-						break;
-					} else if (aid == RDS_ODA_AID_ERT_PLUS) {
-						/* eRT+ group (same format as RT+) */
-						rds_build_rtplus_group(rds, &rds->ert_plus, &b2, &b3, &b4);
-						b2 |= (type << RDS_B2_GROUP_SHIFT);
-						blocks[1] = rds_build_block(b2, RDS_OFFSET_B);
-						if (is_version_b) {
-							blocks[2] = rds_build_block(rds->pi, RDS_OFFSET_Cp);
-						} else {
-							blocks[2] = rds_build_block(b3, RDS_OFFSET_C);
-						}
-						blocks[3] = rds_build_block(b4, RDS_OFFSET_D);
-						found = 1;
-						break;
-					} else if (aid == RDS_ODA_AID_ERT) {
-						/* eRT group */
-						rds_build_ert_group(rds, &b2, &b3, &b4);
-						b2 |= (type << RDS_B2_GROUP_SHIFT);
-						blocks[1] = rds_build_block(b2, RDS_OFFSET_B);
-						if (is_version_b) {
-							blocks[2] = rds_build_block(rds->pi, RDS_OFFSET_Cp);
-						} else {
-							blocks[2] = rds_build_block(b3, RDS_OFFSET_C);
-						}
-						blocks[3] = rds_build_block(b4, RDS_OFFSET_D);
-						found = 1;
-						break;
-					}
-				}
-			}
-			
-			if (found) {
-				rds_group_pack(blocks, rds->group_buffer, 0);
-			} else {
-				/* No ODA configured for this group - fallback to 0A/0B */
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS TX: ODA group %d%c not configured, using %s\n",
-					     carrier_code >> 1, (carrier_code & 1) ? 'B' : 'A',
-					     rds->use_0b ? "0B" : "0A");
-				if (rds->use_0b)
-					rds_build_group_0b(rds, rds->group_buffer);
-				else
-					rds_build_group_0a(rds, rds->group_buffer);
-			}
-		}
-		break;
-	default:
-		/* Fallback for unhandled types in sequence */
-		if (rds->use_0b)
-			rds_build_group_0b(rds, rds->group_buffer);
-		else
-			rds_build_group_0a(rds, rds->group_buffer);
-		break;
-	}
+	rds_build_scheduled_group(rds, type);
 
 	
 	/* Advance index (not for an inserted paging 1A: the cyclic group follows) */
