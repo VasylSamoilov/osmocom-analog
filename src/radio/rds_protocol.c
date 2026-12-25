@@ -1510,10 +1510,490 @@ static int uecp_build_af_codes(const rds_encoder_t *enc, uint8_t *buf, int max,
 /* Handle UECP Request MEC (0x17): query encoder state and send response.
  * data points to the bytes after the MEC byte, len is their count.
  * Format: MEL(1) + requested_MEC(1) + [DSN(1) + PSN(1) + ...] */
+#define UECP_REPLY_MAX	(RDS_EON_AF_DATA_MAX + 8)	/* bytes of a reply to a request at most */
+
+/* the reply to a request for the message element: Programme Identification. Returns its length */
+static int uecp_reply_pi(rds_encoder_t *enc, uint8_t req_mec, uint8_t req_psn, const rds_eon_entry_t *eon, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	uint16_t pi;
+	if (eon) {
+		pi = eon->pi;
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = req_psn;
+	} else {
+		pi = rds_enc_get_pi(enc);
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = UECP_PSN_MAIN;
+	}
+	resp[rlen++] = (pi >> 8) & 0xFF;
+	resp[rlen++] = pi & 0xFF;
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): PI=0x%04X%s\n",
+	     req_name, req_mec, pi, eon ? " (EON)" : "");
+	return rlen;
+}
+
+/* the reply to a request for the message element: Programme Service name. Returns its length */
+static int uecp_reply_ps(rds_encoder_t *enc, uint8_t req_mec, uint8_t req_psn, const rds_eon_entry_t *eon, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	char ps[9];
+	if (eon) {
+		memcpy(ps, eon->ps, 8);
+		ps[8] = '\0';
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = req_psn;
+	} else {
+		rds_enc_get_ps(enc, ps, sizeof(ps));
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = UECP_PSN_MAIN;
+	}
+	memcpy(resp + rlen, ps, 8);
+	rlen += 8;
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): \"%s\"%s\n",
+	     req_name, req_mec, ps, eon ? " (EON)" : "");
+	return rlen;
+}
+
+/* the reply to a request for the message element: TP/TA flags. Returns its length */
+static int uecp_reply_tp_ta(rds_encoder_t *enc, uint8_t req_mec, uint8_t req_psn, const rds_eon_entry_t *eon, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	int tp, ta;
+	uint8_t flags;
+	if (eon) {
+		tp = eon->tp;
+		ta = eon->ta;
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = req_psn;
+	} else {
+		tp = rds_enc_get_tp(enc);
+		ta = rds_enc_get_ta(enc);
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = UECP_PSN_MAIN;
+	}
+	flags = (uint8_t)((tp << 1) | ta);
+	resp[rlen++] = flags;
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): flags=0x%02X TP=%d TA=%d (%s)%s\n",
+	     req_name, req_mec, flags, tp, ta,
+	     rds_get_tp_ta_description(tp, ta), eon ? " (EON)" : "");
+	return rlen;
+}
+
+/* the reply to a request for the message element: DI + Dynamic PTY Indicator. Returns its length */
+static int uecp_reply_di_ptyi(rds_encoder_t *enc, uint8_t req_mec, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	int stereo, artificial, compressed, dynamic_pty;
+	uint8_t flags;
+	rds_enc_get_di(enc, &stereo, &artificial, &compressed, &dynamic_pty);
+	flags = (uint8_t)((dynamic_pty << 3) | (compressed << 2) |
+			  (artificial << 1) | stereo);
+	resp[rlen++] = UECP_DSN_CURRENT;
+	resp[rlen++] = UECP_PSN_MAIN;
+	resp[rlen++] = flags;
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): flags=0x%02X "
+	     "stereo=%d art=%d comp=%d dpty=%d\n",
+	     req_name, req_mec, flags, stereo, artificial, compressed, dynamic_pty);
+	return rlen;
+}
+
+/* the reply to a request for the message element: Programme Type. Returns its length */
+static int uecp_reply_pty(rds_encoder_t *enc, uint8_t req_mec, uint8_t req_psn, const rds_eon_entry_t *eon, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	uint8_t pty;
+	if (eon) {
+		pty = eon->pty;
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = req_psn;
+	} else {
+		pty = rds_enc_get_pty(enc);
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = UECP_PSN_MAIN;
+	}
+	resp[rlen++] = pty;
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): PTY=%d (%s)%s\n",
+	     req_name, req_mec, pty,
+	     rds_get_pty_name(pty, RDS_IS_RBDS(enc->ecc)),
+	     eon ? " (EON)" : "");
+	return rlen;
+}
+
+/* the reply to a request for the message element: RadioText. Returns its length */
+static int uecp_reply_rt(rds_encoder_t *enc, uint8_t req_mec, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	char rt[65];
+	int i, text_len;
+	rds_enc_get_rt(enc, rt, sizeof(rt));
+	/* Find actual text length (before CR terminators) */
+	text_len = 64;
+	for (i = 0; i < 64; i++) {
+		if (rt[i] == '\r') { text_len = i; break; }
+	}
+	/* UECP RT response: config(1) + text only (no CR padding).
+	 * MEL delimits the field — controller knows length from MEL. */
+	resp[rlen++] = UECP_DSN_CURRENT;
+	resp[rlen++] = UECP_PSN_MAIN;
+	resp[rlen++] = (uint8_t)(text_len + 1); /* MEL: config + text */
+	resp[rlen++] = (uint8_t)(enc->rt_ab & 0x01);
+	if (text_len > 0) {
+		memcpy(resp + rlen, rt, text_len);
+		rlen += text_len;
+	}
+	rt[text_len] = '\0';
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): A/B=%c \"%s\" (%d chars)\n",
+	     req_name, req_mec, enc->rt_ab ? 'B' : 'A', rt, text_len);
+	return rlen;
+}
+
+/* the reply to a request for the message element: Programme Type Name. Returns its length */
+static int uecp_reply_ptyn(rds_encoder_t *enc, uint8_t req_mec, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	char ptyn[9];
+	rds_enc_get_ptyn(enc, ptyn, sizeof(ptyn));
+	resp[rlen++] = UECP_DSN_CURRENT;
+	resp[rlen++] = UECP_PSN_MAIN;
+	memcpy(resp + rlen, ptyn, 8);
+	rlen += 8;
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): \"%s\"\n",
+	     req_name, req_mec, ptyn);
+	return rlen;
+}
+
+/* the reply to a request for the message element: ECC and slow label settings. Returns its length */
+static int uecp_reply_ecc(rds_encoder_t *enc, uint8_t req_mec, const uint8_t *data, uint8_t mel, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	/* IEC 62106-10 A.2.11: request includes variant code (data[3] when mel>=3)
+	 * Reply format matches set: DSN + variant_byte(variant<<4 | data_msb) + data_lsb
+	 * For 8-bit variants (ECC, Language): data_msb=0, data_lsb=value
+	 * For 12-bit variants (TMC, Bcast, EWS): data_msb=high nibble, data_lsb=low byte */
+	uint8_t req_variant = (mel >= 3) ? (data[3] & 0x07) : RDS_1A_VARIANT_ECC;
+	const char *vname = slc_variant_names[req_variant];
+	resp[rlen++] = UECP_DSN_CURRENT;
+	switch (req_variant) {
+	case RDS_1A_VARIANT_ECC: {
+		uint8_t ecc = rds_enc_get_ecc(enc);
+		resp[rlen++] = (RDS_1A_VARIANT_ECC << 4);
+		resp[rlen++] = ecc;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) ECC=0x%02X\n",
+		     req_name, req_mec, req_variant, vname, ecc);
+		break;
+	}
+	case RDS_1A_VARIANT_TMC_ID: {
+		uint16_t tmc = rds_enc_get_tmc_id(enc);
+		resp[rlen++] = (RDS_1A_VARIANT_TMC_ID << 4) | ((tmc >> 8) & 0x0F);
+		resp[rlen++] = tmc & 0xFF;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) TMC=0x%03X\n",
+		     req_name, req_mec, req_variant, vname, tmc);
+		break;
+	}
+	case RDS_1A_VARIANT_LANGUAGE: {
+		uint8_t lang = rds_enc_get_language(enc);
+		resp[rlen++] = (RDS_1A_VARIANT_LANGUAGE << 4);
+		resp[rlen++] = lang;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) LIC=%d\n",
+		     req_name, req_mec, req_variant, vname, lang);
+		break;
+	}
+	case RDS_1A_VARIANT_BCAST: {
+		uint16_t bc = rds_enc_get_slc_broadcaster(enc);
+		resp[rlen++] = (RDS_1A_VARIANT_BCAST << 4) | ((bc >> 8) & 0x0F);
+		resp[rlen++] = bc & 0xFF;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) Bcast=0x%03X\n",
+		     req_name, req_mec, req_variant, vname, bc);
+		break;
+	}
+	case RDS_1A_VARIANT_EWS: {
+		uint16_t ews = rds_enc_get_ews_channel(enc);
+		resp[rlen++] = (RDS_1A_VARIANT_EWS << 4) | ((ews >> 8) & 0x0F);
+		resp[rlen++] = ews & 0xFF;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) EWS=%d\n",
+		     req_name, req_mec, req_variant, vname, ews);
+		break;
+	}
+	default:
+		resp[rlen++] = (req_variant << 4);
+		resp[rlen++] = 0x00;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) data=0\n",
+		     req_name, req_mec, req_variant, vname);
+		break;
+	}
+	return rlen;
+}
+
+/* the reply to a request for the message element: Encoder access right. Returns its length */
+static int uecp_reply_access_right(uint8_t req_mec, const uint8_t *data, uint8_t mel, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	/* IEC 62106-10 A.6.14: reply format = target_MEC + port + enable_bit
+	 * Request: data[2]=target_MEC, data[3]=port */
+	uint8_t target_mec = (mel >= 2) ? data[2] : 0;
+	uint8_t port = (mel >= 3) ? data[3] : 0;
+	resp[rlen++] = target_mec;
+	resp[rlen++] = port;
+	resp[rlen++] = UECP_ACCESS_ENABLED;
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): target=%s (0x%02X) port=%d enabled\n",
+	     req_name, req_mec, uecp_mec_name(target_mec), target_mec, port);
+	return rlen;
+}
+
+/* the reply to a request for the message element: Real time clock for CT. Returns its length */
+static int uecp_reply_rtc(rds_encoder_t *enc, uint8_t req_mec, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	/* Return current (corrected) time + local offset */
+	time_t now = get_time_t() + rds_enc_get_ct_correction(enc);
+	struct tm *t = gmtime(&now);
+	if (t) {
+		resp[rlen++] = (uint8_t)(t->tm_year % 100);  /* year 00-99 */
+		resp[rlen++] = (uint8_t)(t->tm_mon + 1);      /* month 1-12 */
+		resp[rlen++] = (uint8_t)(t->tm_mday);          /* day 1-31 */
+		resp[rlen++] = (uint8_t)(t->tm_hour);           /* hour 0-23 */
+		resp[rlen++] = (uint8_t)(t->tm_min);            /* minute 0-59 */
+		resp[rlen++] = (uint8_t)(t->tm_sec);            /* second 0-59 */
+		resp[rlen++] = 0;                               /* centiseconds */
+		/* LTO: bit 5 = sign, bits 4-0 = magnitude in half-hours */
+		int8_t lto = rds_enc_get_ct_local_offset(enc);
+		if (lto < 0)
+			resp[rlen++] = (uint8_t)(0x20 | ((-lto) & 0x1F));
+		else
+			resp[rlen++] = (uint8_t)(lto & 0x1F);
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): 20%02d-%02d-%02d %02d:%02d:%02d UTC, LTO=%+d half-hours\n",
+		     req_name, req_mec, t->tm_year % 100, t->tm_mon + 1, t->tm_mday,
+		     t->tm_hour, t->tm_min, t->tm_sec, lto);
+	} else {
+		/* gmtime failed — return zeros */
+		memset(resp + rlen, 0, 8);
+		rlen += 8;
+		LOGP(DRADIO, LOGL_ERROR, "UECP: Reply %s (0x%02X): gmtime failed\n",
+		     req_name, req_mec);
+	}
+	return rlen;
+}
+
+/* the reply to a request for the message element: Alternative Frequencies. Returns its length */
+static int uecp_reply_af(rds_encoder_t *enc, uint8_t req_mec, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	/* Return actual AF list from encoder (Method A or B) */
+	uint8_t af_buf[64];
+	const char *af_method;
+	int af_freqs;
+	int af_n = uecp_build_af_codes(enc, af_buf, (int)sizeof(af_buf),
+					&af_method, &af_freqs);
+	resp[rlen++] = UECP_DSN_CURRENT;
+	resp[rlen++] = UECP_PSN_MAIN;
+	if (af_n > 0) {
+		resp[rlen++] = (uint8_t)(af_n + 2); /* MEL: start_loc(2) + codes */
+		resp[rlen++] = 0x00; /* start location high */
+		resp[rlen++] = 0x00; /* start location low */
+		memcpy(resp + rlen, af_buf, af_n);
+		rlen += af_n;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): Method %s, "
+		     "%d codes, %d freqs\n",
+		     req_name, req_mec, af_method, af_n, af_freqs);
+	} else {
+		resp[rlen++] = 0x02; /* MEL: start_loc(2) only */
+		resp[rlen++] = 0x00;
+		resp[rlen++] = 0x00;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): empty list (no AFs)\n",
+		     req_name, req_mec);
+	}
+	return rlen;
+}
+
+/* the reply to a request for the message element: EON Alternative Frequencies. Returns its length */
+static int uecp_reply_eon_af(rds_encoder_t *enc, uint8_t req_mec, uint8_t req_psn, const rds_eon_entry_t *eon, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	resp[rlen++] = UECP_DSN_CURRENT;
+	resp[rlen++] = req_psn;
+	if (eon && (eon->af_count > 0 || eon->mapped_af_count > 0)) {
+		uint8_t units[RDS_EON_AF_DATA_MAX];
+		int n = rds_enc_eon_get_af_data(enc, eon, units, sizeof(units));
+
+		resp[rlen++] = (uint8_t)(n + 3); /* MEL: start_loc(2) + units + terminator */
+		resp[rlen++] = 0x00; /* start location high */
+		resp[rlen++] = 0x00; /* start location low */
+		memcpy(resp + rlen, units, n);
+		rlen += n;
+		resp[rlen++] = 0x00;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): %d EON-AFs, %d mapped for PI=0x%04X\n",
+		     req_name, req_mec, eon->af_count, eon->mapped_af_count, eon->pi);
+	} else {
+		resp[rlen++] = 0x02; /* MEL: start_loc(2) only */
+		resp[rlen++] = 0x00;
+		resp[rlen++] = 0x00;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): empty list (0 EON-AFs)%s\n",
+		     req_name, req_mec,
+		     (req_psn >= 2 && !eon) ? " (no EON entry)" : "");
+	}
+	return rlen;
+}
+
+/* the reply to a request for the message element: Group sequence (data-stream 0). Returns its length */
+static int uecp_reply_group_seq(rds_encoder_t *enc, uint8_t req_mec, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	/* Return current group sequence from scheduler */
+	int i;
+	resp[rlen++] = UECP_DSN_CURRENT;
+	if (enc->group_sched_len > 0) {
+		resp[rlen++] = (uint8_t)enc->group_sched_len;
+		for (i = 0; i < enc->group_sched_len && rlen < UECP_REPLY_MAX - 1; i++)
+			resp[rlen++] = (uint8_t)enc->group_sched_buffer[i];
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): %d groups in sequence\n",
+		     req_name, req_mec, enc->group_sched_len);
+	} else {
+		resp[rlen++] = 0x01; /* MEL: 1 entry */
+		resp[rlen++] = 0x00; /* Group 0A */
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): default (0A only)\n",
+		     req_name, req_mec);
+	}
+	return rlen;
+}
+
+/* the reply to a request for the message element: Group variant code sequence (data-stream 0). Returns its length */
+static int uecp_reply_group_variant(rds_encoder_t *enc, uint8_t req_mec, uint8_t req_psn, const uint8_t *data, uint8_t mel, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	/* Return actual SLC variant sequence for requested group type.
+	 * Group type byte follows DSN+PSN when present:
+	 *   mel=2: data[2]=group_type (no DSN/PSN)
+	 *   mel=3: DSN+PSN only, no group_type → default 1A
+	 *   mel>=4: data[4]=group_type (after DSN+PSN) */
+	uint8_t gt;
+	if (mel >= 4)
+		gt = data[4];		/* after MEC+DSN+PSN */
+	else if (mel >= 3)
+		gt = 0x02;		/* DSN+PSN but no group type → default 1A */
+	else if (mel >= 2)
+		gt = data[2];		/* no DSN/PSN, group type directly */
+	else
+		gt = 0x02;		/* nothing → default 1A */
+	int group_num = (gt >> 1) & 0x0F;
+	int group_ver = gt & 0x01;
+
+	/* SLC variants only apply to Group 1A */
+	if (group_num == 1 && group_ver == 0) {
+		int variants[RDS_1A_VARIANT_MAX];
+		int nv = rds_enc_get_slc_variants(enc, variants, RDS_1A_VARIANT_MAX);
+
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = req_psn;
+		resp[rlen++] = gt;
+		for (int i = 0; i < nv; i++)
+			resp[rlen++] = (uint8_t)variants[i];
+
+		/* Build human-readable log */
+		char vbuf[64];
+		int vpos = 0;
+		for (int i = 0; i < nv && vpos < (int)sizeof(vbuf) - 12; i++) {
+			int v = variants[i];
+			const char *vname = (v >= 0 && v <= 7) ? slc_variant_names[v] : "?";
+			vpos += snprintf(vbuf + vpos, sizeof(vbuf) - vpos,
+					 "%s%d=%s", i ? "," : "", v, vname);
+		}
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): group=1A, %d variants [%s]\n",
+		     req_name, req_mec, nv, vbuf);
+	} else {
+		/* Non-1A groups: no variant sequence */
+		resp[rlen++] = UECP_DSN_CURRENT;
+		resp[rlen++] = req_psn;
+		resp[rlen++] = gt;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): group=%d%c (no variants)\n",
+		     req_name, req_mec, group_num, group_ver ? 'B' : 'A');
+	}
+	return rlen;
+}
+
+/* the reply to a request for the message element: EON enable/disable. Returns its length */
+static int uecp_reply_eon_enable(rds_encoder_t *enc, uint8_t req_mec, uint8_t req_psn, const rds_eon_entry_t *eon, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	/* Build enable flags from actual EON entry content */
+	uint8_t eon_flags = 0;
+	if (eon) {
+		/* Per-entry: use stored flags if set, otherwise build from content */
+		eon_flags = eon->enable_set ? eon->enable_flags
+					      : rds_enc_eon_build_enable_flags(eon);
+	} else if (req_psn <= 1 && enc->eon_tx_count > 0 && enc->eon_enabled) {
+		/* Main PSN: OR all entry flags together */
+		for (int i = 0; i < enc->eon_tx_count; i++) {
+			uint8_t f = enc->eon_tx[i].enable_set
+				  ? enc->eon_tx[i].enable_flags
+				  : rds_enc_eon_build_enable_flags(&enc->eon_tx[i]);
+			eon_flags |= f;
+		}
+	}
+	resp[rlen++] = UECP_DSN_CURRENT;
+	resp[rlen++] = req_psn;
+	resp[rlen++] = eon_flags;
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): flags=0x%02X "
+	     "(PS=%d AF=%d Link=%d PTY=%d PIN=%d Bcast=%d TA=%d)\n",
+	     req_name, req_mec, eon_flags,
+	     !!(eon_flags & RDS_EON_FLAG_PS), !!(eon_flags & RDS_EON_FLAG_AF),
+	     !!(eon_flags & RDS_EON_FLAG_LINK), !!(eon_flags & RDS_EON_FLAG_PTY),
+	     !!(eon_flags & RDS_EON_FLAG_PIN), !!(eon_flags & RDS_EON_FLAG_BCAST),
+	     !!(eon_flags & RDS_EON_FLAG_TA));
+	return rlen;
+}
+
+/* the reply to a request for the message element: Manufacturer/operator specific. Returns its length */
+static int uecp_reply_manufacturer(uint8_t req_mec, uint8_t *resp)
+{
+	const char *req_name = uecp_mec_name(req_mec);
+	int rlen = 0;
+
+	/* Return manufacturer ID + model string */
+	int slen = (int)strlen(UECP_MFR_MODEL);
+	resp[rlen++] = UECP_MFR_ID_HI;
+	resp[rlen++] = UECP_MFR_ID_LO;
+	memcpy(resp + rlen, UECP_MFR_MODEL, slen);
+	rlen += slen;
+	LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): \"%c%c\" \"%s\"\n",
+	     req_name, req_mec, UECP_MFR_ID_HI, UECP_MFR_ID_LO, UECP_MFR_MODEL);
+	return rlen;
+}
+
 static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 {
 	rds_encoder_t *enc = srv->encoder;
-	uint8_t resp[RDS_EON_AF_DATA_MAX + 8];
+	uint8_t resp[UECP_REPLY_MAX];
 	int rlen;
 	uint8_t mel, req_mec, req_psn;
 	const char *req_name;
@@ -1568,187 +2048,30 @@ static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 	rlen = 0;
 
 	switch (req_mec) {
-	case UECP_MEC_PI: {
-		uint16_t pi;
-		if (eon) {
-			pi = eon->pi;
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = req_psn;
-		} else {
-			pi = rds_enc_get_pi(enc);
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = UECP_PSN_MAIN;
-		}
-		resp[rlen++] = (pi >> 8) & 0xFF;
-		resp[rlen++] = pi & 0xFF;
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): PI=0x%04X%s\n",
-		     req_name, req_mec, pi, eon ? " (EON)" : "");
+	case UECP_MEC_PI:
+		rlen = uecp_reply_pi(enc, req_mec, req_psn, eon, resp);
 		break;
-	}
-	case UECP_MEC_PS: {
-		char ps[9];
-		if (eon) {
-			memcpy(ps, eon->ps, 8);
-			ps[8] = '\0';
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = req_psn;
-		} else {
-			rds_enc_get_ps(enc, ps, sizeof(ps));
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = UECP_PSN_MAIN;
-		}
-		memcpy(resp + rlen, ps, 8);
-		rlen += 8;
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): \"%s\"%s\n",
-		     req_name, req_mec, ps, eon ? " (EON)" : "");
+	case UECP_MEC_PS:
+		rlen = uecp_reply_ps(enc, req_mec, req_psn, eon, resp);
 		break;
-	}
-	case UECP_MEC_TP_TA: {
-		int tp, ta;
-		uint8_t flags;
-		if (eon) {
-			tp = eon->tp;
-			ta = eon->ta;
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = req_psn;
-		} else {
-			tp = rds_enc_get_tp(enc);
-			ta = rds_enc_get_ta(enc);
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = UECP_PSN_MAIN;
-		}
-		flags = (uint8_t)((tp << 1) | ta);
-		resp[rlen++] = flags;
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): flags=0x%02X TP=%d TA=%d (%s)%s\n",
-		     req_name, req_mec, flags, tp, ta,
-		     rds_get_tp_ta_description(tp, ta), eon ? " (EON)" : "");
+	case UECP_MEC_TP_TA:
+		rlen = uecp_reply_tp_ta(enc, req_mec, req_psn, eon, resp);
 		break;
-	}
-	case UECP_MEC_DI_PTYI: {
-		int stereo, artificial, compressed, dynamic_pty;
-		uint8_t flags;
-		rds_enc_get_di(enc, &stereo, &artificial, &compressed, &dynamic_pty);
-		flags = (uint8_t)((dynamic_pty << 3) | (compressed << 2) |
-				  (artificial << 1) | stereo);
-		resp[rlen++] = UECP_DSN_CURRENT;
-		resp[rlen++] = UECP_PSN_MAIN;
-		resp[rlen++] = flags;
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): flags=0x%02X "
-		     "stereo=%d art=%d comp=%d dpty=%d\n",
-		     req_name, req_mec, flags, stereo, artificial, compressed, dynamic_pty);
+	case UECP_MEC_DI_PTYI:
+		rlen = uecp_reply_di_ptyi(enc, req_mec, resp);
 		break;
-	}
-	case UECP_MEC_PTY: {
-		uint8_t pty;
-		if (eon) {
-			pty = eon->pty;
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = req_psn;
-		} else {
-			pty = rds_enc_get_pty(enc);
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = UECP_PSN_MAIN;
-		}
-		resp[rlen++] = pty;
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): PTY=%d (%s)%s\n",
-		     req_name, req_mec, pty,
-		     rds_get_pty_name(pty, RDS_IS_RBDS(enc->ecc)),
-		     eon ? " (EON)" : "");
+	case UECP_MEC_PTY:
+		rlen = uecp_reply_pty(enc, req_mec, req_psn, eon, resp);
 		break;
-	}
-	case UECP_MEC_RT: {
-		char rt[65];
-		int i, text_len;
-		rds_enc_get_rt(enc, rt, sizeof(rt));
-		/* Find actual text length (before CR terminators) */
-		text_len = 64;
-		for (i = 0; i < 64; i++) {
-			if (rt[i] == '\r') { text_len = i; break; }
-		}
-		/* UECP RT response: config(1) + text only (no CR padding).
-		 * MEL delimits the field — controller knows length from MEL. */
-		resp[rlen++] = UECP_DSN_CURRENT;
-		resp[rlen++] = UECP_PSN_MAIN;
-		resp[rlen++] = (uint8_t)(text_len + 1); /* MEL: config + text */
-		resp[rlen++] = (uint8_t)(enc->rt_ab & 0x01);
-		if (text_len > 0) {
-			memcpy(resp + rlen, rt, text_len);
-			rlen += text_len;
-		}
-		rt[text_len] = '\0';
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): A/B=%c \"%s\" (%d chars)\n",
-		     req_name, req_mec, enc->rt_ab ? 'B' : 'A', rt, text_len);
+	case UECP_MEC_RT:
+		rlen = uecp_reply_rt(enc, req_mec, resp);
 		break;
-	}
-	case UECP_MEC_PTYN: {
-		char ptyn[9];
-		rds_enc_get_ptyn(enc, ptyn, sizeof(ptyn));
-		resp[rlen++] = UECP_DSN_CURRENT;
-		resp[rlen++] = UECP_PSN_MAIN;
-		memcpy(resp + rlen, ptyn, 8);
-		rlen += 8;
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): \"%s\"\n",
-		     req_name, req_mec, ptyn);
+	case UECP_MEC_PTYN:
+		rlen = uecp_reply_ptyn(enc, req_mec, resp);
 		break;
-	}
-	case UECP_MEC_ECC: {
-		/* IEC 62106-10 A.2.11: request includes variant code (data[3] when mel>=3)
-		 * Reply format matches set: DSN + variant_byte(variant<<4 | data_msb) + data_lsb
-		 * For 8-bit variants (ECC, Language): data_msb=0, data_lsb=value
-		 * For 12-bit variants (TMC, Bcast, EWS): data_msb=high nibble, data_lsb=low byte */
-		uint8_t req_variant = (mel >= 3) ? (data[3] & 0x07) : RDS_1A_VARIANT_ECC;
-		const char *vname = slc_variant_names[req_variant];
-		resp[rlen++] = UECP_DSN_CURRENT;
-		switch (req_variant) {
-		case RDS_1A_VARIANT_ECC: {
-			uint8_t ecc = rds_enc_get_ecc(enc);
-			resp[rlen++] = (RDS_1A_VARIANT_ECC << 4);
-			resp[rlen++] = ecc;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) ECC=0x%02X\n",
-			     req_name, req_mec, req_variant, vname, ecc);
-			break;
-		}
-		case RDS_1A_VARIANT_TMC_ID: {
-			uint16_t tmc = rds_enc_get_tmc_id(enc);
-			resp[rlen++] = (RDS_1A_VARIANT_TMC_ID << 4) | ((tmc >> 8) & 0x0F);
-			resp[rlen++] = tmc & 0xFF;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) TMC=0x%03X\n",
-			     req_name, req_mec, req_variant, vname, tmc);
-			break;
-		}
-		case RDS_1A_VARIANT_LANGUAGE: {
-			uint8_t lang = rds_enc_get_language(enc);
-			resp[rlen++] = (RDS_1A_VARIANT_LANGUAGE << 4);
-			resp[rlen++] = lang;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) LIC=%d\n",
-			     req_name, req_mec, req_variant, vname, lang);
-			break;
-		}
-		case RDS_1A_VARIANT_BCAST: {
-			uint16_t bc = rds_enc_get_slc_broadcaster(enc);
-			resp[rlen++] = (RDS_1A_VARIANT_BCAST << 4) | ((bc >> 8) & 0x0F);
-			resp[rlen++] = bc & 0xFF;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) Bcast=0x%03X\n",
-			     req_name, req_mec, req_variant, vname, bc);
-			break;
-		}
-		case RDS_1A_VARIANT_EWS: {
-			uint16_t ews = rds_enc_get_ews_channel(enc);
-			resp[rlen++] = (RDS_1A_VARIANT_EWS << 4) | ((ews >> 8) & 0x0F);
-			resp[rlen++] = ews & 0xFF;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) EWS=%d\n",
-			     req_name, req_mec, req_variant, vname, ews);
-			break;
-		}
-		default:
-			resp[rlen++] = (req_variant << 4);
-			resp[rlen++] = 0x00;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): variant=%d (%s) data=0\n",
-			     req_name, req_mec, req_variant, vname);
-			break;
-		}
+	case UECP_MEC_ECC:
+		rlen = uecp_reply_ecc(enc, req_mec, data, mel, resp);
 		break;
-	}
 	case UECP_MEC_RDS_ONOFF:
 		resp[rlen++] = UECP_FLAG_ON; /* always on */
 		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): on=%d (always on)\n",
@@ -1784,18 +2107,9 @@ static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): addr=0x%02X\n",
 		     req_name, req_mec, srv->enc_addr);
 		break;
-	case UECP_MEC_ACCESS_RIGHT: {
-		/* IEC 62106-10 A.6.14: reply format = target_MEC + port + enable_bit
-		 * Request: data[2]=target_MEC, data[3]=port */
-		uint8_t target_mec = (mel >= 2) ? data[2] : 0;
-		uint8_t port = (mel >= 3) ? data[3] : 0;
-		resp[rlen++] = target_mec;
-		resp[rlen++] = port;
-		resp[rlen++] = UECP_ACCESS_ENABLED;
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): target=%s (0x%02X) port=%d enabled\n",
-		     req_name, req_mec, uecp_mec_name(target_mec), target_mec, port);
+	case UECP_MEC_ACCESS_RIGHT:
+		rlen = uecp_reply_access_right(req_mec, data, mel, resp);
 		break;
-	}
 	case UECP_MEC_MS: {
 		int ms = rds_enc_get_ms(enc);
 		resp[rlen++] = UECP_DSN_CURRENT;
@@ -1817,86 +2131,14 @@ static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): correction=0 ms (system clock)\n",
 		     req_name, req_mec);
 		break;
-	case UECP_MEC_RTC: {
-		/* Return current (corrected) time + local offset */
-		time_t now = get_time_t() + rds_enc_get_ct_correction(enc);
-		struct tm *t = gmtime(&now);
-		if (t) {
-			resp[rlen++] = (uint8_t)(t->tm_year % 100);  /* year 00-99 */
-			resp[rlen++] = (uint8_t)(t->tm_mon + 1);      /* month 1-12 */
-			resp[rlen++] = (uint8_t)(t->tm_mday);          /* day 1-31 */
-			resp[rlen++] = (uint8_t)(t->tm_hour);           /* hour 0-23 */
-			resp[rlen++] = (uint8_t)(t->tm_min);            /* minute 0-59 */
-			resp[rlen++] = (uint8_t)(t->tm_sec);            /* second 0-59 */
-			resp[rlen++] = 0;                               /* centiseconds */
-			/* LTO: bit 5 = sign, bits 4-0 = magnitude in half-hours */
-			int8_t lto = rds_enc_get_ct_local_offset(enc);
-			if (lto < 0)
-				resp[rlen++] = (uint8_t)(0x20 | ((-lto) & 0x1F));
-			else
-				resp[rlen++] = (uint8_t)(lto & 0x1F);
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): 20%02d-%02d-%02d %02d:%02d:%02d UTC, LTO=%+d half-hours\n",
-			     req_name, req_mec, t->tm_year % 100, t->tm_mon + 1, t->tm_mday,
-			     t->tm_hour, t->tm_min, t->tm_sec, lto);
-		} else {
-			/* gmtime failed — return zeros */
-			memset(resp + rlen, 0, 8);
-			rlen += 8;
-			LOGP(DRADIO, LOGL_ERROR, "UECP: Reply %s (0x%02X): gmtime failed\n",
-			     req_name, req_mec);
-		}
+	case UECP_MEC_RTC:
+		rlen = uecp_reply_rtc(enc, req_mec, resp);
 		break;
-	}
-	case UECP_MEC_AF: {
-		/* Return actual AF list from encoder (Method A or B) */
-		uint8_t af_buf[64];
-		const char *af_method;
-		int af_freqs;
-		int af_n = uecp_build_af_codes(enc, af_buf, (int)sizeof(af_buf),
-						&af_method, &af_freqs);
-		resp[rlen++] = UECP_DSN_CURRENT;
-		resp[rlen++] = UECP_PSN_MAIN;
-		if (af_n > 0) {
-			resp[rlen++] = (uint8_t)(af_n + 2); /* MEL: start_loc(2) + codes */
-			resp[rlen++] = 0x00; /* start location high */
-			resp[rlen++] = 0x00; /* start location low */
-			memcpy(resp + rlen, af_buf, af_n);
-			rlen += af_n;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): Method %s, "
-			     "%d codes, %d freqs\n",
-			     req_name, req_mec, af_method, af_n, af_freqs);
-		} else {
-			resp[rlen++] = 0x02; /* MEL: start_loc(2) only */
-			resp[rlen++] = 0x00;
-			resp[rlen++] = 0x00;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): empty list (no AFs)\n",
-			     req_name, req_mec);
-		}
+	case UECP_MEC_AF:
+		rlen = uecp_reply_af(enc, req_mec, resp);
 		break;
-	}
 	case UECP_MEC_EON_AF:
-		resp[rlen++] = UECP_DSN_CURRENT;
-		resp[rlen++] = req_psn;
-		if (eon && (eon->af_count > 0 || eon->mapped_af_count > 0)) {
-			uint8_t units[RDS_EON_AF_DATA_MAX];
-			int n = rds_enc_eon_get_af_data(enc, eon, units, sizeof(units));
-
-			resp[rlen++] = (uint8_t)(n + 3); /* MEL: start_loc(2) + units + terminator */
-			resp[rlen++] = 0x00; /* start location high */
-			resp[rlen++] = 0x00; /* start location low */
-			memcpy(resp + rlen, units, n);
-			rlen += n;
-			resp[rlen++] = 0x00;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): %d EON-AFs, %d mapped for PI=0x%04X\n",
-			     req_name, req_mec, eon->af_count, eon->mapped_af_count, eon->pi);
-		} else {
-			resp[rlen++] = 0x02; /* MEL: start_loc(2) only */
-			resp[rlen++] = 0x00;
-			resp[rlen++] = 0x00;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): empty list (0 EON-AFs)%s\n",
-			     req_name, req_mec,
-			     (req_psn >= 2 && !eon) ? " (no EON entry)" : "");
-		}
+		rlen = uecp_reply_eon_af(enc, req_mec, req_psn, eon, resp);
 		break;
 	case UECP_MEC_MAKE_PSN_LIST:
 		/* Return current PSN list - single main service */
@@ -1915,113 +2157,18 @@ static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): PSN=%d enabled\n",
 		     req_name, req_mec, UECP_PSN_MAIN);
 		break;
-	case UECP_MEC_GROUP_SEQ: {
-		/* Return current group sequence from scheduler */
-		int i;
-		resp[rlen++] = UECP_DSN_CURRENT;
-		if (enc->group_sched_len > 0) {
-			resp[rlen++] = (uint8_t)enc->group_sched_len;
-			for (i = 0; i < enc->group_sched_len && rlen < (int)sizeof(resp) - 1; i++)
-				resp[rlen++] = (uint8_t)enc->group_sched_buffer[i];
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): %d groups in sequence\n",
-			     req_name, req_mec, enc->group_sched_len);
-		} else {
-			resp[rlen++] = 0x01; /* MEL: 1 entry */
-			resp[rlen++] = 0x00; /* Group 0A */
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): default (0A only)\n",
-			     req_name, req_mec);
-		}
+	case UECP_MEC_GROUP_SEQ:
+		rlen = uecp_reply_group_seq(enc, req_mec, resp);
 		break;
-	}
-	case UECP_MEC_GROUP_VARIANT: {
-		/* Return actual SLC variant sequence for requested group type.
-		 * Group type byte follows DSN+PSN when present:
-		 *   mel=2: data[2]=group_type (no DSN/PSN)
-		 *   mel=3: DSN+PSN only, no group_type → default 1A
-		 *   mel>=4: data[4]=group_type (after DSN+PSN) */
-		uint8_t gt;
-		if (mel >= 4)
-			gt = data[4];		/* after MEC+DSN+PSN */
-		else if (mel >= 3)
-			gt = 0x02;		/* DSN+PSN but no group type → default 1A */
-		else if (mel >= 2)
-			gt = data[2];		/* no DSN/PSN, group type directly */
-		else
-			gt = 0x02;		/* nothing → default 1A */
-		int group_num = (gt >> 1) & 0x0F;
-		int group_ver = gt & 0x01;
-
-		/* SLC variants only apply to Group 1A */
-		if (group_num == 1 && group_ver == 0) {
-			int variants[RDS_1A_VARIANT_MAX];
-			int nv = rds_enc_get_slc_variants(enc, variants, RDS_1A_VARIANT_MAX);
-
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = req_psn;
-			resp[rlen++] = gt;
-			for (int i = 0; i < nv; i++)
-				resp[rlen++] = (uint8_t)variants[i];
-
-			/* Build human-readable log */
-			char vbuf[64];
-			int vpos = 0;
-			for (int i = 0; i < nv && vpos < (int)sizeof(vbuf) - 12; i++) {
-				int v = variants[i];
-				const char *vname = (v >= 0 && v <= 7) ? slc_variant_names[v] : "?";
-				vpos += snprintf(vbuf + vpos, sizeof(vbuf) - vpos,
-						 "%s%d=%s", i ? "," : "", v, vname);
-			}
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): group=1A, %d variants [%s]\n",
-			     req_name, req_mec, nv, vbuf);
-		} else {
-			/* Non-1A groups: no variant sequence */
-			resp[rlen++] = UECP_DSN_CURRENT;
-			resp[rlen++] = req_psn;
-			resp[rlen++] = gt;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): group=%d%c (no variants)\n",
-			     req_name, req_mec, group_num, group_ver ? 'B' : 'A');
-		}
+	case UECP_MEC_GROUP_VARIANT:
+		rlen = uecp_reply_group_variant(enc, req_mec, req_psn, data, mel, resp);
 		break;
-	}
-	case UECP_MEC_EON_ENABLE: {
-		/* Build enable flags from actual EON entry content */
-		uint8_t eon_flags = 0;
-		if (eon) {
-			/* Per-entry: use stored flags if set, otherwise build from content */
-			eon_flags = eon->enable_set ? eon->enable_flags
-						      : rds_enc_eon_build_enable_flags(eon);
-		} else if (req_psn <= 1 && enc->eon_tx_count > 0 && enc->eon_enabled) {
-			/* Main PSN: OR all entry flags together */
-			for (int i = 0; i < enc->eon_tx_count; i++) {
-				uint8_t f = enc->eon_tx[i].enable_set
-					  ? enc->eon_tx[i].enable_flags
-					  : rds_enc_eon_build_enable_flags(&enc->eon_tx[i]);
-				eon_flags |= f;
-			}
-		}
-		resp[rlen++] = UECP_DSN_CURRENT;
-		resp[rlen++] = req_psn;
-		resp[rlen++] = eon_flags;
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): flags=0x%02X "
-		     "(PS=%d AF=%d Link=%d PTY=%d PIN=%d Bcast=%d TA=%d)\n",
-		     req_name, req_mec, eon_flags,
-		     !!(eon_flags & RDS_EON_FLAG_PS), !!(eon_flags & RDS_EON_FLAG_AF),
-		     !!(eon_flags & RDS_EON_FLAG_LINK), !!(eon_flags & RDS_EON_FLAG_PTY),
-		     !!(eon_flags & RDS_EON_FLAG_PIN), !!(eon_flags & RDS_EON_FLAG_BCAST),
-		     !!(eon_flags & RDS_EON_FLAG_TA));
+	case UECP_MEC_EON_ENABLE:
+		rlen = uecp_reply_eon_enable(enc, req_mec, req_psn, eon, resp);
 		break;
-	}
-	case UECP_MEC_MANUFACTURER: {
-		/* Return manufacturer ID + model string */
-		int slen = (int)strlen(UECP_MFR_MODEL);
-		resp[rlen++] = UECP_MFR_ID_HI;
-		resp[rlen++] = UECP_MFR_ID_LO;
-		memcpy(resp + rlen, UECP_MFR_MODEL, slen);
-		rlen += slen;
-		LOGP(DRADIO, LOGL_INFO, "UECP: Reply %s (0x%02X): \"%c%c\" \"%s\"\n",
-		     req_name, req_mec, UECP_MFR_ID_HI, UECP_MFR_ID_LO, UECP_MFR_MODEL);
+	case UECP_MEC_MANUFACTURER:
+		rlen = uecp_reply_manufacturer(req_mec, resp);
 		break;
-	}
 	default:
 		LOGP(DRADIO, LOGL_NOTICE, "UECP: Request for unsupported %s (0x%02X)\n", req_name, req_mec);
 		return;
