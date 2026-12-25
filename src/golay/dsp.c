@@ -959,43 +959,46 @@ static int rx_start_polarity(gsc_t *gsc)
 	return 0;
 }
 
-/* Whether a new preamble came while data was expected: PREAMBLE_LOCK_THRESHOLD of its words. What was received before it is
- * decoded, then the receiver goes on with the new preamble. */
+/* Whether a new preamble came while data was expected: the same word 3 times, 46 bits apart, ending at this bit. What was
+ * received before it is decoded, then the receiver goes on with the new preamble. */
 static int rx_data_preamble(gsc_t *gsc, uint8_t bit)
 {
-	int idx, inverted, bits;
+	int idx, inverted, bits, hit = -1;
 	uint16_t value;
 	gsc_rx_msg_t msg;
 
-	gsc->rx_shift[gsc->rx_shift_count++] = bit;
-	if (gsc->rx_shift_count < 46)
-		return 0;
-	gsc->rx_shift_count = 0;
-
-	idx = rx_preamble_word(gsc->rx_shift, &inverted, &value);
-	if (idx < 0) {
-		gsc->rx_data_preamble_count = 0;
-		return 0;
+	if (gsc->rx_shift_count == 0) {
+		memset(gsc->rx_data_hits, -1, sizeof(gsc->rx_data_hits));
+		gsc->rx_data_hit_pos = 0;
 	}
-	if (idx != gsc->rx_data_preamble_idx) {
-		gsc->rx_data_preamble_idx = idx;
-		gsc->rx_data_preamble_inv = inverted;
-		gsc->rx_data_preamble_count = 0;
-	}
-	if (++gsc->rx_data_preamble_count < PREAMBLE_LOCK_THRESHOLD)
-		return 0;
+	if (gsc->rx_shift_count == 46)
+		memmove(gsc->rx_shift, gsc->rx_shift + 1, 45);
+	else
+		gsc->rx_shift_count++;
+	gsc->rx_shift[gsc->rx_shift_count - 1] = bit;
 
-	bits = gsc->rx_bit_num - gsc->rx_data_preamble_count * 46;
+	if (gsc->rx_shift_count == 46) {
+		idx = rx_preamble_word(gsc->rx_shift, &inverted, &value);
+		if (idx >= 0)
+			hit = idx * 2 + inverted;
+	}
+	gsc->rx_data_hit_pos = (gsc->rx_data_hit_pos + 1) % 93;
+	gsc->rx_data_hits[gsc->rx_data_hit_pos] = hit;
+	if (hit < 0 || gsc->rx_data_hits[(gsc->rx_data_hit_pos + 93 - 46) % 93] != hit || gsc->rx_data_hits[(gsc->rx_data_hit_pos + 93 - 92) % 93] != hit)
+		return 0;
+	idx = hit >> 1;
+	inverted = hit & 1;
+
+	bits = gsc->rx_bit_num - PREAMBLE_LOCK_THRESHOLD * 46;
 	LOGP_CHAN(DDSP, LOGL_INFO, "RX: new preamble (index %d, %s) confirmed during DATA (%d matches), force-decoding old batch (%d bits).\n",
-		idx, gsc->rx_data_preamble_inv ? "inverted" : "normal", gsc->rx_data_preamble_count, bits);
+		idx, inverted ? "inverted" : "normal", PREAMBLE_LOCK_THRESHOLD, bits);
 	/* start code and address */
 	if (bits >= 2 * 121) {
 		gsc->rx_bit_num = bits;
 		if (decode_batch(gsc, &msg, 1) == 0)
 			rx_report(gsc, &msg);
 	}
-	rx_enter_preamble(gsc, idx, gsc->rx_data_preamble_inv, gsc->rx_data_preamble_count, gsc->rx_shift);
-	gsc->rx_data_preamble_count = 0;
+	rx_enter_preamble(gsc, idx, inverted, PREAMBLE_LOCK_THRESHOLD, gsc->rx_shift);
 	return 1;
 }
 

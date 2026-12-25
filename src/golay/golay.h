@@ -235,11 +235,8 @@ typedef struct gsc {
 	int			rx_shift_count;		/* total bits shifted in (saturates at 46) */
 	int			rx_no_transition;	/* consecutive same-value bits (end-of-TX detect) */
 
-	/* Preamble-during-DATA tracking: require multiple consecutive
-	 * matches before interrupting an active decode. */
-	int			rx_data_preamble_idx;	/* candidate preamble index */
-	int			rx_data_preamble_inv;	/* candidate polarity */
-	int			rx_data_preamble_count;	/* consecutive matches */
+	int8_t			rx_data_hits[93];	/* preamble word that ended at each of the last 93 bits while data is expected (index * 2 + inverted, -1 = none), a ring */
+	int			rx_data_hit_pos;	/* newest entry of rx_data_hits */
 
 	/* RX preamble confirmation phase:
 	 * After the first preamble hit in RX_IDLE, we enter RX_PREAMBLE
