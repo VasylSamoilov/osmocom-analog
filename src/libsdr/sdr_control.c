@@ -859,6 +859,7 @@ static void clock_get_status(void __attribute__((unused)) *obj, void *status)
 {
 	sdr_clock_status_t *s = status;
 
+	sdr_clock_poll();
 	if (sdr_clock_status(s) < 0) {
 		s->ref_locked = s->gps_locked = -1;
 		s->temperature = NAN;
