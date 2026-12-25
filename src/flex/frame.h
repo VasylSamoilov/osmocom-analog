@@ -112,14 +112,6 @@ static inline int flex_subframe_words(int num_transmissions)
 	}
 }
 
-/* Compute the word offset within the full 88-word frame for a given
- * subframe index.  For 3x, the last subframe has an extra idle word
- * appended (87 + 1 = 88). */
-static inline int flex_subframe_offset(int num_transmissions, int subframe_index)
-{
-	return subframe_index * flex_subframe_words(num_transmissions);
-}
-
 /* ===== Multi-Message Frame Packing Constants =====
  *
  * Limits and intervals for the multi-message scheduler that collects

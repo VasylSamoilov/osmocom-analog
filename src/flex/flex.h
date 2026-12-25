@@ -306,10 +306,6 @@ typedef struct flex_tx_polarity {
 		int		active;
 	} header_n[FLEX_HEADER_N_SLOTS];
 
-	/* In-flight fragment tracking */
-	flex_inflight_frag_t	inflight[FLEX_MAX_INFLIGHT];
-	int			n_inflight;
-
 	/* BIW carousel state: per-phase rotation tracking */
 	flex_biw_carousel_t	biw_carousel[FLEX_MAX_PHASES];
 

@@ -54,10 +54,7 @@ int flex_scheduler_init(struct flex *flex)
 		flex->tx_pol[pol].msg_list = NULL;
 		flex->tx_pol[pol].msg_count = 0;
 		flex->tx_pol[pol].frag_retrieval_seq = 0;
-		flex->tx_pol[pol].n_inflight = 0;
 		flex->tx_pol[pol].last_abs_frame = 0;
-		memset(flex->tx_pol[pol].inflight, 0,
-		       sizeof(flex->tx_pol[pol].inflight));
 		memset(flex->tx_pol[pol].tx_temp, 0,
 		       sizeof(flex->tx_pol[pol].tx_temp));
 

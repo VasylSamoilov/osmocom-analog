@@ -3127,22 +3127,10 @@ void flex_dump_scheduler(flex_t *flex)
 	/* Per-polarity state */
 	for (pi = 0; pi < FLEX_TX_POLARITIES; pi++) {
 		const flex_tx_polarity_t *pol = &flex->tx_pol[pi];
-		fprintf(stderr, "  Polarity %s: msg_count=%d inflight=%d last_abs_frame=%u\n",
+		fprintf(stderr, "  Polarity %s: msg_count=%d last_abs_frame=%u\n",
 			pi == 0 ? "NORMAL" : "INVERTED",
-			pol->msg_count, pol->n_inflight,
+			pol->msg_count,
 			pol->last_abs_frame);
-		if (pol->n_inflight > 0) {
-			int ii;
-			for (ii = 0; ii < pol->n_inflight; ii++) {
-				const flex_inflight_frag_t *inf = &pol->inflight[ii];
-				fprintf(stderr, "    inflight[%d]: cap=%" PRIu64
-					" frags=%d/%d ret=%u first_sent=%u last_sent=%u\n",
-					ii, inf->capcode,
-					inf->last_sent_idx + 1, inf->total_fragments,
-					inf->retrieval_num,
-					inf->first_sent_abs, inf->last_sent_abs);
-			}
-		}
 	}
 
 	/* Queue contents */
