@@ -10550,13 +10550,237 @@ static void rds_check_station(rds_decoder_t *rds)
 	}
 }
 
+/* groups 0A and 0B, block D: two characters of the programme service name */
+static void rds_group0_ps(rds_decoder_t *rds, int version, int tp, int pty)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b4 = rds->blocks[3];
+	int ta = (b2 & RDS_0A_TA_MASK) >> RDS_0A_TA_BIT;
+	int ms = (b2 & RDS_0A_MS_MASK) >> RDS_0A_MS_BIT;
+	int di = (b2 & RDS_0A_DI_MASK) >> RDS_0A_DI_BIT;
+	int seg = b2 & RDS_0A_SEG_MASK;
+
+	uint8_t c0 = (b4 >> 8) & 0xFF;
+	uint8_t c1 = b4 & 0xFF;
+
+	/* Detect partial PS update: segment chars differ from previous */
+	if (rds->ps_prev[seg*2] != (char)c0 || rds->ps_prev[seg*2+1] != (char)c1) {
+		if (rds->verbose) {
+			/* Show full PS string with this segment updated */
+			char ps_tmp[9];
+			char ps_display[64];
+			memcpy(ps_tmp, rds->ps_prev, 9);
+			ps_tmp[seg*2] = c0;
+			ps_tmp[seg*2+1] = c1;
+			ps_tmp[8] = '\0';
+			rds_text_to_display((uint8_t *)ps_tmp, 8, ps_display, sizeof(ps_display));
+			LOGP(DRADIO, LOGL_NOTICE, "RDS PS[%d] update: \"%s\"\n",
+			     seg, ps_display);
+		}
+		rds->ps_prev[seg*2] = c0;
+		rds->ps_prev[seg*2+1] = c1;
+	}
+
+	/* a name has the segments of one station */
+	if (rds->ps_pi != rds->pi) {
+		rds->ps_pi = rds->pi;
+		rds->ps_segments = 0;
+	}
+	rds->ps[seg*2] = c0;
+	rds->ps[seg*2+1] = c1;
+	rds->ps_status[seg*2] = rds->block_status[3];
+	rds->ps_status[seg*2+1] = rds->block_status[3];
+	rds->ps_segments |= (1 << seg);
+
+	/* On full decode (all 4 segments received), compare against previous successful full decode */
+	if (rds->ps_segments == 0x0F) {
+		rds->ps[8] = '\0';
+		rds->ps_successful_pi = rds->pi;
+		if (memcmp(rds->ps, rds->ps_prev_successful, 8) != 0) {
+			rds->ps_changes++;
+			rds_changed(rds, RDS_CHANGE_PS);
+			memcpy(rds->ps_prev_successful, rds->ps, 9);
+			memcpy(rds->ps_prev, rds->ps, 9);
+		}
+		/* Log complete DI summary once we have all segments
+		 * DI flag names from rds_tables.h: d0=dynamic_pty, d1=compressed, 
+		 * d2=artificial_head, d3=stereo (mapped to segments 3,2,1,0) */
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 0%c: Decoder Info: %s=%s, %s=%s, %s=%s, %s=%s\n",
+			     version ? 'B' : 'A',
+			     rds_get_di_name(3), rds_get_di_value_name(3, rds->di_stereo),
+			     rds_get_di_name(2), rds_get_di_value_name(2, rds->di_artificial_head),
+			     rds_get_di_name(1), rds_get_di_value_name(1, rds->di_compressed),
+			     rds_get_di_name(0), rds_get_di_value_name(0, rds->di_dynamic_pty));
+		/* Reset segments so next full decode requires all 4 fresh */
+		rds->ps_segments = 0;
+	}
+
+	/* Verbose: Log Group 0 basic tuning info and PS segment
+	 * DI segment mapping: seg 0->d3, seg 1->d2, seg 2->d1, seg 3->d0 */
+	if (rds->verbose)
+		LOGP(DRADIO, LOGL_INFO, "RDS 0%c: PTY=%d (%s), TP=%d, TA=%d (%s), "
+		     "M/S=%s, %s=%s, PS[%d]=\"%c%c\"\n",
+		     version ? 'B' : 'A', pty, rds_get_pty_name(pty, rds->force_rbds || RDS_IS_RBDS(rds->ecc)),
+		     tp, ta, rds_get_tp_ta_description(tp, ta),
+		     rds_get_ms_name(ms),
+		     rds_get_di_name(seg), rds_get_di_value_name(seg, di),
+		     seg,
+		     (rds->ps[seg*2] >= 0x20 && rds->ps[seg*2] <= 0x7E) ? rds->ps[seg*2] : '.',
+		     (rds->ps[seg*2+1] >= 0x20 && rds->ps[seg*2+1] <= 0x7E) ? rds->ps[seg*2+1] : '.');
+}
+
+/* group 0A, block C: two codes of the list of alternative frequencies */
+static void rds_0a_af(rds_decoder_t *rds)
+{
+	uint16_t b3 = rds->blocks[2];
+
+	rds_af_method_a_dec_t *afd = &rds->af_method_a_dec;
+
+	/* PI-change detection: clear list if PI changed */
+	if (rds->pi != afd->pi) {
+		if (afd->pi != 0 && rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 0A: PI changed %04X -> %04X, clearing AF list\n",
+			     afd->pi, rds->pi);
+		memset(afd, 0, sizeof(*afd));
+		afd->pi = rds->pi;
+	}
+
+	/* Only process if Block C was decoded OK or corrected */
+	uint8_t block_status = rds->block_status[2];
+	if (block_status <= RDS_STATUS_CORRECTED && rds->pi != 0) {
+		uint8_t codes[2];
+		codes[0] = (b3 >> 8) & 0xFF;
+		codes[1] = b3 & 0xFF;
+
+		int start_idx = 0;
+
+		/* Check for Count Code (Start of new list) */
+		if (codes[0] >= 224 && codes[0] <= 249) {
+			afd->expected_count = codes[0] - 224;
+			afd->received_count = 0;
+			afd->complete = 0;
+			afd->lf_mf_follows = 0;
+			memset(afd->freq, 0, sizeof(afd->freq));
+			memset(afd->type, 0, sizeof(afd->type));
+			memset(afd->status, RDS_STATUS_NONE, sizeof(afd->status));
+
+			/* Also init collector for Method B detection */
+			rds_af_collector_t *col = &rds->af_collector;
+			col->pi = rds->pi;
+			col->expected_count = codes[0] - 224;
+			col->received_pairs = 1;
+			col->tuning_freq = RDS_AF_FM_BASE + codes[1];
+			col->header_received = 1;
+			col->codes[0] = codes[0];
+			col->codes[1] = codes[1];
+			col->status[0] = block_status;
+			col->status[1] = block_status;
+
+			/* Log count code - special case for 224 (no AF) */
+		if (afd->expected_count == 0) {
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 0A: AF code 224 (No AF exists)\n");
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 0A: No AF (count 0)\n");
+		} else if (rds->debug) {
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 0A: AF list start, expecting %d frequencies\n",
+			     afd->expected_count);
+		}
+
+			/* Count code consumes first byte */
+			start_idx = 1;
+		} else if (rds->af_collector.header_received) {
+			/* Store pair in collector for Method B analysis */
+			rds_af_collector_t *col = &rds->af_collector;
+			if (col->received_pairs < 26) {
+				int idx = col->received_pairs * 2;
+				col->codes[idx] = codes[0];
+				col->codes[idx + 1] = codes[1];
+				col->status[idx] = block_status;
+				col->status[idx + 1] = block_status;
+				col->received_pairs++;
+			}
+		}
+
+		/* Process 1 or 2 items based on start_idx */
+		int is_us = rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc);
+
+		for (int i = start_idx; i < 2; i++) {
+			uint8_t code = codes[i];
+
+			if (afd->lf_mf_follows) {
+				/* Previous byte was 250 -> this is LF/MF code */
+				uint16_t freq_khz = 0;
+				rds_af_freq_type_t ftype = RDS_AF_FREQ_MF;
+
+				if (code >= 1 && code <= 15) {
+					/* LF: 153-279 kHz */
+					freq_khz = 144 + code * 9;
+					ftype = RDS_AF_FREQ_LF;
+				} else if (code >= 16 && code <= 135) {
+					/* MF: 531-1602 kHz (RDS) or 540-1700 kHz (RBDS) */
+					if (is_us)
+						freq_khz = 540 + (code - 17) * 10;
+					else
+						freq_khz = 531 + (code - 16) * 9;
+					ftype = RDS_AF_FREQ_MF;
+				}
+
+				if (freq_khz && afd->received_count < RDS_AF_MAX_METHOD_A && 
+				    afd->received_count < afd->expected_count) {
+					afd->freq[afd->received_count] = freq_khz;
+					afd->type[afd->received_count] = ftype;
+					afd->status[afd->received_count] = block_status;
+					afd->received_count++;
+
+					if (rds->verbose)
+						LOGP(DRADIO, LOGL_INFO, "RDS 0A: %s AF %d kHz\n",
+						     ftype == RDS_AF_FREQ_LF ? "LF" : "MF", freq_khz);
+				}
+				afd->lf_mf_follows = 0;
+
+			} else if (code == RDS_AF_LF_MF_FOLLOWS) {
+				/* Marker (250) -> next code is LF/MF */
+				afd->lf_mf_follows = 1;
+
+			} else if (RDS_VALID_AF_CODE(code)) {
+				/* VHF Frequency (1-204) */
+				if (afd->received_count < RDS_AF_MAX_METHOD_A && 
+				    afd->received_count < afd->expected_count) {
+					afd->freq[afd->received_count] = RDS_AF_FM_BASE + code;
+					afd->type[afd->received_count] = RDS_AF_FREQ_VHF;
+					afd->status[afd->received_count] = block_status;
+					afd->received_count++;
+				}
+			} else {
+				/* Log reserved/invalid AF codes per IEC 62106 Table 11 */
+				if (code == 0) {
+					if (rds->verbose)
+						LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code 0 (not to be used)\n");
+				} else if (code >= RDS_AF_RESERVED1_MIN && code <= RDS_AF_RESERVED1_MAX) {
+					if (rds->verbose)
+						LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code %d (reserved 206-223)\n", code);
+				} else if (code >= RDS_AF_RESERVED2_MIN) {
+					if (rds->verbose)
+						LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code %d (reserved 251-255)\n", code);
+				}
+			}
+		}
+
+		/* Check completion */
+		if (afd->received_count >= afd->expected_count && afd->expected_count > 0) {
+			/* Analyze collected data for Method B pattern */
+			rds_af_decode_complete(rds);
+		}
+	}
+}
+
 /* groups 0A and 0B: basic tuning and switching information */
 static void rds_group_basic_tuning(rds_decoder_t *rds, int version, int tp, int pty)
 {
 	uint16_t pi = rds->blocks[0];
 	uint16_t b2 = rds->blocks[1];
-	uint16_t b3 = rds->blocks[2];
-	uint16_t b4 = rds->blocks[3];
 
 	/* Group 0A/0B - see RDS_0A_* macros in rds.h */
 	int ta = (b2 & RDS_0A_TA_MASK) >> RDS_0A_TA_BIT;
@@ -10586,147 +10810,8 @@ static void rds_group_basic_tuning(rds_decoder_t *rds, int version, int tp, int 
 	 * PI-change detection: clear AF list when station changes.
 	 * Only update slots when Block C is valid/corrected.
 	 * ============================================================ */
-	if (version == 0 && (rds->group_mask & (1<<2))) {
-		rds_af_method_a_dec_t *afd = &rds->af_method_a_dec;
-		
-		/* PI-change detection: clear list if PI changed */
-		if (rds->pi != afd->pi) {
-			if (afd->pi != 0 && rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 0A: PI changed %04X -> %04X, clearing AF list\n",
-				     afd->pi, rds->pi);
-			memset(afd, 0, sizeof(*afd));
-			afd->pi = rds->pi;
-		}
-		
-		/* Only process if Block C was decoded OK or corrected */
-		uint8_t block_status = rds->block_status[2];
-		if (block_status <= RDS_STATUS_CORRECTED && rds->pi != 0) {
-			uint8_t codes[2];
-			codes[0] = (b3 >> 8) & 0xFF;
-			codes[1] = b3 & 0xFF;
-			
-			int start_idx = 0;
-			
-			/* Check for Count Code (Start of new list) */
-			if (codes[0] >= 224 && codes[0] <= 249) {
-				afd->expected_count = codes[0] - 224;
-				afd->received_count = 0;
-				afd->complete = 0;
-				afd->lf_mf_follows = 0;
-				memset(afd->freq, 0, sizeof(afd->freq));
-				memset(afd->type, 0, sizeof(afd->type));
-				memset(afd->status, RDS_STATUS_NONE, sizeof(afd->status));
-				
-				/* Also init collector for Method B detection */
-				rds_af_collector_t *col = &rds->af_collector;
-				col->pi = rds->pi;
-				col->expected_count = codes[0] - 224;
-				col->received_pairs = 1;
-				col->tuning_freq = RDS_AF_FM_BASE + codes[1];
-				col->header_received = 1;
-				col->codes[0] = codes[0];
-				col->codes[1] = codes[1];
-				col->status[0] = block_status;
-				col->status[1] = block_status;
-				
-				/* Log count code - special case for 224 (no AF) */
-			if (afd->expected_count == 0) {
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 0A: AF code 224 (No AF exists)\n");
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 0A: No AF (count 0)\n");
-			} else if (rds->debug) {
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 0A: AF list start, expecting %d frequencies\n",
-				     afd->expected_count);
-			}
-				
-				/* Count code consumes first byte */
-				start_idx = 1;
-			} else if (rds->af_collector.header_received) {
-				/* Store pair in collector for Method B analysis */
-				rds_af_collector_t *col = &rds->af_collector;
-				if (col->received_pairs < 26) {
-					int idx = col->received_pairs * 2;
-					col->codes[idx] = codes[0];
-					col->codes[idx + 1] = codes[1];
-					col->status[idx] = block_status;
-					col->status[idx + 1] = block_status;
-					col->received_pairs++;
-				}
-			}
-			
-			/* Process 1 or 2 items based on start_idx */
-			int is_us = rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc);
-			
-			for (int i = start_idx; i < 2; i++) {
-				uint8_t code = codes[i];
-				
-				if (afd->lf_mf_follows) {
-					/* Previous byte was 250 -> this is LF/MF code */
-					uint16_t freq_khz = 0;
-					rds_af_freq_type_t ftype = RDS_AF_FREQ_MF;
-					
-					if (code >= 1 && code <= 15) {
-						/* LF: 153-279 kHz */
-						freq_khz = 144 + code * 9;
-						ftype = RDS_AF_FREQ_LF;
-					} else if (code >= 16 && code <= 135) {
-						/* MF: 531-1602 kHz (RDS) or 540-1700 kHz (RBDS) */
-						if (is_us)
-							freq_khz = 540 + (code - 17) * 10;
-						else
-							freq_khz = 531 + (code - 16) * 9;
-						ftype = RDS_AF_FREQ_MF;
-					}
-					
-					if (freq_khz && afd->received_count < RDS_AF_MAX_METHOD_A && 
-					    afd->received_count < afd->expected_count) {
-						afd->freq[afd->received_count] = freq_khz;
-						afd->type[afd->received_count] = ftype;
-						afd->status[afd->received_count] = block_status;
-						afd->received_count++;
-						
-						if (rds->verbose)
-							LOGP(DRADIO, LOGL_INFO, "RDS 0A: %s AF %d kHz\n",
-							     ftype == RDS_AF_FREQ_LF ? "LF" : "MF", freq_khz);
-					}
-					afd->lf_mf_follows = 0;
-					
-				} else if (code == RDS_AF_LF_MF_FOLLOWS) {
-					/* Marker (250) -> next code is LF/MF */
-					afd->lf_mf_follows = 1;
-					
-				} else if (RDS_VALID_AF_CODE(code)) {
-					/* VHF Frequency (1-204) */
-					if (afd->received_count < RDS_AF_MAX_METHOD_A && 
-					    afd->received_count < afd->expected_count) {
-						afd->freq[afd->received_count] = RDS_AF_FM_BASE + code;
-						afd->type[afd->received_count] = RDS_AF_FREQ_VHF;
-						afd->status[afd->received_count] = block_status;
-						afd->received_count++;
-					}
-				} else {
-					/* Log reserved/invalid AF codes per IEC 62106 Table 11 */
-					if (code == 0) {
-						if (rds->verbose)
-							LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code 0 (not to be used)\n");
-					} else if (code >= RDS_AF_RESERVED1_MIN && code <= RDS_AF_RESERVED1_MAX) {
-						if (rds->verbose)
-							LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code %d (reserved 206-223)\n", code);
-					} else if (code >= RDS_AF_RESERVED2_MIN) {
-						if (rds->verbose)
-							LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code %d (reserved 251-255)\n", code);
-					}
-				}
-			}
-			
-			/* Check completion */
-			if (afd->received_count >= afd->expected_count && afd->expected_count > 0) {
-				/* Analyze collected data for Method B pattern */
-				rds_af_decode_complete(rds);
-			}
-		}
-	}
+	if (version == 0 && (rds->group_mask & (1<<2)))
+		rds_0a_af(rds);
 	
 
 	
@@ -10736,76 +10821,8 @@ static void rds_group_basic_tuning(rds_decoder_t *rds, int version, int tp, int 
 		     version ? 'B' : 'A', pi, pty, tp, ta, ms ? 'M' : 'S', seg, di, seg);
 	
 	/* Only update PS if block D is valid (in group_mask) */
-	if (rds->group_mask & (1<<3)) {
-		uint8_t c0 = (b4 >> 8) & 0xFF;
-		uint8_t c1 = b4 & 0xFF;
-
-		/* Detect partial PS update: segment chars differ from previous */
-		if (rds->ps_prev[seg*2] != (char)c0 || rds->ps_prev[seg*2+1] != (char)c1) {
-			if (rds->verbose) {
-				/* Show full PS string with this segment updated */
-				char ps_tmp[9];
-				char ps_display[64];
-				memcpy(ps_tmp, rds->ps_prev, 9);
-				ps_tmp[seg*2] = c0;
-				ps_tmp[seg*2+1] = c1;
-				ps_tmp[8] = '\0';
-				rds_text_to_display((uint8_t *)ps_tmp, 8, ps_display, sizeof(ps_display));
-				LOGP(DRADIO, LOGL_NOTICE, "RDS PS[%d] update: \"%s\"\n",
-				     seg, ps_display);
-			}
-			rds->ps_prev[seg*2] = c0;
-			rds->ps_prev[seg*2+1] = c1;
-		}
-
-		/* a name has the segments of one station */
-		if (rds->ps_pi != rds->pi) {
-			rds->ps_pi = rds->pi;
-			rds->ps_segments = 0;
-		}
-		rds->ps[seg*2] = c0;
-		rds->ps[seg*2+1] = c1;
-		rds->ps_status[seg*2] = rds->block_status[3];
-		rds->ps_status[seg*2+1] = rds->block_status[3];
-		rds->ps_segments |= (1 << seg);
-
-		/* On full decode (all 4 segments received), compare against previous successful full decode */
-		if (rds->ps_segments == 0x0F) {
-			rds->ps[8] = '\0';
-			rds->ps_successful_pi = rds->pi;
-			if (memcmp(rds->ps, rds->ps_prev_successful, 8) != 0) {
-				rds->ps_changes++;
-				rds_changed(rds, RDS_CHANGE_PS);
-				memcpy(rds->ps_prev_successful, rds->ps, 9);
-				memcpy(rds->ps_prev, rds->ps, 9);
-			}
-			/* Log complete DI summary once we have all segments
-			 * DI flag names from rds_tables.h: d0=dynamic_pty, d1=compressed, 
-			 * d2=artificial_head, d3=stereo (mapped to segments 3,2,1,0) */
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 0%c: Decoder Info: %s=%s, %s=%s, %s=%s, %s=%s\n",
-				     version ? 'B' : 'A',
-				     rds_get_di_name(3), rds_get_di_value_name(3, rds->di_stereo),
-				     rds_get_di_name(2), rds_get_di_value_name(2, rds->di_artificial_head),
-				     rds_get_di_name(1), rds_get_di_value_name(1, rds->di_compressed),
-				     rds_get_di_name(0), rds_get_di_value_name(0, rds->di_dynamic_pty));
-			/* Reset segments so next full decode requires all 4 fresh */
-			rds->ps_segments = 0;
-		}
-		
-		/* Verbose: Log Group 0 basic tuning info and PS segment
-		 * DI segment mapping: seg 0->d3, seg 1->d2, seg 2->d1, seg 3->d0 */
-		if (rds->verbose)
-			LOGP(DRADIO, LOGL_INFO, "RDS 0%c: PTY=%d (%s), TP=%d, TA=%d (%s), "
-			     "M/S=%s, %s=%s, PS[%d]=\"%c%c\"\n",
-			     version ? 'B' : 'A', pty, rds_get_pty_name(pty, rds->force_rbds || RDS_IS_RBDS(rds->ecc)),
-			     tp, ta, rds_get_tp_ta_description(tp, ta),
-			     rds_get_ms_name(ms),
-			     rds_get_di_name(seg), rds_get_di_value_name(seg, di),
-			     seg,
-			     (rds->ps[seg*2] >= 0x20 && rds->ps[seg*2] <= 0x7E) ? rds->ps[seg*2] : '.',
-			     (rds->ps[seg*2+1] >= 0x20 && rds->ps[seg*2+1] <= 0x7E) ? rds->ps[seg*2+1] : '.');
-	}
+	if (rds->group_mask & (1<<3))
+		rds_group0_ps(rds, version, tp, pty);
 }
 
 /* group 1A, block C: linkage actuator and the slow labelling code of the variant */
