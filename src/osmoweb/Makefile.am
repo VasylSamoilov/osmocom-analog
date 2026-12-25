@@ -52,6 +52,8 @@ dist_www_DATA = \
 	www/radios.js \
 	www/check.js \
 	www/use.js \
+	www/radio.js \
+	www/pager.js \
 	www/overview.js \
 	www/values.js \
 	www/start.js

@@ -18,6 +18,8 @@ without it.
 | 1 Radios | the devices that are found, and those added by hand (UHD, RTL-SDR, SoapySDR, IQ file); name, sample rate, gains, antennas, ppm and more options of each, as the programs take them. An empty field leaves the choice to the device and the program. |
 | 2 Check | starts a receiver that only measures (`osmo-sdr-backend`) on a radio, or looks at the radio of a running program: spectrum, levels, counters, clock, DC; settings and actions of the `sdr` components; clock calibration with `recalibrate`. |
 | 3 Use | what runs on a radio, chosen by task: listen (FM broadcast radio with RDS, pager messages) or run (FM broadcast transmitter with RDS, a pager network). With "from the shared receiver" the program takes its samples from a running `osmo-sdr-backend` (its default socket, its sample rate) in place of a radio of its own. The command that is started is shown. |
+| FM radio | each station of `osmoradio`: frequency, level, signal to noise, pilot, stereo; RDS as received (name, text, PI, type, clock, traffic flags, errors); the received audio in the browser with a level meter; receiver settings; for a sent station the RDS that is sent, changeable while it runs. |
+| Pager | send a message, the queue, what was sent and received. |
 | Overview | all running programs, their radio, channels and counts; the programs started from the pages with their output. |
 | All values | every component of a program with its settings, status and actions; one request as JSON; the events. |
 
