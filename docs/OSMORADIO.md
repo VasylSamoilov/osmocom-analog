@@ -353,6 +353,13 @@ main ones:
   - The injection is taken from the main programme's share of the 100 %.
   - `--sca-overmod` (FCC 73.1570(b)(2)): the total may rise 0.5 % per 1 % of
     subcarrier injection, to 110 %. Not with itu.
+- **Settings apart from `--sca`.** `--sca-set <n>.<name>=<value>[,<name>=<value>...]`
+  sets them for the subcarrier that the `--sca` number `<n>` has started (the
+  first is 0, as in `\set_sca`): `--sca-set 0.inj=8`. It is read after all
+  `--sca`, so it also changes what `--sca` gave (a `freq` moves the
+  subcarrier). `config.save` of the control socket writes the changed settings
+  of a subcarrier as such lines (`sca-set 0.inj=8`) into the config file. For
+  a subcarrier that the station does not have it is not used (a notice).
 - **Live, over rigctl.**
   - `\set_sca <n> <name> <value>` and `\get_sca <n> [name]` change and read
     the settings. Rules are checked again; the total injection cannot rise above

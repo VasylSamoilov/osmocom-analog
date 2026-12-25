@@ -1996,6 +1996,24 @@ static const control_component_t rds_tx = { .help = "RDS sent",
 static const control_component_t sca_tx = { .help = "subcarrier sent",
 	SETTINGS(sca_settings, sca_cfg_t, sca_get_cfg, sca_apply), STATUS(sca_tx_fields, sca_tx_status_t, sca_tx_status), .actions = sca_tx_actions };
 
+/* --sca-set: the key of a setting of subcarrier n is "<n>.<name>=" */
+#define SCA_OPTIONS_MAX	16
+static char sca_keys[SCA_MAX][SCA_OPTIONS_MAX][32];
+static control_option_t sca_options[SCA_MAX][SCA_OPTIONS_MAX + 1];
+
+static const control_option_t *sca_options_of(int n)
+{
+	const setting_t *s;
+	int i;
+
+	for (s = sca_settings, i = 0; s->name && i < SCA_OPTIONS_MAX; s++, i++) {
+		snprintf(sca_keys[n][i], sizeof(sca_keys[n][i]), "%d.%s=", n, s->name);
+		sca_options[n][i] = (control_option_t){ .setting = s->name, .option = "sca-set", .key = sca_keys[n][i] };
+	}
+	sca_options[n][i].setting = NULL;
+	return sca_options[n];
+}
+
 static const control_component_t station = { .help = "the station",
 	SETTINGS(station_settings, station_cfg_t, station_get_cfg, station_apply), .apply_class = station_apply_class, .options = station_options };
 
@@ -2129,6 +2147,8 @@ static int add(int n, radio_t *radio, const signal_meter_t *meter, const char *d
 	item->radio = radio;
 	item->meter = meter;
 	item->sca = sca;
+	if (sca >= 0)
+		item->c.options = sca_options_of(sca);
 	if (!name)
 		snprintf(item->path, sizeof(item->path), "sdr/%s/ch%d", direction, n);
 	else if (sca >= 0)

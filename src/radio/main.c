@@ -79,6 +79,7 @@ typedef struct {
 
 /* one station: its options, RDS, servers and files */
 #define RDS_SET_MAX	40	/* --rds-set, there are fewer settings */
+#define SCA_SET_MAX	96	/* --sca-set */
 
 typedef struct station {
 	const char *rds_paging_pipe_path;
@@ -139,6 +140,8 @@ typedef struct station {
 	int rds2;
 	char *rds_set[RDS_SET_MAX];	/* --rds-set */
 	int rds_set_n;
+	char *sca_set[SCA_SET_MAX];	/* --sca-set */
+	int sca_set_n;
 	int rds_debug;
 	int rds_verbose;
 	int rds_force_rbds;
@@ -914,6 +917,11 @@ static void print_help(const char *arg0)
 	printf("    --sca-67k / --sca-92k\n");
 	printf("        The same as --sca 67k / --sca 92k (67 kHz: +-6 kHz, +-4 kHz with RDS;\n");
 	printf("        92 kHz: +-5 kHz; 10 %%).\n");
+	printf("    --sca-set <n>.<name>=<value>[,<name>=<value>...]\n");
+	printf("        Settings of the subcarrier that the --sca number <n> has started (the\n");
+	printf("        first is 0, as in \\set_sca), read after all --sca: --sca-set 0.inj=8.\n");
+	printf("        The config file keeps the changed settings of a subcarrier with it.\n");
+	printf("        Without that subcarrier it is not used (a notice).\n");
 	printf("    --sca-standard fcc|itu\n");
 	printf("        fcc (default, 47 CFR 73.319): 20 .. 99 kHz mono / 53 .. 99 kHz stereo,\n");
 	printf("        30 %% / 20 %% together, above 75 kHz 10 %%. itu (BS.450): 53 .. 76 kHz,\n");
@@ -1080,6 +1088,7 @@ static void print_help(const char *arg0)
 #define OPT_NO_AFC		1172
 #define OPT_RX_EMPHASIS		1173
 #define OPT_RDS_SET		1174
+#define OPT_SCA_SET		1175
 
 /* The station kinds (the modulation) an option belongs to
  * (docs/RADIO-STATIONS.md): a default (config file, before the first -f)
@@ -1185,6 +1194,7 @@ static void add_options(void)
 	opt(OPT_SCA_67K, "sca-67k", 0, KIND_FM);
 	opt(OPT_SCA_92K, "sca-92k", 0, KIND_FM);
 	opt(OPT_SCA, "sca", 1, KIND_FM);
+	opt(OPT_SCA_SET, "sca-set", 1, KIND_FM);
 	opt(OPT_SCA_STANDARD, "sca-standard", 1, KIND_FM);
 	opt(OPT_SCA_OVERMOD, "sca-overmod", 0, KIND_FM);
 	opt(OPT_MPX_IN, "mpx-in", 1, KIND_PROCESS);
@@ -1307,6 +1317,8 @@ static int station_kind_options(station_t *s, const station_t *p)
 		memcpy(s->radio_opts.sca, p->radio_opts.sca, sizeof(s->radio_opts.sca));
 		memcpy(s->radio_opts.sca_dev_given, p->radio_opts.sca_dev_given, sizeof(s->radio_opts.sca_dev_given));
 		s->radio_opts.sca_n = p->radio_opts.sca_n;
+		memcpy(s->sca_set, p->sca_set, sizeof(s->sca_set));
+		s->sca_set_n = p->sca_set_n;
 		s->radio_opts.sca_std = p->radio_opts.sca_std;
 		s->radio_opts.sca_overmod = p->radio_opts.sca_overmod;
 		s->radio_opts.rds_callsign = p->radio_opts.rds_callsign;
@@ -1368,6 +1380,43 @@ static int station_kind_options(station_t *s, const station_t *p)
 static void option_notice(const char *text)
 {
 	fprintf(stderr, "%s\n", text);
+}
+
+/* --sca-set <n>.<name>=<value>...: into the subcarriers of the station, in the order given */
+static int station_sca_set(station_t *s)
+{
+	const char *text, *list, *bad;
+	char *end;
+	sca_cfg_t c;
+	long n;
+	int i;
+
+	for (i = 0; i < s->sca_set_n; i++) {
+		text = s->sca_set[i];
+		n = strtol(text, &end, 10);
+		if (end == text || *end != '.' || n < 0 || n >= SCA_MAX) {
+			fprintf(stderr, "--sca-set '%s': <n>.<name>=<value>, n 0 .. %d, use '-h' for help!\n", text, SCA_MAX - 1);
+			return -EINVAL;
+		}
+		if (n >= s->radio_opts.sca_n) {
+			LOGP(DRADIO, LOGL_NOTICE, "--sca-set '%s' is not used: the station has %d subcarrier(s)\n", text, s->radio_opts.sca_n);
+			continue;
+		}
+		list = end + 1;
+		c = s->radio_opts.sca[n];
+		bad = NULL;
+		if (settings_parse_list(sca_settings, &c, list, option_notice) < 0)
+			return -EINVAL;
+		if (sca_cfg_check(&c, &bad) < 0) {
+			fprintf(stderr, "--sca-set %s: %s is not valid\n", text, bad ? bad : "a setting");
+			return -EINVAL;
+		}
+		s->radio_opts.sca[n] = c;
+		for (const char *p = list - 1; p; p = strchr(p + 1, ','))
+			if (!strncasecmp(p + 1, "dev=", 4))
+				s->radio_opts.sca_dev_given[n] = 1;
+	}
+	return 0;
 }
 
 static int handle_options(int short_option, int argi, char **argv)
@@ -1663,6 +1712,13 @@ static int handle_options(int short_option, int argi, char **argv)
 		st->radio_opts.sca_n++;
 		break;
 	}
+	case OPT_SCA_SET:
+		if (st->sca_set_n == SCA_SET_MAX) {
+			fprintf(stderr, "--sca-set: at most %d times\n", SCA_SET_MAX);
+			return -EINVAL;
+		}
+		st->sca_set[st->sca_set_n++] = options_strdup(argv[argi]);
+		break;
 	case OPT_SCA_STANDARD:
 		if (!strcasecmp(argv[argi], "fcc"))
 			st->radio_opts.sca_std = SCA_STD_FCC;
@@ -3384,6 +3440,9 @@ int main(int argc, char *argv[])
 		station_log(st);
 		station_defaults(&initial);
 		rc = station_kind_options(st, &initial);
+		if (rc < 0)
+			return rc;
+		rc = station_sca_set(st);
 		if (rc < 0)
 			return rc;
 		station_check_options(argv[0]);
