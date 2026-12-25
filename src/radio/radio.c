@@ -5320,6 +5320,583 @@ static void calc_audio_metrics(const sample_t *in, int n, double *peak, double *
 }
 #endif
 
+/* FM: the CTCSS / DCS decoder and the noise squelch on the discriminator output of one block */
+static void radio_rx_fm_squelch(radio_t *radio, sample_t **samples, float *baseband, int signal_num)
+{
+	subaud_dec_cfg_t dc;
+
+	subaud_dec_get_cfg(&radio->rx_subaud, &dc);
+	if (dc.mode != SUBAUD_OFF)
+		subaud_dec_process(&radio->rx_subaud, samples[0], signal_num);
+	/* the noise squelch from the same discriminator and the I/Q it was fed; when the
+	 * carrier goes, the tone / code decoder starts anew (no leftover from the last
+	 * transmission at the next) */
+	if (radio->rx_sql_init && radio->rx_sql.cfg.mode != FMSQL_OFF) {
+		fmsql_process(&radio->rx_sql, samples[0], baseband, signal_num);
+		radio->rx_sql_log += signal_num;
+		if (radio->rx_sql_log >= radio->signal_samplerate) {
+			radio->rx_sql_log = 0;
+			LOGP(DRADIO, LOGL_DEBUG, "RX squelch: SINAD %.1f dB, %s\n", radio->rx_sql.st.sinad_db, radio->rx_sql.st.open ? "open" : "closed");
+		}
+		if (radio->rx_sql.st.seq != radio->rx_sql_seq) {
+			radio->rx_sql_seq = radio->rx_sql.st.seq;
+			if (radio->rx_sql.st.open && !radio->rx_sql_was_open)
+				LOGP(DRADIO, LOGL_INFO, "RX squelch open (SINAD %.1f dB)\n", radio->rx_sql.st.sinad_db);
+			else if (!radio->rx_sql.st.open && radio->rx_sql_was_open) {
+				LOGP(DRADIO, LOGL_INFO, "RX squelch closed (SINAD %.1f dB, opened %lu times)\n", radio->rx_sql.st.sinad_db,
+				     radio->rx_sql.st.opens);
+				if (dc.mode != SUBAUD_OFF)
+					subaud_dec_reset(&radio->rx_subaud);
+			}
+			radio->rx_sql_was_open = radio->rx_sql.st.open;
+		}
+	}
+}
+
+/* FM: the carrier-to-noise ratio of the block and what follows from it (soft mute, the periodic log) */
+static void radio_rx_fm_quality(radio_t *radio, sample_t **samples, int signal_num)
+{
+	radio_cnr_process(&radio->rx_cnr, samples[0], signal_num);
+	radio->rx_cnr_log += signal_num;
+	if (radio->rx_cnr_log >= radio->signal_samplerate) {
+		radio->rx_cnr_log = 0;
+		if (radio->rx_mute_on)
+			LOGP(DRADIO, LOGL_INFO, "RX quality: CNR %.1f dB, soft mute %.1f dB (its CNR %.1f)\n", radio->rx_cnr.cnr_db,
+			     20.0 * log10(radio->rx_mute_target), radio->rx_mute_cnr);
+		else
+			LOGP(DRADIO, LOGL_INFO, "RX quality: CNR %.1f dB\n", radio->rx_cnr.cnr_db);
+		LOGP(DRADIO, LOGL_DEBUG, "RX quality: CNR per band 45k %.1f, 63.5k %.1f, 79.5k %.1f, 100k %.1f, 106.5k %.1f dB (-1: unused)\n",
+		     radio->rx_cnr.band_db[0], radio->rx_cnr.band_db[1], radio->rx_cnr.band_db[2], radio->rx_cnr.band_db[3],
+		     radio->rx_cnr.band_db[4]);
+		/* a multiplex file: its level is --mpx-scale's; the pilot (stations 8 .. 10 %) checks it */
+		if (radio->opts.mpx_in && radio->stereo)
+			LOGP(DRADIO, LOGL_INFO, "Multiplex file: pilot %.2f %% (at --mpx-scale %.0f Hz)%s\n", 100.0 * radio->rx_pilot_mag_avg,
+			     radio->opts.mpx_scale, radio->rx_pilot_locked ? "" : ", not locked");
+	}
+	/* soft mute: the control (RX_MUTE_*: down 120 ms, up 500 ms);
+	 * the gain is ramped at the audio rate */
+	if (radio->rx_mute_on && radio->rx_cnr.valid) {
+		double dt = (double)signal_num / radio->signal_samplerate, cnr = radio->rx_cnr.cnr_db;
+		double c = radio_cnr_control(radio->rx_mute_cnr, cnr, dt, RX_MUTE_ATTACK_S, RX_MUTE_RELEASE_S);
+
+		/* above the start it does nothing: no need to follow higher */
+		if (c > RX_SOFT_MUTE_START)
+			c = RX_SOFT_MUTE_START;
+		radio->rx_mute_cnr = c;
+		radio->rx_mute_target = pow(10.0, -rx_soft_mute_db(c, radio->opts.rx_soft_mute_db, radio->rx_mute_wide) / 20.0);
+	} else
+		radio->rx_mute_target = 1.0;
+}
+
+/* FM: the frequency error of the block from the I/Q, and the correction of the demodulator that follows it slowly */
+static void radio_rx_afc(radio_t *radio, float *baseband, int signal_num)
+{
+	int i;
+
+	/* FLL: Process IQ samples to measure average frequency
+	 * freq = d(phase)/dt = (phase[n] - phase[n-1]) per sample
+	 * IIR filter gives average frequency = carrier offset */
+	
+	/* Compute FLL alpha from configured AFC time constant */
+	if (radio->afc.fll_alpha == 0.0) {
+		/* alpha = 1 / (time_constant * samplerate) */
+		double tc_seconds = radio->afc.time_constant_s;
+		if (tc_seconds < 0.1)
+			tc_seconds = 0.1;
+		radio->afc.fll_alpha = 1.0 / (tc_seconds * radio->signal_samplerate);
+	}
+	
+	/* Process each IQ sample through FLL */
+	for (i = 0; i < signal_num; i++) {
+		double re = baseband[i * 2];
+		double im = baseband[i * 2 + 1];
+		
+		/* Get phase of current sample */
+		double phase = atan2(im, re);
+		
+		if (radio->afc.fll_initialized) {
+			/* Compute instantaneous frequency (phase difference) */
+			double delta_phase = phase - radio->afc.fll_last_phase;
+			
+			/* Normalize to [-pi, +pi] */
+			while (delta_phase <= -M_PI) delta_phase += 2.0 * M_PI;
+			while (delta_phase > M_PI) delta_phase -= 2.0 * M_PI;
+			
+			/* IIR filter: freq = alpha * delta_phase + (1-alpha) * freq */
+			radio->afc.fll_freq = radio->afc.fll_alpha * delta_phase + 
+			                      (1.0 - radio->afc.fll_alpha) * radio->afc.fll_freq;
+		} else {
+			radio->afc.fll_initialized = 1;
+		}
+		
+		radio->afc.fll_last_phase = phase;
+	}
+	
+	/* Convert FLL frequency (rad/sample) to Hz */
+	double fll_freq_hz = (radio->afc.fll_freq * radio->signal_samplerate) / (2.0 * M_PI);
+	
+	/* Protect against NaN */
+	if (!isfinite(fll_freq_hz))
+		fll_freq_hz = 0.0;
+	
+	radio->afc.freq_error_hz = fll_freq_hz;
+	
+	/* Pilot accuracy measurement (when stereo/RDS active)
+	 * This measures how accurate the station's 19 kHz pilot is - NOT tuning error!
+	 * The pilot is always at 19 kHz in the FM baseband regardless of carrier offset.
+	 * Useful for diagnosing station transmitter issues. */
+	double pilot_accuracy_hz = 0.0;
+	if (radio->stereo || radio->rds || radio->rds2) {
+		pilot_accuracy_hz = pll_get_freq_error_hz(&radio->rx_pilot_pll, radio->signal_samplerate);
+		if (!isfinite(pilot_accuracy_hz))
+			pilot_accuracy_hz = 0.0;
+	}
+	
+	/* Apply correction with confidence gate + deadband + slew limit.
+	 * When pilot lock is unavailable (stereo/RDS modes), decay back to 0
+	 * instead of following noisy FLL estimates. */
+	double target_correction = radio->afc.freq_error_hz;
+	int afc_confident = 1;
+	if (radio->stereo || radio->rds || radio->rds2) {
+		if (!pll_is_locked(&radio->rx_pilot_pll))
+			afc_confident = 0;
+	}
+	if (!afc_confident)
+		target_correction = 0.0;
+	if (target_correction > radio->afc.max_correction_hz)
+		target_correction = radio->afc.max_correction_hz;
+	else if (target_correction < -radio->afc.max_correction_hz)
+		target_correction = -radio->afc.max_correction_hz;
+	if (fabs(target_correction) < AFC_DEADBAND_HZ)
+		target_correction = 0.0;
+
+	{
+		double block_seconds = (double)signal_num / radio->signal_samplerate;
+		double max_step = AFC_MAX_SLEW_HZ_PER_S * block_seconds;
+		double delta = target_correction - radio->afc.correction_hz;
+		if (delta > max_step)
+			delta = max_step;
+		else if (delta < -max_step)
+			delta = -max_step;
+		radio->afc.correction_hz += delta;
+	}
+	radio->afc.update_count++;
+	
+	/* Update FM demodulator NCO offset to correct carrier offset */
+	fm_demod_set_offset(&radio->fm_demod, radio->afc.correction_hz);
+	
+	/* Track peak error for debug */
+	double abs_err = fabs(radio->afc.freq_error_hz);
+	if (abs_err > radio->afc.peak_error_hz)
+		radio->afc.peak_error_hz = abs_err;
+
+	/* Periodic AFC status log (every 10s) */
+	{
+		static double afc_log_timer = 0.0;
+		struct timespec _ts;
+		clock_gettime(CLOCK_MONOTONIC, &_ts);
+		double now = _ts.tv_sec + _ts.tv_nsec / 1e9;
+		if (afc_log_timer == 0.0) afc_log_timer = now;
+		if (now - afc_log_timer >= 10.0) {
+			LOGP(DRADIO, LOGL_INFO,
+			     "AFC: err=%+.1fHz corr=%+.1fHz peak=%.1fHz pilot=%+.1fHz lock=%d\n",
+			     radio->afc.freq_error_hz, radio->afc.correction_hz,
+			     radio->afc.peak_error_hz, pilot_accuracy_hz,
+			     pll_is_locked(&radio->rx_pilot_pll));
+			radio->afc.peak_error_hz = 0.0;
+			afc_log_timer = now;
+		}
+	}
+	
+	/* Update audio debug stats */
+#ifdef AUDIO_DEBUG
+	audio_debug_afc(&g_rx_debug,
+	                radio->afc.freq_error_hz, radio->afc.correction_hz,
+	                pilot_accuracy_hz,
+	                0, pll_is_locked(&radio->rx_pilot_pll));
+#endif
+}
+
+/* FM stereo: the pilot, its lock, the blend and the difference signal of one block */
+static void radio_rx_stereo(radio_t *radio, sample_t **samples, int signal_num)
+{
+	
+	/* Get pilot level and lock status from PLL */
+	double pilot_mag = pll_get_level(&radio->rx_pilot_pll);
+	int pll_locked = pll_is_locked(&radio->rx_pilot_pll);
+	double freq_error_hz = pll_get_freq_error_hz(&radio->rx_pilot_pll, radio->signal_samplerate);
+	
+	/* IIR-smooth pilot magnitude (~100ms time constant) for hysteresis */
+#define PILOT_MAG_SMOOTH_TC_S	0.1		/* 100 ms IIR time constant */
+	{
+		double alpha = (double)signal_num / (PILOT_MAG_SMOOTH_TC_S * radio->signal_samplerate);
+		if (alpha > 1.0) alpha = 1.0;
+		radio->rx_pilot_mag_avg += alpha * (pilot_mag - radio->rx_pilot_mag_avg);
+	}
+	
+	/* Expose pilot magnitude for external use */
+	radio->rx_pilot_mag = pilot_mag;
+	
+	/* Periodic debug: pilot magnitude, frequency error, lock state */
+	{
+		static double dbg_accum = 0.0;
+		dbg_accum += signal_num;
+		if (dbg_accum >= radio->signal_samplerate) {
+			dbg_accum = 0.0;
+			LOGP(DRADIO, LOGL_DEBUG,
+			     "Stereo PLL: mag=%.4f avg=%.4f freq_err=%.1fHz pll_lock=%d "
+			     "stereo=%d blend=%.0f%% hf=%.0f%% cnr=%.1fdB eff=%.1fdB hf eff=%.1fdB "
+			     "above=%.0fms below=%.0fms cooldown=%.0fms\n",
+			     pilot_mag,
+			     radio->rx_pilot_mag_avg,
+			     freq_error_hz,
+			     pll_locked,
+			     radio->rx_pilot_locked,
+			     radio->rx_blend_lo * 100.0,
+			     radio->rx_blend_hi * 100.0,
+			     radio->rx_cnr.cnr_db,
+			     radio->rx_blend_cnr,
+			     radio->rx_hiblend_cnr,
+			     radio->rx_pilot_above_samples / radio->signal_samplerate * 1000.0,
+			     radio->rx_pilot_below_samples / radio->signal_samplerate * 1000.0,
+			     (radio->rx_pilot_cooldown > 0.0 ? radio->rx_pilot_cooldown : 0.0) / radio->signal_samplerate * 1000.0);
+		}
+	}
+
+	/* --- Pilot lock/unlock with integrating hysteresis + cooldown ---
+	 *
+	 * We use both PLL lock status AND pilot magnitude for robust detection.
+	 * The PLL provides fast lock detection, but we add hysteresis to prevent
+	 * rapid switching on weak/noisy signals.
+	 *
+	 * IEC 62106 / ITU-R BS.450 consumer practice: 50-200 ms each way.
+	 */
+	if (radio->rx_pilot_cooldown > 0.0)
+		radio->rx_pilot_cooldown -= signal_num;
+
+	if (!radio->rx_pilot_locked) {
+		/* Trying to acquire stereo -- use smoothed magnitude to ignore noise dips */
+		if (radio->rx_pilot_mag_avg >= PILOT_LOCK_THR && pll_locked) {
+			radio->rx_pilot_above_samples += signal_num;
+			radio->rx_pilot_below_samples  = 0.0;
+			if (radio->rx_pilot_cooldown <= 0.0 &&
+			    radio->rx_pilot_above_samples >= PILOT_ACQUIRE_S * radio->signal_samplerate) {
+				radio->rx_pilot_locked        = 1;
+				radio->rx_pilot_above_samples = 0.0;
+				radio->rx_pilot_cooldown      = PILOT_COOLDOWN_S * radio->signal_samplerate;
+				LOGP(DRADIO, LOGL_NOTICE, "Stereo pilot locked (mag=%.4f avg=%.4f freq_err=%.1fHz)\n",
+				     pilot_mag, radio->rx_pilot_mag_avg, freq_error_hz);
+			}
+		} else {
+			radio->rx_pilot_above_samples = 0.0;
+		}
+	} else {
+		/* Monitoring for pilot loss */
+		if (radio->rx_pilot_mag_avg < PILOT_UNLOCK_THR || !pll_locked) {
+			radio->rx_pilot_below_samples += signal_num;
+			radio->rx_pilot_above_samples  = 0.0;
+			if (radio->rx_pilot_cooldown <= 0.0 &&
+			    radio->rx_pilot_below_samples >= PILOT_LOSS_S * radio->signal_samplerate) {
+				radio->rx_pilot_locked        = 0;
+				radio->rx_pilot_below_samples = 0.0;
+				radio->rx_pilot_cooldown      = PILOT_COOLDOWN_S * radio->signal_samplerate;
+				LOGP(DRADIO, LOGL_NOTICE, "Stereo pilot lost (mag=%.4f avg=%.4f), switching to mono\n",
+				     pilot_mag, radio->rx_pilot_mag_avg);
+				/* Reset PLL when lock is lost */
+				pll_reset(&radio->rx_pilot_pll);
+			}
+		} else {
+			radio->rx_pilot_below_samples = 0.0;
+		}
+	}
+
+	/* the audio band: the polyphase resampler stops it linearly (flat to
+	 * 15 kHz, stopped before the pilot); these two IIRs only for the linear
+	 * resampler, which has no such filter (they peaked +0.75 dB at 8 kHz and
+	 * drooped -4.3 dB at 14 kHz) */
+	if (!radio->use_polyphase) {
+		iir_process(&radio->rx_lp_sum, samples[0], signal_num);
+		iir_process(&radio->rx_lp_diff, samples[1], signal_num);
+	}
+
+	/* DEBUG: Track levels after stereo decode */
+#ifdef AUDIO_DEBUG
+	audio_debug_stage(&g_rx_debug, RX_STAGE_STEREO_DECODE, samples[0], signal_num);
+	audio_debug_stage(&g_rx_debug, RX_STAGE_STEREO_DECODE, samples[1], signal_num);
+#endif
+
+	/* Stereo blend (RX_BLEND_*): the control here, applied at the audio
+	 * rate (radio_hb_process()); mono without pilot lock, when forced, in
+	 * mono mode and while the CNR is not known yet */
+	{
+		double dt = (double)signal_num / radio->signal_samplerate, cnr = radio->rx_cnr.cnr_db;
+		double c = radio->rx_blend_cnr, ch = radio->rx_hiblend_cnr, lo, hi;
+		double st = radio->opts.rx_blend_stereo, mo = radio->opts.rx_blend_mono, hm = radio->opts.rx_blend_hf_mono;
+		double att = radio->opts.rx_blend_attack_s, rel = radio->opts.rx_blend_release_s;
+		int mode = radio->opts.rx_stereo_mode;
+
+		if (!radio->rx_pilot_locked || radio->rx_forced_mono || mode == RX_STEREO_MONO || (mode != RX_STEREO_FULL && !radio->rx_cnr.valid)) {
+			lo = hi = 0.0;
+			c = ch = radio->rx_blend_tgt = st;	/* full stereo when it starts again */
+		} else if (mode == RX_STEREO_FULL) {
+			lo = hi = 1.0;	/* full stereo whenever the pilot is locked, no blend */
+		} else {
+			/* the target moves when the CNR leaves the dead band
+			 * around it; the stereo blend (the difference below 3
+			 * kHz, all of it in blend mode) and the high blend
+			 * (twice as fast) follow it */
+			if (fabs(cnr - radio->rx_blend_tgt) > RX_BLEND_DEADBAND_DB)
+				radio->rx_blend_tgt = cnr;
+			c = radio_cnr_control(c, radio->rx_blend_tgt, dt, att, rel);
+			ch = radio_cnr_control(ch, radio->rx_blend_tgt, dt, att / 2.0, rel / 2.0);
+			lo = (c - mo) / (st - mo);
+			hi = (ch - hm) / (st - hm);
+			lo = (lo < 0.0) ? 0.0 : (lo > 1.0) ? 1.0 : lo;
+			hi = (hi < 0.0) ? 0.0 : (hi > 1.0) ? 1.0 : hi;
+			/* above 3 kHz never more stereo than below */
+			if (mode == RX_STEREO_BLEND || hi > lo)
+				hi = lo;
+		}
+		radio->rx_blend_cnr = c;
+		radio->rx_hiblend_cnr = ch;
+		radio->rx_blend_lo = lo;
+		radio->rx_blend_hi = hi;
+		radio->rx_stereo_blend = lo;
+	}
+}
+
+/* FM: DC removal and de-emphasis of one block */
+static void radio_rx_deemphasis(radio_t *radio, sample_t **samples, int signal_num)
+{
+	/* RX path: DC filter -> de-emphasis
+	 * DC blocking removes any DC offset from FM demodulator output.
+	 * De-emphasis restores flat frequency response. */
+	if (fm_fast_math_enabled()) {
+		dc_filter_fast(&radio->rx_dc_filter[0], samples[0], signal_num);
+		/* Use RX-only filters for de-emphasis */
+		de_emphasis_fast(&radio->fm_emphasis_fast_rx[0], samples[0], signal_num);
+		if (radio->stereo) {
+			dc_filter_fast(&radio->rx_dc_filter[1], samples[1], signal_num);
+			de_emphasis_fast(&radio->fm_emphasis_fast_rx[1], samples[1], signal_num);
+		}
+	} else {
+		/* Use RX-only filters for de-emphasis */
+		dc_filter(&radio->fm_emphasis_rx[0], samples[0], signal_num);
+		de_emphasis(&radio->fm_emphasis_rx[0], samples[0], signal_num);
+		if (radio->stereo) {
+			dc_filter(&radio->fm_emphasis_rx[1], samples[1], signal_num);
+			de_emphasis(&radio->fm_emphasis_rx[1], samples[1], signal_num);
+		}
+	}
+}
+
+/* AM with carrier: the carrier squelch on the I/Q and the envelope demodulator */
+static void radio_rx_am(radio_t *radio, sample_t **samples, float *baseband, int signal_num)
+{
+	/* TODO: Implement Synchronous AM (SAM) detection with carrier PLL tracking.
+	 * This would enable AFC for AM by tracking the carrier frequency.
+	 * Current envelope detection doesn't produce DC offset proportional to
+	 * frequency error, so AFC is not practical with envelope detection.
+	 * SAM approach: PLL locks to carrier, provides coherent demodulation
+	 * and frequency error estimate. */
+	/* the carrier squelch on the channel's I/Q (its noise bands beside the channel) */
+	if (radio->rx_amsql_init && radio->rx_amsql.cfg.mode != AMSQL_OFF) {
+		amsql_process(&radio->rx_amsql, baseband, signal_num);
+		if (radio->rx_amsql.st.seq != radio->rx_amsql_seq) {
+			radio->rx_amsql_seq = radio->rx_amsql.st.seq;
+			if (radio->rx_amsql.st.open && !radio->rx_amsql_was_open)
+				LOGP(DRADIO, LOGL_INFO, "RX AM squelch open (carrier-to-noise %.1f dB)\n", radio->rx_amsql.st.cnr_db);
+			else if (!radio->rx_amsql.st.open && radio->rx_amsql_was_open)
+				LOGP(DRADIO, LOGL_INFO, "RX AM squelch closed (carrier-to-noise %.1f dB, opened %lu times)\n",
+				     radio->rx_amsql.st.cnr_db, radio->rx_amsql.st.opens);
+			radio->rx_amsql_was_open = radio->rx_amsql.st.open;
+		}
+		radio->rx_amsql_log += signal_num;
+		if (radio->rx_amsql_log >= radio->signal_samplerate) {
+			radio->rx_amsql_log = 0;
+			LOGP(DRADIO, LOGL_DEBUG, "RX AM squelch: carrier-to-noise %.1f dB, %s\n", radio->rx_amsql.st.cnr_db,
+			     radio->rx_amsql.st.open ? "open" : "closed");
+		}
+	}
+	am_demodulate_complex(&radio->am_demod, samples[0], signal_num, baseband, radio->I_buffer, radio->Q_buffer, radio->carrier_buffer);
+	/* the start: muted while the carrier estimate settles */
+	if (radio->rx_am_settle > 0) {
+		int k = (radio->rx_am_settle < signal_num) ? radio->rx_am_settle : signal_num;
+
+		memset(samples[0], 0, sizeof(sample_t) * k);
+		radio->rx_am_settle -= k;
+	}
+}
+
+/* The gates on the audio of one block: CTCSS / DCS, the FM and AM squelch, the FM soft mute */
+static void radio_rx_gates(radio_t *radio, sample_t **samples, int audio_num)
+{
+	int i;
+
+	/* CTCSS / DCS decoded: the tone / code out of the audio (300 Hz high-pass) and the audio
+	 * only while it is heard (the gate from where it was to open / closed, linear over the
+	 * block: no click) */
+	if (radio->modulation == MODULATION_FM && audio_num > 0) {
+		subaud_dec_cfg_t dc;
+		subaud_dec_status_t ds;
+
+		subaud_dec_get_cfg(&radio->rx_subaud, &dc);
+		if (dc.mode != SUBAUD_OFF) {
+			int ch, nch = radio->stereo ? 2 : 1;
+			double g0 = radio->rx_subaud_gain, g1, step;
+
+			subaud_dec_get_status(&radio->rx_subaud, &ds);
+			/* what changed (an opening, a closing, another tone / code heard) */
+			if (ds.seq != radio->rx_subaud_seq) {
+				radio->rx_subaud_seq = ds.seq;
+				if (ds.heard_hz > 0.0)
+					LOGP(DRADIO, LOGL_INFO, "RX CTCSS %.1f Hz heard (%.0f Hz deviation, %+.2f %%)%s\n", ds.heard_hz, ds.level_hz,
+					     ds.freq_err * 100.0, (dc.mode == SUBAUD_ANY) ? "" : ", audio on");
+				else if (ds.heard_code >= 0)
+					LOGP(DRADIO, LOGL_INFO, "RX DCS %03o%s heard%s\n", ds.heard_code, ds.heard_sense ? "i" : "",
+					     (dc.mode == SUBAUD_ANY) ? " (or an alias of it)" : ", audio on");
+				else if (dc.mode != SUBAUD_ANY && !ds.open)
+					LOGP(DRADIO, LOGL_INFO, "RX CTCSS / DCS: not heard, audio off (opened %lu times, reverse bursts %lu, turn-off codes %lu)\n",
+					     ds.opens, ds.bursts, ds.turnoffs);
+			}
+			g1 = ds.open ? 1.0 : 0.0;
+			step = (g1 - g0) / audio_num;
+			for (ch = 0; ch < nch; ch++) {
+				subaud_hp_process(&radio->rx_subaud_hp[ch], samples[ch], audio_num);
+				if (g0 != 1.0 || g1 != 1.0)
+					for (i = 0; i < audio_num; i++)
+						samples[ch][i] *= g0 + step * (i + 1);
+			}
+			radio->rx_subaud_gain = g1;
+		}
+		/* the noise squelch's gate when no tone / code decides (TIA-603-E 3.4.1: with CTCSS /
+		 * CDCSS the opening is theirs, below 8 / 10 dB SINAD) */
+		if (radio->rx_sql_init && radio->rx_sql.cfg.mode != FMSQL_OFF && dc.mode != SUBAUD_CTCSS && dc.mode != SUBAUD_DCS) {
+			int ch, nch = radio->stereo ? 2 : 1;
+			double g0 = radio->rx_sql_gain, g1 = radio->rx_sql.st.open ? 1.0 : 0.0, step = (g1 - g0) / audio_num;
+
+			if (g0 != 1.0 || g1 != 1.0)
+				for (ch = 0; ch < nch; ch++)
+					for (i = 0; i < audio_num; i++)
+						samples[ch][i] *= g0 + step * (i + 1);
+			radio->rx_sql_gain = g1;
+		}
+	}
+
+	/* the AM carrier squelch's gate (ramped per block) */
+	if (radio->rx_amsql_init && radio->rx_amsql.cfg.mode != AMSQL_OFF && audio_num > 0) {
+		double g0 = radio->rx_amsql_gain, g1 = radio->rx_amsql.st.open ? 1.0 : 0.0, step = (g1 - g0) / audio_num;
+
+		if (g0 != 1.0 || g1 != 1.0)
+			for (i = 0; i < audio_num; i++)
+				samples[0][i] *= g0 + step * (i + 1);
+		radio->rx_amsql_gain = g1;
+	}
+
+	/* FM soft mute: the gain from where it was to the control's target, linear
+	 * over the block (no step); at 1 nothing is touched */
+	if (audio_num > 0 && (radio->rx_mute_gain != 1.0 || radio->rx_mute_target != 1.0)) {
+		double g0 = radio->rx_mute_gain, g1 = radio->rx_mute_target, step = (g1 - g0) / audio_num, g;
+		int ch, nch = radio->stereo ? 2 : 1;
+
+		for (ch = 0; ch < nch; ch++) {
+			g = g0;
+			for (i = 0; i < audio_num; i++) {
+				g += step;
+				samples[ch][i] *= g;
+			}
+		}
+		radio->rx_mute_gain = g1;
+	}
+}
+
+#ifdef HAVE_ALSA
+/* The audio of one block to the sound card, through the clock converter and the jitter buffer. Returns -1 when the card cannot be written */
+static int radio_rx_write_card(radio_t *radio, sample_t **samples, int audio_num)
+{
+	jitter_frame_t *jf;
+
+	if ((radio->rx_audio_mode & AUDIO_MODE_AUDIODEV) && audio_num > 0) {
+		/* the SDR's clock to the sound card's (ASRC), then the jitter buffer */
+		sample_t *card[2] = { samples[0], samples[1] };
+		int card_num = audio_num;
+		if (radio->rx_asrc_on) {
+			int max = asrc_max_out(&radio->rx_asrc, audio_num), ch;
+			if (max > radio->rx_asrc_buf_size) {
+				for (ch = 0; ch < 2; ch++)
+					radio->rx_asrc_buf[ch] = realloc(radio->rx_asrc_buf[ch], sizeof(sample_t) * max);
+				radio->rx_asrc_buf_size = max;
+			}
+			card[0] = radio->rx_asrc_buf[0];
+			card[1] = radio->rx_asrc_buf[1];
+			card_num = asrc_process(&radio->rx_asrc, samples, audio_num, card, max);
+			if (card_num < 0)
+				card_num = 0;
+		}
+		if (card_num > 0) {
+			jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)card[0], card_num * sizeof(*(card[0])), 0, radio->rx_sequence[0], radio->rx_timestamp[0], 123);
+			if (jf)
+				jitter_save(&radio->rx_dejitter[0], jf);
+			radio->rx_sequence[0] += 1;
+			radio->rx_timestamp[0] += card_num;
+			if (radio->rx_audio_channels == 2) {
+				jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)card[1], card_num * sizeof(*(card[1])), 0, radio->rx_sequence[1], radio->rx_timestamp[1], 123);
+				if (jf)
+					jitter_save(&radio->rx_dejitter[1], jf);
+				radio->rx_sequence[1] += 1;
+				radio->rx_timestamp[1] += card_num;
+			}
+		}
+	}
+	if ((radio->rx_audio_mode & AUDIO_MODE_AUDIODEV)) {
+		int ch;
+		audio_num = sound_get_tosend(radio->rx_sound, radio->signal_buffer_size);
+		if (audio_num < 0) {
+			LOGP(DDSP, LOGL_ERROR, "Failed to get number of samples in buffer (rc = %d)!\n", audio_num);
+			if (audio_num != -EPIPE)
+				return -1;
+			/* device reopened: ask again how much it takes (an empty buffer) */
+			LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
+			audio_num = sound_get_tosend(radio->rx_sound, radio->signal_buffer_size);
+			if (audio_num < 0)
+				return -1;
+		}
+		for (ch = 0; ch < radio->rx_audio_channels && ch < 2; ch++) {
+			jitter_load_samples(&radio->rx_dejitter[ch], (uint8_t *)samples[ch], audio_num, sizeof(*samples), radio_conceal_fade, &radio->rx_conceal[ch]);
+			/* out of a gap (or none): the next one fades from here */
+			if (!radio->rx_dejitter[ch].in_conceal && audio_num > 0) {
+				radio->rx_conceal[ch].active = 0;
+				radio->rx_conceal[ch].last = samples[ch][audio_num - 1];
+			}
+		}
+		/* the fill after the card took its part: the newest sample's end less
+		 * the jitter buffer's read position (exact also after a window move) */
+		if (radio->rx_asrc_on && radio->rx_dejitter[0].window_valid) {
+			struct timespec ts;
+			double fill = (double)(int32_t)(radio->rx_timestamp[0] - radio->rx_dejitter[0].window_timestamp);
+			clock_gettime(CLOCK_MONOTONIC, &ts);
+			asrc_update(&radio->rx_asrc, fill, ts.tv_sec + ts.tv_nsec * 1e-9);
+			radio->rx_asrc_log += (double)audio_num / radio->rx_audio_samplerate;
+			if (radio->rx_asrc_log >= 10.0) {
+				radio->rx_asrc_log = 0.0;
+				LOGP(DRADIO, LOGL_INFO, "RX audio clock: %+.1f ppm against the sound card, buffer %.1f ms (target %.0f), %d re-centres\n",
+				     asrc_ppm(&radio->rx_asrc), fill * 1000.0 / radio->rx_audio_samplerate, 50.0, radio->rx_asrc.recentres);
+			}
+		}
+		audio_num = sound_write(radio->rx_sound, samples, NULL, audio_num, NULL, NULL, radio->rx_audio_channels);
+		if (audio_num < 0) {
+			LOGP(DRADIO, LOGL_ERROR, "Failed to write to sound device (rc = %d)!\n", audio_num);
+			if (audio_num == -EPIPE)
+				LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
+			else
+				return -1;
+		}
+	}
+
+	return 0;
+}
+#endif
+
 int radio_rx(radio_t *radio, float *baseband, int signal_num)
 {
 	int i;
@@ -5329,9 +5906,6 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 	double fm_pre_peak = 0.0, fm_pre_rms = 0.0, fm_pre_hf = 0.0;
 	double fm_post_peak = 0.0, fm_post_rms = 0.0, fm_post_hf = 0.0;
 	int fm_diag_valid = 0;
-#endif
-#ifdef HAVE_ALSA
-	jitter_frame_t *jf;
 #endif
 
 	if (signal_num > radio->buffer_size) {
@@ -5396,69 +5970,9 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		/* the multiplex into a file (--write-rx-mpx): as the discriminator gives it */
 		if (radio->mpx_out[0].open)
 			radio_mpx_out_write(radio, 0, samples[0], signal_num);
-		/* CTCSS / DCS: decoded from the discriminator (in units of the deviation, before the
-		 * de-emphasis); its gate on the audio below */
-		{
-			subaud_dec_cfg_t dc;
-
-			subaud_dec_get_cfg(&radio->rx_subaud, &dc);
-			if (dc.mode != SUBAUD_OFF)
-				subaud_dec_process(&radio->rx_subaud, samples[0], signal_num);
-			/* the noise squelch from the same discriminator and the I/Q it was fed; when the
-			 * carrier goes, the tone / code decoder starts anew (no leftover from the last
-			 * transmission at the next) */
-			if (radio->rx_sql_init && radio->rx_sql.cfg.mode != FMSQL_OFF) {
-				fmsql_process(&radio->rx_sql, samples[0], baseband, signal_num);
-				radio->rx_sql_log += signal_num;
-				if (radio->rx_sql_log >= radio->signal_samplerate) {
-					radio->rx_sql_log = 0;
-					LOGP(DRADIO, LOGL_DEBUG, "RX squelch: SINAD %.1f dB, %s\n", radio->rx_sql.st.sinad_db, radio->rx_sql.st.open ? "open" : "closed");
-				}
-				if (radio->rx_sql.st.seq != radio->rx_sql_seq) {
-					radio->rx_sql_seq = radio->rx_sql.st.seq;
-					if (radio->rx_sql.st.open && !radio->rx_sql_was_open)
-						LOGP(DRADIO, LOGL_INFO, "RX squelch open (SINAD %.1f dB)\n", radio->rx_sql.st.sinad_db);
-					else if (!radio->rx_sql.st.open && radio->rx_sql_was_open) {
-						LOGP(DRADIO, LOGL_INFO, "RX squelch closed (SINAD %.1f dB, opened %lu times)\n", radio->rx_sql.st.sinad_db,
-						     radio->rx_sql.st.opens);
-						if (dc.mode != SUBAUD_OFF)
-							subaud_dec_reset(&radio->rx_subaud);
-					}
-					radio->rx_sql_was_open = radio->rx_sql.st.open;
-				}
-			}
-		}
+		radio_rx_fm_squelch(radio, samples, baseband, signal_num);
 		if (radio->rx_cnr.on) {
-			radio_cnr_process(&radio->rx_cnr, samples[0], signal_num);
-			radio->rx_cnr_log += signal_num;
-			if (radio->rx_cnr_log >= radio->signal_samplerate) {
-				radio->rx_cnr_log = 0;
-				if (radio->rx_mute_on)
-					LOGP(DRADIO, LOGL_INFO, "RX quality: CNR %.1f dB, soft mute %.1f dB (its CNR %.1f)\n", radio->rx_cnr.cnr_db,
-					     20.0 * log10(radio->rx_mute_target), radio->rx_mute_cnr);
-				else
-					LOGP(DRADIO, LOGL_INFO, "RX quality: CNR %.1f dB\n", radio->rx_cnr.cnr_db);
-				LOGP(DRADIO, LOGL_DEBUG, "RX quality: CNR per band 45k %.1f, 63.5k %.1f, 79.5k %.1f, 100k %.1f, 106.5k %.1f dB (-1: unused)\n",
-				     radio->rx_cnr.band_db[0], radio->rx_cnr.band_db[1], radio->rx_cnr.band_db[2], radio->rx_cnr.band_db[3],
-				     radio->rx_cnr.band_db[4]);
-				/* a multiplex file: its level is --mpx-scale's; the pilot (stations 8 .. 10 %) checks it */
-				if (radio->opts.mpx_in && radio->stereo)
-					LOGP(DRADIO, LOGL_INFO, "Multiplex file: pilot %.2f %% (at --mpx-scale %.0f Hz)%s\n", 100.0 * radio->rx_pilot_mag_avg,
-					     radio->opts.mpx_scale, radio->rx_pilot_locked ? "" : ", not locked");
-			}
-			/* soft mute: the control (RX_MUTE_*: down 120 ms, up 500 ms);
-			 * the gain is ramped at the audio rate */
-			if (radio->rx_mute_on && radio->rx_cnr.valid) {
-				double dt = (double)signal_num / radio->signal_samplerate, cnr = radio->rx_cnr.cnr_db;
-				double c = radio_cnr_control(radio->rx_mute_cnr, cnr, dt, RX_MUTE_ATTACK_S, RX_MUTE_RELEASE_S);
-
-				/* above the start it does nothing: no need to follow higher */
-				if (c > RX_SOFT_MUTE_START)
-					c = RX_SOFT_MUTE_START;
-				radio->rx_mute_cnr = c;
-				radio->rx_mute_target = pow(10.0, -rx_soft_mute_db(c, radio->opts.rx_soft_mute_db, radio->rx_mute_wide) / 20.0);
-			} else
-				radio->rx_mute_target = 1.0;
+			radio_rx_fm_quality(radio, samples, signal_num);
 		}
 
 		/* DEBUG: Track levels after FM demod */
@@ -5479,128 +5993,7 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 		 * TODO: NFM (Narrow FM) support - same FLL approach works.
 		 */
 		if (radio->afc.enabled) {
-			/* FLL: Process IQ samples to measure average frequency
-			 * freq = d(phase)/dt = (phase[n] - phase[n-1]) per sample
-			 * IIR filter gives average frequency = carrier offset */
-			
-			/* Compute FLL alpha from configured AFC time constant */
-			if (radio->afc.fll_alpha == 0.0) {
-				/* alpha = 1 / (time_constant * samplerate) */
-				double tc_seconds = radio->afc.time_constant_s;
-				if (tc_seconds < 0.1)
-					tc_seconds = 0.1;
-				radio->afc.fll_alpha = 1.0 / (tc_seconds * radio->signal_samplerate);
-			}
-			
-			/* Process each IQ sample through FLL */
-			for (i = 0; i < signal_num; i++) {
-				double re = baseband[i * 2];
-				double im = baseband[i * 2 + 1];
-				
-				/* Get phase of current sample */
-				double phase = atan2(im, re);
-				
-				if (radio->afc.fll_initialized) {
-					/* Compute instantaneous frequency (phase difference) */
-					double delta_phase = phase - radio->afc.fll_last_phase;
-					
-					/* Normalize to [-pi, +pi] */
-					while (delta_phase <= -M_PI) delta_phase += 2.0 * M_PI;
-					while (delta_phase > M_PI) delta_phase -= 2.0 * M_PI;
-					
-					/* IIR filter: freq = alpha * delta_phase + (1-alpha) * freq */
-					radio->afc.fll_freq = radio->afc.fll_alpha * delta_phase + 
-					                      (1.0 - radio->afc.fll_alpha) * radio->afc.fll_freq;
-				} else {
-					radio->afc.fll_initialized = 1;
-				}
-				
-				radio->afc.fll_last_phase = phase;
-			}
-			
-			/* Convert FLL frequency (rad/sample) to Hz */
-			double fll_freq_hz = (radio->afc.fll_freq * radio->signal_samplerate) / (2.0 * M_PI);
-			
-			/* Protect against NaN */
-			if (!isfinite(fll_freq_hz))
-				fll_freq_hz = 0.0;
-			
-			radio->afc.freq_error_hz = fll_freq_hz;
-			
-			/* Pilot accuracy measurement (when stereo/RDS active)
-			 * This measures how accurate the station's 19 kHz pilot is - NOT tuning error!
-			 * The pilot is always at 19 kHz in the FM baseband regardless of carrier offset.
-			 * Useful for diagnosing station transmitter issues. */
-			double pilot_accuracy_hz = 0.0;
-			if (radio->stereo || radio->rds || radio->rds2) {
-				pilot_accuracy_hz = pll_get_freq_error_hz(&radio->rx_pilot_pll, radio->signal_samplerate);
-				if (!isfinite(pilot_accuracy_hz))
-					pilot_accuracy_hz = 0.0;
-			}
-			
-			/* Apply correction with confidence gate + deadband + slew limit.
-			 * When pilot lock is unavailable (stereo/RDS modes), decay back to 0
-			 * instead of following noisy FLL estimates. */
-			double target_correction = radio->afc.freq_error_hz;
-			int afc_confident = 1;
-			if (radio->stereo || radio->rds || radio->rds2) {
-				if (!pll_is_locked(&radio->rx_pilot_pll))
-					afc_confident = 0;
-			}
-			if (!afc_confident)
-				target_correction = 0.0;
-			if (target_correction > radio->afc.max_correction_hz)
-				target_correction = radio->afc.max_correction_hz;
-			else if (target_correction < -radio->afc.max_correction_hz)
-				target_correction = -radio->afc.max_correction_hz;
-			if (fabs(target_correction) < AFC_DEADBAND_HZ)
-				target_correction = 0.0;
-
-			{
-				double block_seconds = (double)signal_num / radio->signal_samplerate;
-				double max_step = AFC_MAX_SLEW_HZ_PER_S * block_seconds;
-				double delta = target_correction - radio->afc.correction_hz;
-				if (delta > max_step)
-					delta = max_step;
-				else if (delta < -max_step)
-					delta = -max_step;
-				radio->afc.correction_hz += delta;
-			}
-			radio->afc.update_count++;
-			
-			/* Update FM demodulator NCO offset to correct carrier offset */
-			fm_demod_set_offset(&radio->fm_demod, radio->afc.correction_hz);
-			
-			/* Track peak error for debug */
-			double abs_err = fabs(radio->afc.freq_error_hz);
-			if (abs_err > radio->afc.peak_error_hz)
-				radio->afc.peak_error_hz = abs_err;
-
-			/* Periodic AFC status log (every 10s) */
-			{
-				static double afc_log_timer = 0.0;
-				struct timespec _ts;
-				clock_gettime(CLOCK_MONOTONIC, &_ts);
-				double now = _ts.tv_sec + _ts.tv_nsec / 1e9;
-				if (afc_log_timer == 0.0) afc_log_timer = now;
-				if (now - afc_log_timer >= 10.0) {
-					LOGP(DRADIO, LOGL_INFO,
-					     "AFC: err=%+.1fHz corr=%+.1fHz peak=%.1fHz pilot=%+.1fHz lock=%d\n",
-					     radio->afc.freq_error_hz, radio->afc.correction_hz,
-					     radio->afc.peak_error_hz, pilot_accuracy_hz,
-					     pll_is_locked(&radio->rx_pilot_pll));
-					radio->afc.peak_error_hz = 0.0;
-					afc_log_timer = now;
-				}
-			}
-			
-			/* Update audio debug stats */
-#ifdef AUDIO_DEBUG
-			audio_debug_afc(&g_rx_debug,
-			                radio->afc.freq_error_hz, radio->afc.correction_hz,
-			                pilot_accuracy_hz,
-			                0, pll_is_locked(&radio->rx_pilot_pll));
-#endif
+			radio_rx_afc(radio, baseband, signal_num);
 		}
 		
 		/* Process PLL and stereo demodulation together
@@ -5640,181 +6033,14 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 			radio_sca_rx(radio, samples[0], signal_num);
 
 		if (radio->stereo) {
-			/*
-			 * FM STEREO - Post-processing
-			 * ===========================
-			 * PLL processing and stereo demodulation done above.
-			 * Now handle pilot lock detection and filtering.
-			 */
-			
-			/* Get pilot level and lock status from PLL */
-			double pilot_mag = pll_get_level(&radio->rx_pilot_pll);
-			int pll_locked = pll_is_locked(&radio->rx_pilot_pll);
-			double freq_error_hz = pll_get_freq_error_hz(&radio->rx_pilot_pll, radio->signal_samplerate);
-			
-			/* IIR-smooth pilot magnitude (~100ms time constant) for hysteresis */
-#define PILOT_MAG_SMOOTH_TC_S	0.1		/* 100 ms IIR time constant */
-			{
-				double alpha = (double)signal_num / (PILOT_MAG_SMOOTH_TC_S * radio->signal_samplerate);
-				if (alpha > 1.0) alpha = 1.0;
-				radio->rx_pilot_mag_avg += alpha * (pilot_mag - radio->rx_pilot_mag_avg);
-			}
-			
-			/* Expose pilot magnitude for external use */
-			radio->rx_pilot_mag = pilot_mag;
-			
-			/* Periodic debug: pilot magnitude, frequency error, lock state */
-			{
-				static double dbg_accum = 0.0;
-				dbg_accum += signal_num;
-				if (dbg_accum >= radio->signal_samplerate) {
-					dbg_accum = 0.0;
-					LOGP(DRADIO, LOGL_DEBUG,
-					     "Stereo PLL: mag=%.4f avg=%.4f freq_err=%.1fHz pll_lock=%d "
-					     "stereo=%d blend=%.0f%% hf=%.0f%% cnr=%.1fdB eff=%.1fdB hf eff=%.1fdB "
-					     "above=%.0fms below=%.0fms cooldown=%.0fms\n",
-					     pilot_mag,
-					     radio->rx_pilot_mag_avg,
-					     freq_error_hz,
-					     pll_locked,
-					     radio->rx_pilot_locked,
-					     radio->rx_blend_lo * 100.0,
-					     radio->rx_blend_hi * 100.0,
-					     radio->rx_cnr.cnr_db,
-					     radio->rx_blend_cnr,
-					     radio->rx_hiblend_cnr,
-					     radio->rx_pilot_above_samples / radio->signal_samplerate * 1000.0,
-					     radio->rx_pilot_below_samples / radio->signal_samplerate * 1000.0,
-					     (radio->rx_pilot_cooldown > 0.0 ? radio->rx_pilot_cooldown : 0.0) / radio->signal_samplerate * 1000.0);
-				}
-			}
-
-			/* --- Pilot lock/unlock with integrating hysteresis + cooldown ---
-			 *
-			 * We use both PLL lock status AND pilot magnitude for robust detection.
-			 * The PLL provides fast lock detection, but we add hysteresis to prevent
-			 * rapid switching on weak/noisy signals.
-			 *
-			 * IEC 62106 / ITU-R BS.450 consumer practice: 50-200 ms each way.
-			 */
-			if (radio->rx_pilot_cooldown > 0.0)
-				radio->rx_pilot_cooldown -= signal_num;
-
-			if (!radio->rx_pilot_locked) {
-				/* Trying to acquire stereo -- use smoothed magnitude to ignore noise dips */
-				if (radio->rx_pilot_mag_avg >= PILOT_LOCK_THR && pll_locked) {
-					radio->rx_pilot_above_samples += signal_num;
-					radio->rx_pilot_below_samples  = 0.0;
-					if (radio->rx_pilot_cooldown <= 0.0 &&
-					    radio->rx_pilot_above_samples >= PILOT_ACQUIRE_S * radio->signal_samplerate) {
-						radio->rx_pilot_locked        = 1;
-						radio->rx_pilot_above_samples = 0.0;
-						radio->rx_pilot_cooldown      = PILOT_COOLDOWN_S * radio->signal_samplerate;
-						LOGP(DRADIO, LOGL_NOTICE, "Stereo pilot locked (mag=%.4f avg=%.4f freq_err=%.1fHz)\n",
-						     pilot_mag, radio->rx_pilot_mag_avg, freq_error_hz);
-					}
-				} else {
-					radio->rx_pilot_above_samples = 0.0;
-				}
-			} else {
-				/* Monitoring for pilot loss */
-				if (radio->rx_pilot_mag_avg < PILOT_UNLOCK_THR || !pll_locked) {
-					radio->rx_pilot_below_samples += signal_num;
-					radio->rx_pilot_above_samples  = 0.0;
-					if (radio->rx_pilot_cooldown <= 0.0 &&
-					    radio->rx_pilot_below_samples >= PILOT_LOSS_S * radio->signal_samplerate) {
-						radio->rx_pilot_locked        = 0;
-						radio->rx_pilot_below_samples = 0.0;
-						radio->rx_pilot_cooldown      = PILOT_COOLDOWN_S * radio->signal_samplerate;
-						LOGP(DRADIO, LOGL_NOTICE, "Stereo pilot lost (mag=%.4f avg=%.4f), switching to mono\n",
-						     pilot_mag, radio->rx_pilot_mag_avg);
-						/* Reset PLL when lock is lost */
-						pll_reset(&radio->rx_pilot_pll);
-					}
-				} else {
-					radio->rx_pilot_below_samples = 0.0;
-				}
-			}
-
-			/* the audio band: the polyphase resampler stops it linearly (flat to
-			 * 15 kHz, stopped before the pilot); these two IIRs only for the linear
-			 * resampler, which has no such filter (they peaked +0.75 dB at 8 kHz and
-			 * drooped -4.3 dB at 14 kHz) */
-			if (!radio->use_polyphase) {
-				iir_process(&radio->rx_lp_sum, samples[0], signal_num);
-				iir_process(&radio->rx_lp_diff, samples[1], signal_num);
-			}
-
-			/* DEBUG: Track levels after stereo decode */
-#ifdef AUDIO_DEBUG
-			audio_debug_stage(&g_rx_debug, RX_STAGE_STEREO_DECODE, samples[0], signal_num);
-			audio_debug_stage(&g_rx_debug, RX_STAGE_STEREO_DECODE, samples[1], signal_num);
-#endif
-
-			/* Stereo blend (RX_BLEND_*): the control here, applied at the audio
-			 * rate (radio_hb_process()); mono without pilot lock, when forced, in
-			 * mono mode and while the CNR is not known yet */
-			{
-				double dt = (double)signal_num / radio->signal_samplerate, cnr = radio->rx_cnr.cnr_db;
-				double c = radio->rx_blend_cnr, ch = radio->rx_hiblend_cnr, lo, hi;
-				double st = radio->opts.rx_blend_stereo, mo = radio->opts.rx_blend_mono, hm = radio->opts.rx_blend_hf_mono;
-				double att = radio->opts.rx_blend_attack_s, rel = radio->opts.rx_blend_release_s;
-				int mode = radio->opts.rx_stereo_mode;
-
-				if (!radio->rx_pilot_locked || radio->rx_forced_mono || mode == RX_STEREO_MONO || (mode != RX_STEREO_FULL && !radio->rx_cnr.valid)) {
-					lo = hi = 0.0;
-					c = ch = radio->rx_blend_tgt = st;	/* full stereo when it starts again */
-				} else if (mode == RX_STEREO_FULL) {
-					lo = hi = 1.0;	/* full stereo whenever the pilot is locked, no blend */
-				} else {
-					/* the target moves when the CNR leaves the dead band
-					 * around it; the stereo blend (the difference below 3
-					 * kHz, all of it in blend mode) and the high blend
-					 * (twice as fast) follow it */
-					if (fabs(cnr - radio->rx_blend_tgt) > RX_BLEND_DEADBAND_DB)
-						radio->rx_blend_tgt = cnr;
-					c = radio_cnr_control(c, radio->rx_blend_tgt, dt, att, rel);
-					ch = radio_cnr_control(ch, radio->rx_blend_tgt, dt, att / 2.0, rel / 2.0);
-					lo = (c - mo) / (st - mo);
-					hi = (ch - hm) / (st - hm);
-					lo = (lo < 0.0) ? 0.0 : (lo > 1.0) ? 1.0 : lo;
-					hi = (hi < 0.0) ? 0.0 : (hi > 1.0) ? 1.0 : hi;
-					/* above 3 kHz never more stereo than below */
-					if (mode == RX_STEREO_BLEND || hi > lo)
-						hi = lo;
-				}
-				radio->rx_blend_cnr = c;
-				radio->rx_hiblend_cnr = ch;
-				radio->rx_blend_lo = lo;
-				radio->rx_blend_hi = hi;
-				radio->rx_stereo_blend = lo;
-			}
+			radio_rx_stereo(radio, samples, signal_num);
 		}
 		/* Snapshot mono-equivalent channel before RX deemphasis. */
 #ifdef AUDIO_DEBUG
 		calc_audio_metrics(samples[0], signal_num, &fm_pre_peak, &fm_pre_rms, &fm_pre_hf);
 #endif
 		if (radio->emphasis) {
-			/* RX path: DC filter -> de-emphasis
-			 * DC blocking removes any DC offset from FM demodulator output.
-			 * De-emphasis restores flat frequency response. */
-			if (fm_fast_math_enabled()) {
-				dc_filter_fast(&radio->rx_dc_filter[0], samples[0], signal_num);
-				/* Use RX-only filters for de-emphasis */
-				de_emphasis_fast(&radio->fm_emphasis_fast_rx[0], samples[0], signal_num);
-				if (radio->stereo) {
-					dc_filter_fast(&radio->rx_dc_filter[1], samples[1], signal_num);
-					de_emphasis_fast(&radio->fm_emphasis_fast_rx[1], samples[1], signal_num);
-				}
-			} else {
-				/* Use RX-only filters for de-emphasis */
-				dc_filter(&radio->fm_emphasis_rx[0], samples[0], signal_num);
-				de_emphasis(&radio->fm_emphasis_rx[0], samples[0], signal_num);
-				if (radio->stereo) {
-					dc_filter(&radio->fm_emphasis_rx[1], samples[1], signal_num);
-					de_emphasis(&radio->fm_emphasis_rx[1], samples[1], signal_num);
-				}
-			}
+			radio_rx_deemphasis(radio, samples, signal_num);
 		}
 		/* two-way: the audio band only (above it the discriminator's noise rises with f^2:
 		 * 4 - 8 kHz was louder than all the noise in the band) */
@@ -5830,39 +6056,7 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 #endif
 		break;
 	case MODULATION_AM_DSB:
-		/* TODO: Implement Synchronous AM (SAM) detection with carrier PLL tracking.
-		 * This would enable AFC for AM by tracking the carrier frequency.
-		 * Current envelope detection doesn't produce DC offset proportional to
-		 * frequency error, so AFC is not practical with envelope detection.
-		 * SAM approach: PLL locks to carrier, provides coherent demodulation
-		 * and frequency error estimate. See SDRangel's AM demod PLL option. */
-		/* the carrier squelch on the channel's I/Q (its noise bands beside the channel) */
-		if (radio->rx_amsql_init && radio->rx_amsql.cfg.mode != AMSQL_OFF) {
-			amsql_process(&radio->rx_amsql, baseband, signal_num);
-			if (radio->rx_amsql.st.seq != radio->rx_amsql_seq) {
-				radio->rx_amsql_seq = radio->rx_amsql.st.seq;
-				if (radio->rx_amsql.st.open && !radio->rx_amsql_was_open)
-					LOGP(DRADIO, LOGL_INFO, "RX AM squelch open (carrier-to-noise %.1f dB)\n", radio->rx_amsql.st.cnr_db);
-				else if (!radio->rx_amsql.st.open && radio->rx_amsql_was_open)
-					LOGP(DRADIO, LOGL_INFO, "RX AM squelch closed (carrier-to-noise %.1f dB, opened %lu times)\n",
-					     radio->rx_amsql.st.cnr_db, radio->rx_amsql.st.opens);
-				radio->rx_amsql_was_open = radio->rx_amsql.st.open;
-			}
-			radio->rx_amsql_log += signal_num;
-			if (radio->rx_amsql_log >= radio->signal_samplerate) {
-				radio->rx_amsql_log = 0;
-				LOGP(DRADIO, LOGL_DEBUG, "RX AM squelch: carrier-to-noise %.1f dB, %s\n", radio->rx_amsql.st.cnr_db,
-				     radio->rx_amsql.st.open ? "open" : "closed");
-			}
-		}
-		am_demodulate_complex(&radio->am_demod, samples[0], signal_num, baseband, radio->I_buffer, radio->Q_buffer, radio->carrier_buffer);
-		/* the start: muted while the carrier estimate settles */
-		if (radio->rx_am_settle > 0) {
-			int k = (radio->rx_am_settle < signal_num) ? radio->rx_am_settle : signal_num;
-
-			memset(samples[0], 0, sizeof(sample_t) * k);
-			radio->rx_am_settle -= k;
-		}
+		radio_rx_am(radio, samples, baseband, signal_num);
 		break;
 	case MODULATION_AM_USB:
 	case MODULATION_AM_LSB:
@@ -5940,81 +6134,7 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 	if (radio->rx_hb_init && audio_num > 0)
 		radio_hb_process(radio, samples[0], samples[1], audio_num, radio->rx_blend_lo, radio->rx_blend_hi);
 
-	/* CTCSS / DCS decoded: the tone / code out of the audio (300 Hz high-pass) and the audio
-	 * only while it is heard (the gate from where it was to open / closed, linear over the
-	 * block: no click) */
-	if (radio->modulation == MODULATION_FM && audio_num > 0) {
-		subaud_dec_cfg_t dc;
-		subaud_dec_status_t ds;
-
-		subaud_dec_get_cfg(&radio->rx_subaud, &dc);
-		if (dc.mode != SUBAUD_OFF) {
-			int ch, nch = radio->stereo ? 2 : 1;
-			double g0 = radio->rx_subaud_gain, g1, step;
-
-			subaud_dec_get_status(&radio->rx_subaud, &ds);
-			/* what changed (an opening, a closing, another tone / code heard) */
-			if (ds.seq != radio->rx_subaud_seq) {
-				radio->rx_subaud_seq = ds.seq;
-				if (ds.heard_hz > 0.0)
-					LOGP(DRADIO, LOGL_INFO, "RX CTCSS %.1f Hz heard (%.0f Hz deviation, %+.2f %%)%s\n", ds.heard_hz, ds.level_hz,
-					     ds.freq_err * 100.0, (dc.mode == SUBAUD_ANY) ? "" : ", audio on");
-				else if (ds.heard_code >= 0)
-					LOGP(DRADIO, LOGL_INFO, "RX DCS %03o%s heard%s\n", ds.heard_code, ds.heard_sense ? "i" : "",
-					     (dc.mode == SUBAUD_ANY) ? " (or an alias of it)" : ", audio on");
-				else if (dc.mode != SUBAUD_ANY && !ds.open)
-					LOGP(DRADIO, LOGL_INFO, "RX CTCSS / DCS: not heard, audio off (opened %lu times, reverse bursts %lu, turn-off codes %lu)\n",
-					     ds.opens, ds.bursts, ds.turnoffs);
-			}
-			g1 = ds.open ? 1.0 : 0.0;
-			step = (g1 - g0) / audio_num;
-			for (ch = 0; ch < nch; ch++) {
-				subaud_hp_process(&radio->rx_subaud_hp[ch], samples[ch], audio_num);
-				if (g0 != 1.0 || g1 != 1.0)
-					for (i = 0; i < audio_num; i++)
-						samples[ch][i] *= g0 + step * (i + 1);
-			}
-			radio->rx_subaud_gain = g1;
-		}
-		/* the noise squelch's gate when no tone / code decides (TIA-603-E 3.4.1: with CTCSS /
-		 * CDCSS the opening is theirs, below 8 / 10 dB SINAD) */
-		if (radio->rx_sql_init && radio->rx_sql.cfg.mode != FMSQL_OFF && dc.mode != SUBAUD_CTCSS && dc.mode != SUBAUD_DCS) {
-			int ch, nch = radio->stereo ? 2 : 1;
-			double g0 = radio->rx_sql_gain, g1 = radio->rx_sql.st.open ? 1.0 : 0.0, step = (g1 - g0) / audio_num;
-
-			if (g0 != 1.0 || g1 != 1.0)
-				for (ch = 0; ch < nch; ch++)
-					for (i = 0; i < audio_num; i++)
-						samples[ch][i] *= g0 + step * (i + 1);
-			radio->rx_sql_gain = g1;
-		}
-	}
-
-	/* the AM carrier squelch's gate (ramped per block) */
-	if (radio->rx_amsql_init && radio->rx_amsql.cfg.mode != AMSQL_OFF && audio_num > 0) {
-		double g0 = radio->rx_amsql_gain, g1 = radio->rx_amsql.st.open ? 1.0 : 0.0, step = (g1 - g0) / audio_num;
-
-		if (g0 != 1.0 || g1 != 1.0)
-			for (i = 0; i < audio_num; i++)
-				samples[0][i] *= g0 + step * (i + 1);
-		radio->rx_amsql_gain = g1;
-	}
-
-	/* FM soft mute: the gain from where it was to the control's target, linear
-	 * over the block (no step); at 1 nothing is touched */
-	if (audio_num > 0 && (radio->rx_mute_gain != 1.0 || radio->rx_mute_target != 1.0)) {
-		double g0 = radio->rx_mute_gain, g1 = radio->rx_mute_target, step = (g1 - g0) / audio_num, g;
-		int ch, nch = radio->stereo ? 2 : 1;
-
-		for (ch = 0; ch < nch; ch++) {
-			g = g0;
-			for (i = 0; i < audio_num; i++) {
-				g += step;
-				samples[ch][i] *= g;
-			}
-		}
-		radio->rx_mute_gain = g1;
-	}
+	radio_rx_gates(radio, samples, audio_num);
 
 	/* apply volume (multiply, not divide!) */
 	if (radio->rx_volume != 1.0) {
@@ -6092,82 +6212,8 @@ int radio_rx(radio_t *radio, float *baseband, int signal_num)
 	if (audio_num > 0)
 		radio_rx_record(radio, samples, audio_num);
 #ifdef HAVE_ALSA
-	if ((radio->rx_audio_mode & AUDIO_MODE_AUDIODEV) && audio_num > 0) {
-		/* the SDR's clock to the sound card's (ASRC), then the jitter buffer */
-		sample_t *card[2] = { samples[0], samples[1] };
-		int card_num = audio_num;
-		if (radio->rx_asrc_on) {
-			int max = asrc_max_out(&radio->rx_asrc, audio_num), ch;
-			if (max > radio->rx_asrc_buf_size) {
-				for (ch = 0; ch < 2; ch++)
-					radio->rx_asrc_buf[ch] = realloc(radio->rx_asrc_buf[ch], sizeof(sample_t) * max);
-				radio->rx_asrc_buf_size = max;
-			}
-			card[0] = radio->rx_asrc_buf[0];
-			card[1] = radio->rx_asrc_buf[1];
-			card_num = asrc_process(&radio->rx_asrc, samples, audio_num, card, max);
-			if (card_num < 0)
-				card_num = 0;
-		}
-		if (card_num > 0) {
-			jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)card[0], card_num * sizeof(*(card[0])), 0, radio->rx_sequence[0], radio->rx_timestamp[0], 123);
-			if (jf)
-				jitter_save(&radio->rx_dejitter[0], jf);
-			radio->rx_sequence[0] += 1;
-			radio->rx_timestamp[0] += card_num;
-			if (radio->rx_audio_channels == 2) {
-				jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)card[1], card_num * sizeof(*(card[1])), 0, radio->rx_sequence[1], radio->rx_timestamp[1], 123);
-				if (jf)
-					jitter_save(&radio->rx_dejitter[1], jf);
-				radio->rx_sequence[1] += 1;
-				radio->rx_timestamp[1] += card_num;
-			}
-		}
-	}
-	if ((radio->rx_audio_mode & AUDIO_MODE_AUDIODEV)) {
-		int ch;
-		audio_num = sound_get_tosend(radio->rx_sound, radio->signal_buffer_size);
-		if (audio_num < 0) {
-			LOGP(DDSP, LOGL_ERROR, "Failed to get number of samples in buffer (rc = %d)!\n", audio_num);
-			if (audio_num != -EPIPE)
-				return 0;
-			/* device reopened: ask again how much it takes (an empty buffer) */
-			LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
-			audio_num = sound_get_tosend(radio->rx_sound, radio->signal_buffer_size);
-			if (audio_num < 0)
-				return 0;
-		}
-		for (ch = 0; ch < radio->rx_audio_channels && ch < 2; ch++) {
-			jitter_load_samples(&radio->rx_dejitter[ch], (uint8_t *)samples[ch], audio_num, sizeof(*samples), radio_conceal_fade, &radio->rx_conceal[ch]);
-			/* out of a gap (or none): the next one fades from here */
-			if (!radio->rx_dejitter[ch].in_conceal && audio_num > 0) {
-				radio->rx_conceal[ch].active = 0;
-				radio->rx_conceal[ch].last = samples[ch][audio_num - 1];
-			}
-		}
-		/* the fill after the card took its part: the newest sample's end less
-		 * the jitter buffer's read position (exact also after a window move) */
-		if (radio->rx_asrc_on && radio->rx_dejitter[0].window_valid) {
-			struct timespec ts;
-			double fill = (double)(int32_t)(radio->rx_timestamp[0] - radio->rx_dejitter[0].window_timestamp);
-			clock_gettime(CLOCK_MONOTONIC, &ts);
-			asrc_update(&radio->rx_asrc, fill, ts.tv_sec + ts.tv_nsec * 1e-9);
-			radio->rx_asrc_log += (double)audio_num / radio->rx_audio_samplerate;
-			if (radio->rx_asrc_log >= 10.0) {
-				radio->rx_asrc_log = 0.0;
-				LOGP(DRADIO, LOGL_INFO, "RX audio clock: %+.1f ppm against the sound card, buffer %.1f ms (target %.0f), %d re-centres\n",
-				     asrc_ppm(&radio->rx_asrc), fill * 1000.0 / radio->rx_audio_samplerate, 50.0, radio->rx_asrc.recentres);
-			}
-		}
-		audio_num = sound_write(radio->rx_sound, samples, NULL, audio_num, NULL, NULL, radio->rx_audio_channels);
-		if (audio_num < 0) {
-			LOGP(DRADIO, LOGL_ERROR, "Failed to write to sound device (rc = %d)!\n", audio_num);
-			if (audio_num == -EPIPE)
-				LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
-			else
-				return 0;
-		}
-	}
+	if (radio_rx_write_card(radio, samples, audio_num) < 0)
+		return 0;
 #endif
 
 	return signal_num;
