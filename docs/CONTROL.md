@@ -288,6 +288,10 @@ Several `values` in one `set` are one change: all are applied, or none. A value 
 `null`. Errors have the name of a system error (`EINVAL`, `ERANGE`, `ENOENT`, `EBUSY`, `ENOTSUP`
 ...) and a `reason` for people.
 
+A client may close its sending side after its requests, as a shell pipe into the socket does: all
+of them are answered, then the program closes the connection. Half a request at the end is
+dropped. The client has 5 s to take these last answers.
+
 After `subscribe` every value comes as an event `snapshot`, then `synced`, then `changed` for each
 value that has changed, at most once per `every`. `removed` names a component that is gone. Events
 have a number `seq` that counts up for the connection, and the time in UTC:

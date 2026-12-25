@@ -220,6 +220,28 @@ static int is_closed(int fd)
 	return recv(fd, &c, 1, MSG_DONTWAIT) == 0;
 }
 
+/* The bytes that the program sends until it closes the connection or sends no more */
+static size_t drain(int fd, int *lines, int *closed)
+{
+	char text[65536];
+	size_t all = 0;
+	ssize_t n;
+	int quiet = 0, i;
+
+	*lines = *closed = 0;
+	while (quiet < 50 && !*closed) {
+		poll_control(1);
+		n = recv(fd, text, sizeof(text), MSG_DONTWAIT);
+		*closed = (n == 0);
+		quiet = (n > 0) ? 0 : quiet + 1;
+		for (i = 0; i < n; i++)
+			*lines += (text[i] == '\n');
+		if (n > 0)
+			all += n;
+	}
+	return all;
+}
+
 static void test_json(void)
 {
 	static const char *const bad[] = {
@@ -420,6 +442,45 @@ static void test_clients(const char *path)
 	poll_control(2);
 }
 
+/* A client that closes its sending side after its requests, as a pipe into the socket does */
+static void test_half_close(const char *path)
+{
+	static char requests[65536];
+	int fd, i, many, lines, closed;
+	size_t one, all;
+
+	fd = client(path);
+	one = strlen(ask(fd, "{\"op\":\"list\"}"));
+	/* more answers than the socket takes at once */
+	many = 1000000 / one + 1;
+	for (i = 0; i < many; i++)
+		strcat(requests, "{\"op\":\"list\"}\n");
+	i = send(fd, requests, strlen(requests), MSG_NOSIGNAL);
+	shutdown(fd, SHUT_WR);
+	all = drain(fd, &lines, &closed);
+	check(i == (int)strlen(requests) && all == many * one && lines == many && closed, "the sending side closed: all requests are answered, then it is closed");
+	if (all != many * one)
+		printf("      got %zu bytes in %d lines of %zu in %d\n", all, lines, many * one, many);
+	close(fd);
+
+	fd = client(path);
+	i = send(fd, "{\"op\":\"hello\"}\n{\"op\":", 21, MSG_NOSIGNAL);
+	shutdown(fd, SHUT_WR);
+	drain(fd, &lines, &closed);
+	check(i == 21 && lines == 1 && closed, "half a request before the end is dropped");
+	close(fd);
+
+	/* answers that are not taken wait 5 s */
+	fd = client(path);
+	i = send(fd, requests, strlen(requests), MSG_NOSIGNAL);
+	shutdown(fd, SHUT_WR);
+	poll_control(600);
+	all = drain(fd, &lines, &closed);
+	check(all < many * one && closed, "the sending side closed and nothing read: closed after a time");
+	close(fd);
+	poll_control(2);
+}
+
 static void test_names(const char *dir)
 {
 	char path[300], own[300];
@@ -557,6 +618,7 @@ int main(void)
 	test_operations(fd);
 	test_subscription(fd);
 	test_clients(path);
+	test_half_close(path);
 	test_tool(path);
 	close(fd);
 	control_stop();

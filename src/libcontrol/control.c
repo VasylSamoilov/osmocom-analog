@@ -32,6 +32,7 @@
 #define CHUNK_BYTES	65536		/* the largest part of a stream over TCP */
 #define MAX_CHUNKS	64		/* to one client in one pass */
 #define STREAM_SECONDS	1.0		/* that a reader may be late */
+#define CLOSING_SECONDS	5.0		/* that a client may take for its last lines (s) */
 
 /* A component as offered; the number tells it from another one offered later in its place */
 typedef struct entry {
@@ -65,6 +66,8 @@ typedef struct client {
 	json_out_t	out;
 	size_t		sent;		/* of out */
 	int		closing;	/* when all output is sent */
+	double		close_at;	/* closing: at this time at the latest */
+	int		eof;		/* the client has closed its sending side */
 	unsigned long	events;
 	subscription_t	*subscriptions;
 	int		local;		/* a Unix socket: descriptors can be passed */
@@ -991,7 +994,7 @@ void control_event(const control_component_t *component, const char *name, const
 	for (i = 0; i < MAX_CLIENTS; i++) {
 		for (sub = clients[i].subscriptions; sub && !is_below(component->path, sub->addr); sub = sub->next)
 			;
-		if (!sub)
+		if (!sub || clients[i].closing)
 			continue;
 		event_open(&clients[i], "happened", addr);
 		json_open(&clients[i].out, "values", '{');
@@ -1225,6 +1228,8 @@ static void end_streams(const control_component_t *c)
 				clients[i].feed_ended = 1;
 				continue;
 			}
+			if (clients[i].closing)
+				continue;
 			event_open(&clients[i], "ended", addr);
 			event_end(&clients[i]);
 		}
@@ -1248,6 +1253,13 @@ static int is_secret(const char *text)
 	return !differ;
 }
 
+/* The connection takes no more requests and is closed when its output is sent */
+static void end_client(client_t *client, double now)
+{
+	client->closing = 1;
+	client->close_at = now + CLOSING_SECONDS;
+}
+
 /* -1: the connection is closed at once */
 static int serve_request(client_t *client, char *line, double now)
 {
@@ -1267,7 +1279,7 @@ static int serve_request(client_t *client, char *line, double now)
 		if (strcmp(op, "hello") || !is_secret(json_get_string(request, "secret"))) {
 			LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d is refused, it has not sent the secret.\n", (int)(client - clients) + 1);
 			answer_error(&client->out, request, EACCES, "over TCP the first request is hello with the secret");
-			client->closing = 1;
+			end_client(client, now);
 			return 0;
 		}
 		client->admitted = 1;
@@ -1464,10 +1476,12 @@ static int receive_input(client_t *client, double now)
 
 	if (client->closing)
 		return 0;
-	if (client->in_len < MAX_LINE) {
+	if (client->in_len < MAX_LINE && !client->eof) {
 		n = recv(client->fd, client->in + client->in_len, MAX_LINE - client->in_len, 0);
-		if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR))
+		if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR)
 			return -1;
+		if (n == 0)
+			client->eof = 1;
 		if (n > 0)
 			client->in_len += n;
 	}
@@ -1484,13 +1498,16 @@ static int receive_input(client_t *client, double now)
 	}
 	if (client->feed.header) {
 		client->in_len = 0;
-		return 0;
+		return client->eof ? -1 : 0;
 	}
 	client->in_len -= line - client->in;
 	memmove(client->in, line, client->in_len);
 	if (client->in_len == MAX_LINE && !memchr(client->in, '\n', MAX_LINE)) {
 		answer_error(&client->out, NULL, E2BIG, "the line is too long");
-		client->closing = 1;
+		end_client(client, now);
+	} else if (client->eof && !memchr(client->in, '\n', client->in_len)) {
+		/* the requests are answered, what is left is no request */
+		end_client(client, now);
 	}
 	return 0;
 }
@@ -1522,8 +1539,13 @@ void control_poll(double now)
 			close_client(client);
 			continue;
 		}
+		if (client->closing && now >= client->close_at) {
+			LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d has not taken its last answers, closed.\n", i + 1);
+			close_client(client);
+			continue;
+		}
 		for (sub = client->subscriptions; sub; sub = sub->next) {
-			if (now < sub->due)
+			if (now < sub->due || client->closing)
 				continue;
 			sub->due = now + sub->every;
 			serve_subscription(client, sub, "changed");
