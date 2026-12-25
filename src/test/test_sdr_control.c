@@ -193,6 +193,7 @@ static void transmitter(void)
 	/* a constant value: peak and rms of the samples differ by 3 dB, as rms counts I and Q together */
 	for (i = 0; i < 2 * BUFFER; i++)
 		iq[i] = 0.5;
+	ask("{\"op\":\"subscribe\",\"addr\":\"sdr/tx/file\",\"every\":0.05}");
 	sdr_start(sdr);
 	for (i = 0; i < 150; i++) {
 		usleep(10000);
@@ -202,6 +203,15 @@ static void transmitter(void)
 		if (num > 0)
 			sdr_write(sdr, (sample_t **)(void *)iq, NULL, num, NULL, NULL, 0);
 		control_poll(control_time());
+	}
+	{
+		char told[20000];
+		ssize_t n = recv(fd, told, sizeof(told) - 1, MSG_DONTWAIT);
+
+		told[(n > 0) ? n : 0] = '\0';
+		check(!strstr(told, "sdr/tx/file.position") && !strstr(told, "sdr/tx/file.time"), "a subscriber of the file is told nothing while it is written");
+		ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/tx/file\"}");
+		check(strstr(ask("{\"op\":\"list\",\"addr\":\"sdr/tx/file\"}"), "{\"name\":\"position\",\"type\":\"double\",\"unit\":\"s\",\"ticks\":true") != NULL, "the position is marked");
 	}
 	peak = get("sdr/tx/level.peak");
 	rms = get("sdr/tx/level.rms");
@@ -229,7 +239,7 @@ static void calibration(void *sdr)
 	entry.ppm = 1.25;
 	sdr_cal_append("uhd", "TESTDEVICE", &entry);
 	sdr_cal_device("uhd", "TESTDEVICE", NULL, 0, 1);
-	check(sdr_control_add(sdr) == 0 && get("sdr/rx/calibration.ppm") == 1.25 && get("sdr/rx/calibration.age") < 0.01, "the correction stored for a device");
+	check(sdr_control_add(sdr) == 0 && get("sdr/rx/calibration.ppm") == 1.25 && fabs(get("sdr/rx/calibration.measured_at") - (double)time(NULL)) < 60.0, "the correction stored for a device");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/calibration.used\"}"), "\"value\":false") != NULL, "is not in use");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/tx/calibration\"}"), "\"error\":\"ENOENT\"") != NULL, "none for a direction without a device");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"sdr/rx/calibration.use\"}"), "\"error\":\"ENOTSUP\"") != NULL, "a file cannot take it");

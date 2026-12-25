@@ -84,7 +84,7 @@ fields or actions. A path without a name means everything of that component and 
 | `sdr/bias` | the DC of the receiver; `calibrate` measures it and takes it off, `clear` takes nothing off again |
 | `sdr/rx/record`, `sdr/tx/record` | the samples of the device into a file: set `file` to start, empty to stop; `next_file` goes on in a new one |
 | `sdr/rx/file`, `sdr/tx/file` | an IQ file as the device: how far it is, the time of the recording there, at its end or not |
-| `sdr/rx/calibration`, `sdr/tx/calibration` | the correction stored for this device by `recalibrate`: ppm, age, method, whether it is in use; `use` takes it as `ppm` |
+| `sdr/rx/calibration`, `sdr/tx/calibration` | the correction stored for this device by `recalibrate`: ppm, the moment `measured_at`, method, whether it is in use; `use` takes it as `ppm` |
 | `sdr/clock` | reference and lock of the device's clock, temperature |
 | `sdr/clock/drift` | networks and pagers: the device's clock against the PC's and UTC, error of the TX carrier, what the network needs, `trim`; `report` writes it to the log |
 
@@ -134,7 +134,7 @@ only its stations. `osmo-sdr-backend` also has:
 | `sdr/rx/ch<n>/squelch` | the noise squelch (mono FM) or carrier squelch (AM) |
 | `sdr/rx/ch<n>/subaudible`, `sdr/tx/ch<n>/subaudible` | CTCSS tone or DCS code: what opens the receiver, what it hears, what is sent |
 | `sdr/rx/ch<n>/record` | a recording of each received message |
-| `sdr/rx/ch<n>/rds` | RDS received: PI, name, text, enhanced text (`ert`), the marked parts of both (`tags`, `ert_tags`: title, artist ...), programme type and its name, flags, country, language, programme item, clock, errors, and in `networks` the other networks the station tells of (EON): PI, name, type, traffic flags, frequencies, as far as they have arrived |
+| `sdr/rx/ch<n>/rds` | RDS received: PI, name, text, enhanced text (`ert`), the marked parts of both (`tags`, `ert_tags`: title, artist ...), programme type and its name, flags, country, language, programme item, `clock`, the moment last received, and `clock_offset`, the hours of the station's local time against UTC, errors, and in `networks` the other networks the station tells of (EON): PI, name, type, traffic flags, frequencies, as far as they have arrived |
 | `sdr/rx/ch<n>/sca<k>`, `sdr/tx/ch<n>/sca<k>` | a subcarrier; its settings are the same ones on both sides |
 | `sdr/tx/ch<n>/rds` | RDS sent: PI, name, text, programme type, flags, country, clock, enhanced radio text (`ert`; sent instead of `text`, which goes on when `ert` is empty), alternative frequencies (`af`), programme item (`item`), and a longer text that runs through the name (`run_text`, `run_mode`, `run_repeat`; `ps_now` is what is sent); `marked_text` sends a radio text and marks title, artist or other parts of it (RadioText Plus), with `enhanced` in the enhanced radio text, a new `text` or `ert` has no marks; other networks (EON): `network` tells of one with name, type, frequencies and linkage, `network_ta` starts and ends its traffic announcement, `network_remove`; `networks` lists them, more than can be told in two minutes (`networks_round`) are refused, as is an `ert` that leaves them no time; the text is UTF-8, characters that RDS does not have are refused |
 | `sdr/tx/ch<n>/modulation` | what limits the modulation: samples held down by the limiter, its least gain, samples cut by the clipper and in the multiplex; stream `mpx` (FM): what the modulator gets, in Hz |
@@ -339,7 +339,9 @@ A moment is a value of the type `time`: seconds since 1970 (UTC) as a number, wi
 the program knows it, `null` when it is not known. A value that counts time, the position in a file
 or the length of a recording, is marked `ticks` in `list`: `get`, the snapshot and `added` have it,
 `changed` never comes for it, also not for a subscription to this one value. A client that shows it
-asks with `get`.
+asks with `get`. Marked are: `position` and `time` of an IQ file, `seconds` of a recording, `span` of
+`sdr/clock/drift`, `since`, `left` and `next` of `keying`, `length` of a message that is recorded, `held` of
+the air time of the backend, `due` of a FLEX or ERMES message.
 
 A component that is offered after `synced`, a queued message or a call, comes as one event `added`
 with all its values by name, at most 5 ms after the program has offered it. `removed` names a

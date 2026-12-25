@@ -181,7 +181,7 @@ static const control_field_t drift_fields[] = {
 	FIELD(pc_bound, CONTROL_DOUBLE, "ppm", "uncertainty of it"),
 	{ .name = "ntp", .type = CONTROL_ENUM, .offset = offsetof(drift_status_t, ntp), .choices = ntp_states, .help = "the PC's clock" },
 	FIELD(ntp_error, CONTROL_DOUBLE, "ms", "error bound of the PC's clock"),
-	FIELD(span, CONTROL_DOUBLE, "s", "time measured against UTC"),
+	{ .name = "span", .type = CONTROL_DOUBLE, .offset = offsetof(drift_status_t, span), .unit = "s", .ticks = 1, .help = "time measured against UTC" },
 	FIELD(utc_ppm, CONTROL_DOUBLE, "ppm", "the device's clock against UTC"),
 	FIELD(utc_bound, CONTROL_DOUBLE, "ppm", "uncertainty of it"),
 	FIELD(carrier_ppm, CONTROL_DOUBLE, "ppm", "error of the TX carrier, with the correction and the trim"),

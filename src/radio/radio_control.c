@@ -462,7 +462,7 @@ static const control_action_t squelch_am_actions[] = { RESET_COUNTERS(squelch_am
 static const control_field_t record_fields[] = {
 	FIELD(msgrec_status_t, recording, CONTROL_BOOL, NULL, "a message is being recorded"),
 	FIELD(msgrec_status_t, name, CONTROL_STRING, NULL, "file of this message or the last one, without extension"),
-	{ .name = "length", .type = CONTROL_DOUBLE, .offset = offsetof(msgrec_status_t, length_s), .unit = "s", .help = "of this message so far" },
+	{ .name = "length", .type = CONTROL_DOUBLE, .offset = offsetof(msgrec_status_t, length_s), .unit = "s", .ticks = 1, .help = "of this message so far" },
 	{ .name = "directory", .type = CONTROL_STRING, .offset = offsetof(msgrec_status_t, dir), .help = "in use" },
 	FIELD(msgrec_status_t, messages, CONTROL_ULONG, NULL, "written"),
 	{ .name = "too_short", .type = CONTROL_ULONG, .offset = offsetof(msgrec_status_t, short_dropped), .help = "not kept, shorter than min" },
@@ -570,7 +570,8 @@ static void rds_get_networks(const rds_eon_entry_t *eon, int count, int received
 
 typedef struct rds_status {
 	int	sync;
-	char	pi[8], ps[64], text[512], tags[600], ert[RDS_ERT_LENGTH * 3 + 1], ert_tags[600], ptyn[33], ecc[8], item[16], clock[32];
+	char	pi[8], ps[64], text[512], tags[600], ert[RDS_ERT_LENGTH * 3 + 1], ert_tags[600], ptyn[33], ecc[8], item[16];
+	double	clock, clock_offset;
 	int	pty, tp, ta, music, stereo, artificial_head, compressed, dynamic_pty, language;
 	double	errors;
 	int	groups;
@@ -596,7 +597,8 @@ static const control_field_t rds_fields[] = {
 	FIELD(rds_status_t, artificial_head, CONTROL_BOOL, NULL, "decoder information: recorded with an artificial head"),
 	FIELD(rds_status_t, compressed, CONTROL_BOOL, NULL, "decoder information: compressed"),
 	FIELD(rds_status_t, dynamic_pty, CONTROL_BOOL, NULL, "decoder information: the programme type changes"),
-	FIELD(rds_status_t, clock, CONTROL_STRING, NULL, "date and time last received, local time of the station with its offset from UTC"),
+	FIELD(rds_status_t, clock, CONTROL_TIME, NULL, "date and time last received"),
+	FIELD(rds_status_t, clock_offset, CONTROL_DOUBLE, "h", "local time of the station against UTC, as received with the clock"),
 	FIELD(rds_status_t, tp, CONTROL_BOOL, NULL, "a programme with traffic announcements"),
 	FIELD(rds_status_t, ta, CONTROL_BOOL, NULL, "a traffic announcement now"),
 	FIELD(rds_status_t, errors, CONTROL_DOUBLE, "%", "blocks with errors, lately"),
@@ -662,19 +664,6 @@ static void rds_get_received_ert(const rds_decoder_t *rds, char *out, size_t siz
 	out[len] = '\0';
 }
 
-static void rds_get_clock(const rds_decoder_t *rds, char *out, size_t size)
-{
-	time_t local = rds->ct_utc_timestamp + rds->ct_offset * 1800;
-	int offset = abs(rds->ct_offset) * 30;
-	struct tm tm;
-	size_t n;
-
-	out[0] = '\0';
-	if (!rds->ct_valid || !gmtime_r(&local, &tm))
-		return;
-	n = strftime(out, size, "%Y-%m-%dT%H:%M", &tm);
-	snprintf(out + n, size - n, "%c%02d:%02d", rds->ct_offset < 0 ? '-' : '+', offset / 60, offset % 60);
-}
 
 static void rds_get_status(void *obj, void *status)
 {
@@ -707,7 +696,8 @@ static void rds_get_status(void *obj, void *status)
 	s->artificial_head = rds->di_artificial_head;
 	s->compressed = rds->di_compressed;
 	s->dynamic_pty = rds->di_dynamic_pty;
-	rds_get_clock(rds, s->clock, sizeof(s->clock));
+	s->clock = rds->ct_valid ? (double)rds->ct_utc_timestamp : NAN;
+	s->clock_offset = rds->ct_valid ? rds->ct_offset / 2.0 : NAN;
 	s->pty = rds->pty;
 	s->tp = rds->tp;
 	s->ta = rds->ta;
@@ -981,12 +971,12 @@ typedef struct keying_status {
 static const control_field_t keying_fields[] = {
 	FIELD_ENUM(keying_status_t, state, keying_states, NULL),
 	FIELD(keying_status_t, carrier, CONTROL_BOOL, NULL, "the transmitter is on"),
-	FIELD(keying_status_t, since, CONTROL_DOUBLE, "s", "the carrier is on, or off, for so long"),
+	{ .name = "since", .type = CONTROL_DOUBLE, .offset = offsetof(keying_status_t, since), .unit = "s", .ticks = 1, .help = "the carrier is on, or off, for so long" },
 	FIELD_ENUM(keying_status_t, source, keying_sources, "of the audio"),
 	FIELD(keying_status_t, file, CONTROL_STRING, NULL, "being played"),
-	FIELD(keying_status_t, left, CONTROL_DOUBLE, "s", "of this batch"),
+	{ .name = "left", .type = CONTROL_DOUBLE, .offset = offsetof(keying_status_t, left), .unit = "s", .ticks = 1, .help = "of this batch" },
 	FIELD(keying_status_t, queued, CONTROL_INT, NULL, "items waiting"),
-	FIELD(keying_status_t, next, CONTROL_DOUBLE, "s", "until the next scheduled item"),
+	{ .name = "next", .type = CONTROL_DOUBLE, .offset = offsetof(keying_status_t, next), .unit = "s", .ticks = 1, .help = "until the next scheduled item" },
 	FIELD(keying_status_t, batches, CONTROL_ULONG, NULL, "sent"),
 	FIELD(keying_status_t, files, CONTROL_ULONG, NULL, "played"),
 	FIELD(keying_status_t, trimmed, CONTROL_ULONG, NULL, "files cut at the end of a batch"),

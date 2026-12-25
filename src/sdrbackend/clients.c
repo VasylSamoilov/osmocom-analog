@@ -116,7 +116,7 @@ typedef struct air_status {
 static const control_field_t air_fields[] = {
 	FIELD(air_status_t, holder, CONTROL_STRING, NULL, "the program that has the air time, empty: nobody"),
 	FIELD(air_status_t, length, CONTROL_DOUBLE, "s", "of its grant, unknown: until it is released"),
-	FIELD(air_status_t, held, CONTROL_DOUBLE, "s", "so far"),
+	{ .name = "held", .type = CONTROL_DOUBLE, .offset = offsetof(air_status_t, held), .unit = "s", .ticks = 1, .help = "so far" },
 	FIELD(air_status_t, waiting, CONTROL_INT, NULL, "programs in the queue"),
 	FIELD(air_status_t, programs, CONTROL_INT, NULL, "with a channel on this frequency"),
 	FIELD(air_status_t, sending, CONTROL_INT, NULL, "of them now"),

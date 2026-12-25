@@ -505,7 +505,7 @@ static const setting_t record_settings[] = {
 
 static const control_field_t record_fields[] = {
 	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(record_status_t, state), .choices = record_states },
-	FIELD(record_status_t, seconds, CONTROL_DOUBLE, "s", "recorded"),
+	{ .name = "seconds", .type = CONTROL_DOUBLE, .offset = offsetof(record_status_t, seconds), .unit = "s", .ticks = 1, .help = "recorded" },
 	FIELD(record_status_t, dropped, CONTROL_ULONG, NULL, "samples lost because the disk was too slow"),
 	{ .name = NULL }
 };
@@ -566,7 +566,7 @@ typedef struct calibration_cfg {
 
 typedef struct calibration_status {
 	char	driver[32], device[128], time[32], method[32], by[32];
-	double	ppm, uncertainty, temperature, age;
+	double	ppm, uncertainty, temperature, measured_at;
 	int	used;
 } calibration_status_t;
 
@@ -582,7 +582,7 @@ static const control_field_t calibration_fields[] = {
 	FIELD(calibration_status_t, ppm, CONTROL_DOUBLE, "ppm", "the newest correction stored, unknown: none"),
 	FIELD(calibration_status_t, used, CONTROL_BOOL, NULL, "it is the correction in use"),
 	FIELD(calibration_status_t, time, CONTROL_STRING, NULL, "measured at, UTC"),
-	FIELD(calibration_status_t, age, CONTROL_DOUBLE, "days", NULL),
+	FIELD(calibration_status_t, measured_at, CONTROL_TIME, NULL, NULL),
 	FIELD(calibration_status_t, uncertainty, CONTROL_DOUBLE, "ppm", NULL),
 	FIELD(calibration_status_t, temperature, CONTROL_DOUBLE, "C", "of the device then"),
 	FIELD(calibration_status_t, method, CONTROL_STRING, NULL, NULL),
@@ -612,7 +612,7 @@ static void calibration_get_status(void *obj, void *status)
 	const sdr_cal_entry_t *e = &cache[tx].entry;
 	struct tm tm;
 
-	s->ppm = s->uncertainty = s->temperature = s->age = NAN;
+	s->ppm = s->uncertainty = s->temperature = s->measured_at = NAN;
 	if (sdr_cal_found(tx, s->driver, sizeof(s->driver), s->device, sizeof(s->device)) < 0)
 		return;
 	if (!cache[tx].read_at || now - cache[tx].read_at >= 1.0) {
@@ -625,7 +625,7 @@ static void calibration_get_status(void *obj, void *status)
 	s->used = fabs((tx ? sdr_config->tx_ppm : sdr_config->rx_ppm) - e->ppm) < 0.0005;
 	gmtime_r(&e->time, &tm);
 	strftime(s->time, sizeof(s->time), "%Y-%m-%dT%H:%M:%SZ", &tm);
-	s->age = difftime(time(NULL), e->time) / 86400.0;
+	s->measured_at = (double)e->time;
 	if (e->uncert_ppm >= 0.0)
 		s->uncertainty = e->uncert_ppm;
 	s->temperature = e->temp_c;
@@ -979,8 +979,10 @@ static const control_field_t file_fields[] = {
 	FIELD(file_status_t, name, CONTROL_TEXT, NULL, "the first one of a list"),
 	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(file_status_t, state), .choices = file_states,
 	  .help = "drain: at its end, the filters and decoders still work" },
-	FIELD(file_status_t, position, CONTROL_DOUBLE, "s", "read or written; counts on when the file plays again"),
-	FIELD(file_status_t, time, CONTROL_STRING, NULL, "UTC of the recording at this position; empty: not known"),
+	{ .name = "position", .type = CONTROL_DOUBLE, .offset = offsetof(file_status_t, position), .unit = "s", .ticks = 1,
+	  .help = "read or written; counts on when the file plays again" },
+	{ .name = "time", .type = CONTROL_STRING, .offset = offsetof(file_status_t, time), .ticks = 1,
+	  .help = "UTC of the recording at this position; empty: not known" },
 	FIELD(file_status_t, fast, CONTROL_BOOL, NULL, "as fast as the program works, else in real time"),
 	FIELD(file_status_t, loop, CONTROL_BOOL, NULL, "plays again at its end"),
 	FIELD(file_status_t, seconds, CONTROL_DOUBLE, "s", "stops after so much; 0: all of it"),

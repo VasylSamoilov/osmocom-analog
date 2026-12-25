@@ -297,6 +297,7 @@ static void test_two_way(void)
 	check(refused(run("tx/ch0/keying.schedule", "\"when\":\"soon\",\"seconds\":5"), "EINVAL"), "a time that is none is refused");
 	check(ok(run("tx/ch0/keying.schedule", "\"when\":\"+60\",\"seconds\":5")) && !strcmp(get("tx/ch0/keying.queued"), "1")
 	   && fabs(atof(get("tx/ch0/keying.next")) - 60.0) < 0.5, "live audio in 60 s waits");
+	check(strstr(ask("{\"op\":\"list\",\"addr\":\"sdr/tx/ch0/keying\"}"), "{\"name\":\"next\",\"type\":\"double\",\"unit\":\"s\",\"ticks\":true") != NULL, "they are marked");
 	check(ok(run("tx/ch0/keying.clear", "")) && !strcmp(get("tx/ch0/keying.queued"), "0"), "and is forgotten");
 	check(ok(set("rx/ch0/receiver.afc", "true")) && ok(set("rx/ch0/receiver.afc_time", "0.5")), "AFC on");
 	on_air(0.5, 0.0);
@@ -566,7 +567,7 @@ static void test_broadcast(void)
 		   && !strcmp(get("rx/ch0/rds.item"), "\"24 18:30\"") && !strcmp(get("rx/ch0/rds.music"), "false") && !strcmp(get("rx/ch0/rds.compressed"), "true") && !strcmp(get("rx/ch0/rds.stereo"), "true"), "received");
 		rx.rds_dec.ct_valid = 1;
 		snprintf(clock, sizeof(clock), "%s", get("rx/ch0/rds.clock"));
-		check(strcmp(clock, "\"\""), "with its clock");
+		check(strcmp(clock, "null"), "with its clock");
 		check(ok(set("tx/ch0/rds.text", "\"\"")) && ok(run("tx/ch0/rds.network", "\"pi\":\"5678\",\"name\":\"NEW ONE\"")), "a network");
 
 		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"D3C3\",\"ps\":\"OTHER 99\"}}")), "PI and name change");
@@ -588,9 +589,9 @@ static void test_broadcast(void)
 	rx.rds_dec.ct_valid = 1;
 	rx.rds_dec.ct_utc_timestamp = 1524533580;
 	rx.rds_dec.ct_offset = -14;
-	check(!strcmp(get("rx/ch0/rds.clock"), "\"2018-04-23T18:33-07:00\""), "date and time of the station");
+	check(!strcmp(get("rx/ch0/rds.clock"), "1524533580") && !strcmp(get("rx/ch0/rds.clock_offset"), "-7"), "date and time of the station");
 	rx.rds_dec.ct_offset = 11;
-	check(!strcmp(get("rx/ch0/rds.clock"), "\"2018-04-24T07:03+05:30\""), "with half an hour");
+	check(!strcmp(get("rx/ch0/rds.clock"), "1524533580") && !strcmp(get("rx/ch0/rds.clock_offset"), "5.5"), "with half an hour");
 
 	/* a running name */
 	check(refused(set("tx/ch0/rds.run_text", "\"SHORT\""), "EINVAL"), "a text that fits is refused as a running one");
