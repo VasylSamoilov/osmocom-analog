@@ -11,6 +11,7 @@
 typedef struct config_status {
 	const char	*file;
 	int		changed;
+	char		unsaved[8192];
 } config_status_t;
 
 /* the changed settings of one save */
@@ -175,6 +176,8 @@ done:
 static const control_field_t fields[] = {
 	{ .name = "file", .type = CONTROL_TEXT, .offset = offsetof(config_status_t, file), .help = "read at the start, before the command line" },
 	{ .name = "changed", .type = CONTROL_INT, .offset = offsetof(config_status_t, changed), .help = "settings changed since the start and not saved" },
+	{ .name = "unsaved", .type = CONTROL_LIST, .offset = offsetof(config_status_t, unsaved),
+	  .help = "these settings, as many as fit into 8 kB: setting (its address), saved (its value in the file or at the start), value (now)" },
 	{ .name = NULL }
 };
 
@@ -184,6 +187,8 @@ static void get_status(void __attribute__((unused)) *obj, void *status)
 
 	s->file = options_file();
 	s->changed = control_changed_settings(NULL, NULL);
+	if (s->changed)
+		control_unsaved(s->unsaved, sizeof(s->unsaved));
 }
 
 static const control_field_t save_result[] = {
@@ -194,8 +199,31 @@ static const control_field_t save_result[] = {
 	{ .name = NULL }
 };
 
+typedef struct revert_args {
+	char	setting[256];
+} revert_args_t;
+
+static const setting_t revert_args[] = {
+	{ .name = "setting", .type = SETTING_STRING, .offset = offsetof(revert_args_t, setting), .max = 256,
+	  .help = "address of one setting, or of a component with all below it; empty: all" },
+	{ .name = NULL }
+};
+
+static const control_field_t revert_result[] = {
+	{ .name = "reverted", .type = CONTROL_LIST, .help = "setting, value (now)" },
+	{ .name = "not_reverted", .type = CONTROL_LIST, .help = "setting, why" },
+	{ .name = NULL }
+};
+
+static int run_revert(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	return control_revert(((const revert_args_t *)args)->setting, result, why, len);
+}
+
 static const control_action_t actions[] = {
 	{ .name = "save", .help = "write the settings changed since the start into the config file", .result = save_result, .run = run_save },
+	{ .name = "revert", .help = "give the settings that were changed and not saved the values again that they had", .args = revert_args,
+	  .args_size = sizeof(revert_args_t), .result = revert_result, .run = run_revert },
 	{ .name = NULL }
 };
 

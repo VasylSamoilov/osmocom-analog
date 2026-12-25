@@ -161,7 +161,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<network>/ch<n>.wave` | a stream (see Protocol): the received signal as the decoder of the channel gets it, demodulated, after gain and de-emphasis; 1 is the deviation of speech level |
 | `<network>/ch<n>.sent` | a stream: what modulates the transmitter of the channel, in Hz with FM, also while the carrier is off |
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...) and state in the words of the status display (all of them are the `choices` in `list`, without MPT 1327), the phones or pagers that are served or wait on it (`subscribers`, a list of the first 32, each with `number` and `state`; `subscriber_count`: all of them), frequencies, its channels on the SDR (`iq_tx` and `iq_rx`, the paths of the components `sdr/tx/ch<k>` and `sdr/rx/ch<k>`; `null` without one, with a sound card). A subscriber is told a new state and new phones at once, not at its `every`; `ermes`, `golay` and `mobitex` show no state |
-| `config` | the config file and how many settings were changed since the start and not saved; `save` |
+| `config` | the config file, how many settings were changed since the start and not saved (`changed`) and which (`unsaved`); `save`, `revert` |
 | `program` | every program: `root`, the path of its own components (`nmt`, empty for a tool); `kind`: `network`, `pager`, `radio`, `backend` or `tool`; `started_at`, seconds since 1970. Event `exit` with the exit `code` when the program ends, before the connections are closed |
 | `sdr.tx_broken` | an event: the device takes no more samples to send, the program ends with the exit `code` that follows in `program.exit` |
 | `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end; events `ended` with numbers, `channel` and `channel_path`, `started_at`, `answered_at`, `duration` (seconds from the answer to the end, not known: never answered) and cause, and `digit` for each DTMF digit a phone sends in a call (AMPS, NMT) |
@@ -279,7 +279,13 @@ reason.
 - The command line is read after the file. `command_line_wins` is true for an option that was
   also on the command line: with the same command line the next start uses that value. For a line of a
   station these are the options after its `-f`.
-- It is refused with `--no-config`. osmoconvert reads no config file and has no `config`.
+- `config.save` is refused with `--no-config`. osmoconvert reads no config file and has no `config`.
+
+`config.unsaved` lists the settings that `config.save` would write, each with its address (`setting`), the value it had
+at the start or when it was saved (`saved`) and the one in use (`value`). `config.revert` gives them the saved values
+again, also with `--no-config`: all of them, one (`setting=sdr/rx.gain`) or those of a component and all below it
+(`setting=sdr/rx`). The settings of one component change together. The answer lists what is `reverted`, and what is
+`not_reverted` with the reason. The config file is not read again and not written.
 
 ## Protocol
 

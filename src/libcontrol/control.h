@@ -160,6 +160,12 @@ void control_stream_frames(control_stream_t *stream, const float *frames, int nu
  * component's settings of now, give may be NULL. Without those that are not the program's own. */
 int control_changed_settings(void (*give)(void *arg, const control_component_t *component, const setting_t *s, const void *cfg), void *arg);
 void control_setting_saved(const control_component_t *component, const setting_t *s, const void *cfg);
+/* The same settings as a JSON list of objects with "setting" (the address), "saved" and "value" (of now): those that fit into size */
+void control_unsaved(char *list, size_t size);
+/* Give them their saved values again: those of the setting <path>.<name>, of a component and all below it, or all (""). The
+ * settings of a component change together. Writes the lists "reverted" and "not_reverted" to result.
+ * 0 or -ENOENT with the reason in why */
+int control_revert(const char *addr, json_out_t *result, char *why, size_t len);
 
 /* Offer the component "config" with the action "save"; for programs that read a config file (config.c) */
 void config_control_add(void);

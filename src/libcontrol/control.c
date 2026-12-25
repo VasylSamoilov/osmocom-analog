@@ -243,6 +243,13 @@ static int same_setting(const setting_t *s, const void *a, const void *b)
 	return !memcmp(p, q, (s->type == SETTING_DOUBLE) ? sizeof(double) : sizeof(int));
 }
 
+static void copy_setting(const setting_t *s, void *to, const void *from)
+{
+	size_t size = (s->type == SETTING_STRING) ? (size_t)s->max : (s->type == SETTING_DOUBLE) ? sizeof(double) : sizeof(int);
+
+	memcpy((char *)to + s->offset, (const char *)from + s->offset, size);
+}
+
 int control_changed_settings(void (*give)(void *arg, const control_component_t *component, const setting_t *s, const void *cfg), void *arg)
 {
 	const entry_t *e;
@@ -270,13 +277,10 @@ int control_changed_settings(void (*give)(void *arg, const control_component_t *
 void control_setting_saved(const control_component_t *component, const setting_t *s, const void *cfg)
 {
 	const entry_t *e;
-	size_t size;
 
 	for (e = entries; e; e = e->next) {
-		if (e->c != component)
-			continue;
-		size = (s->type == SETTING_STRING) ? (size_t)s->max : (s->type == SETTING_DOUBLE) ? sizeof(double) : sizeof(int);
-		memcpy(e->base + s->offset, (const char *)cfg + s->offset, size);
+		if (e->c == component)
+			copy_setting(s, e->base, cfg);
 	}
 }
 
@@ -894,6 +898,144 @@ static void do_get(json_out_t *out, const json_node_t *request, const char *addr
 
 /* One setting ("addr" of a field and "value"), or several of a component as one change
  * ("addr" of the component and "values") */
+typedef struct unsaved {
+	char	*list;
+	size_t	size;
+} unsaved_t;
+
+static const entry_t *entry_of(const control_component_t *c)
+{
+	const entry_t *e;
+
+	for (e = entries; e && e->c != c; e = e->next)
+		;
+	return e;
+}
+
+static void open_setting(json_out_t *out, const control_component_t *c, const setting_t *s)
+{
+	char addr[256];
+
+	snprintf(addr, sizeof(addr), "%s.%s", c->path, s->name);
+	json_open(out, NULL, '{');
+	json_string(out, "setting", addr);
+}
+
+static void add_unsaved(void *arg, const control_component_t *c, const setting_t *s, const void *cfg)
+{
+	const unsaved_t *u = arg;
+	json_out_t item = { 0 };
+
+	open_setting(&item, c, s);
+	write_setting(&item, "saved", s, entry_of(c)->base);
+	write_setting(&item, "value", s, cfg);
+	json_close(&item, '}');
+	json_list_add(u->list, u->size, &item);
+	json_free(&item);
+}
+
+void control_unsaved(char *list, size_t size)
+{
+	unsaved_t u = { .list = list, .size = size };
+
+	list[0] = '\0';
+	control_changed_settings(add_unsaved, &u);
+}
+
+/* The changed settings of one component, or the one called name */
+static void revert_component(const entry_t *e, const char *name, json_out_t *done, json_out_t *refused)
+{
+	const control_component_t *c = e->c;
+	size_t size = c->cfg_size + 1;
+	char *old = calloc(1, size), *new = malloc(size), *now = calloc(1, size), why[256] = "";
+	const setting_t *s;
+	int rc = 0, differs = 0;
+
+	if (!old || !new || !now)
+		goto end;
+	c->get_cfg(c->obj, old);
+	memcpy(new, old, size);
+	for (s = c->settings; s->name; s++) {
+		if ((name && strcmp(s->name, name)) || same_setting(s, e->base, old))
+			continue;
+		if (!c->apply || apply_class(c, s) == SETTING_RESTART) {
+			open_setting(refused, c, s);
+			json_string(refused, "why", "only at the start of the program");
+			json_close(refused, '}');
+			continue;
+		}
+		copy_setting(s, new, e->base);
+		differs = 1;
+	}
+	if (!differs)
+		goto end;
+	rc = c->apply(c->obj, new, why, sizeof(why));
+	c->get_cfg(c->obj, now);
+	for (s = c->settings; s->name; s++) {
+		if (same_setting(s, old, new))
+			continue;
+		if (rc == 0 && same_setting(s, new, now)) {
+			open_setting(done, c, s);
+			write_setting(done, "value", s, now);
+			json_close(done, '}');
+		} else {
+			open_setting(refused, c, s);
+			json_string(refused, "why", (rc == 0) ? "the program uses another value" : why[0] ? why : "refused");
+			json_close(refused, '}');
+		}
+	}
+end:
+	free(old);
+	free(new);
+	free(now);
+}
+
+int control_revert(const char *addr, json_out_t *result, char *why, size_t len)
+{
+	const char *name = NULL;
+	const control_component_t *c = split_address(addr, &name);
+	json_out_t done = { 0 }, refused = { 0 };
+	json_node_t list = { .type = JSON_NUMBER };
+	unsigned long last = 0;
+	const entry_t *e;
+	int found = 0;
+
+	if (c && !find_setting(c, name))
+		c = NULL;
+	json_open(&done, NULL, '[');
+	json_open(&refused, NULL, '[');
+	/* applying a setting may offer or remove components: the next one is looked for by its number */
+	while (1) {
+		const entry_t *next = NULL;
+
+		for (e = entries; e; e = e->next) {
+			if (e->number > last && (!next || e->number < next->number))
+				next = e;
+		}
+		if (!next)
+			break;
+		last = next->number;
+		if (c ? (next->c != c) : (name || !is_below(next->c->path, addr)))
+			continue;
+		found = 1;
+		if (next->c->settings && !next->c->not_own)
+			revert_component(next, c ? name : NULL, &done, &refused);
+	}
+	json_close(&done, ']');
+	json_close(&refused, ']');
+	if (found) {
+		list.text = done.text;
+		json_copy(result, "reverted", &list);
+		list.text = refused.text;
+		json_copy(result, "not_reverted", &list);
+	} else {
+		snprintf(why, len, "nothing at '%.100s'", addr);
+	}
+	json_free(&done);
+	json_free(&refused);
+	return found ? 0 : -ENOENT;
+}
+
 static void do_set(json_out_t *out, const json_node_t *request, const char *addr)
 {
 	const json_node_t *value = json_get(request, "value"), *values = json_get(request, "values"), *v;

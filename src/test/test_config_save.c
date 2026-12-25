@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <stddef.h>
 #include <string.h>
+#include <errno.h>
 #include <unistd.h>
 #include <sys/stat.h>
 #include <sys/socket.h>
@@ -56,9 +57,14 @@ static void get_cfg(void *obj, void *cfg)
 	memcpy(cfg, obj, sizeof(radio_t));
 }
 
+static int refuse;
+
 static int apply(void *obj, const void *cfg, char *why, size_t len)
 {
-	(void)why; (void)len;
+	if (refuse) {
+		snprintf(why, len, "not now");
+		return -EBUSY;
+	}
 	memcpy(obj, cfg, sizeof(radio_t));
 	return 0;
 }
@@ -334,6 +340,7 @@ static int set(const char *name, const char *value)
 	return strstr(ask(request), "\"ok\":true") != NULL;
 }
 
+#define REVERT(addr) "{\"op\":\"do\",\"addr\":\"config.revert\",\"args\":{\"setting\":\"" addr "\"}}"
 #define SAVE "{\"op\":\"do\",\"addr\":\"config.save\"}"
 
 int main(void)
@@ -361,6 +368,29 @@ int main(void)
 	check(strstr(ask(SAVE), "{\"setting\":\"radio.gain\",\"option\":\"rx-gain\",\"value\":\"30.5\",\"command_line_wins\":false}") != NULL, "it is saved");
 	check(file_is("rx-gain 30.5\n"), "the file and its directory are made");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"config.changed\"}"), "\"value\":0") != NULL, "and nothing is left to save");
+
+	/* taken back */
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"config.unsaved\"}"), "\"value\":[]") != NULL, "no setting is listed as unsaved");
+	set("gain", "31");
+	set("antenna", "\"A\"");
+	ask("{\"op\":\"set\",\"addr\":\"unit2.gain\",\"value\":9}");
+	shown.gain = 8;
+	got = ask("{\"op\":\"get\",\"addr\":\"config.unsaved\"}");
+	check(strstr(got, "{\"setting\":\"radio.gain\",\"saved\":30.5,\"value\":31}") && strstr(got, "{\"setting\":\"radio.antenna\",\"saved\":\"\",\"value\":\"A\"}")
+	   && strstr(got, "{\"setting\":\"unit2.gain\",\"saved\":0,\"value\":9}") && !strstr(got, "shown"), "the unsaved settings with both values");
+	check(strstr(ask(REVERT("radio.nothing")), "ENOENT") && strstr(ask(REVERT("nowhere")), "ENOENT") && radio.gain == 31, "nothing at an address: refused");
+	got = ask(REVERT("radio.gain"));
+	check(strstr(got, "\"reverted\":[{\"setting\":\"radio.gain\",\"value\":30.5}],\"not_reverted\":[]") && radio.gain == 30.5 && !strcmp(radio.antenna, "A"),
+	      "one setting has the saved value again");
+	set("gain", "32");
+	refuse = 1;
+	got = ask(REVERT("radio"));
+	check(strstr(got, "\"reverted\":[],\"not_reverted\":[{\"setting\":\"radio.gain\",\"why\":\"not now\"},{\"setting\":\"radio.antenna\",\"why\":\"not now\"}]")
+	   && radio.gain == 32 && radio.antenna[0] == 'A', "what the program refuses is named");
+	refuse = 0;
+	ask(REVERT(""));
+	check(radio.gain == 30.5 && !radio.antenna[0] && unit2.gain == 0 && shown.gain == 8 && file_is("rx-gain 30.5\n")
+	   && strstr(ask("{\"op\":\"get\",\"addr\":\"config.changed\"}"), "\"value\":0"), "all of them, not those of another program; the file stays");
 
 	radio.gain = 40;
 	ask(SAVE);
