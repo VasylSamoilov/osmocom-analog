@@ -602,6 +602,12 @@ static void test_rows(int fd)
 	      "a change that the program tells: at once, only what differs");
 	control_changed(&row);
 	check(!take(fd)[0], "told again without a change: nothing");
+	control_changed_later(&row);
+	status.count = 25;
+	control_poll(now += 0.005);
+	got = take(fd);
+	check(strstr(got, "{\"event\":\"changed\",\"addr\":\"row/1.count\",") == got && count(got, "\n") == 1 && strstr(got, "\"value\":25}"),
+	      "a change that the program makes after it has told: at the next pass");
 	status.count = 23;
 	control_remove(&row);
 	got = take(fd);

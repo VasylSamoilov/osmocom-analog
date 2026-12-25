@@ -30,9 +30,10 @@ static void check(int ok, const char *what)
 
 static char answer[65536];
 
+static double now;
+
 static const char *ask(const char *request)
 {
-	static double now;
 	ssize_t n;
 	int i;
 
@@ -136,6 +137,42 @@ int main(void)
 	for (i = 0; i < 1000 && queued(201); i++)
 		get_codeword(&pocsag);
 	check(is(".waiting", "0") && is(".sent", "2") && strstr(ask("{\"op\":\"get\",\"addr\":\"pocsag/queue/4\"}"), "ENOENT"), "sent and gone");
+
+	/* what a subscriber is told about a message, with an interval that never comes */
+	{
+		const char *got, *added, *sent, *removed, *changed;
+
+		ask("{\"op\":\"subscribe\",\"addr\":\"pocsag/queue\",\"every\":1000}");
+		got = page("\"to\":\"203\",\"text\":\"x\",\"repeat\":1,\"interval\":60");
+		added = strstr(got, "{\"event\":\"added\",\"addr\":\"pocsag/queue/5\",");
+		check(strstr(got, "\"result\":{\"msg\":5}}\n") && added > got && strstr(added, "\"state\":\"waiting\",\"sent\":0,\"repeat\":1,")
+		   && !strstr(added + 2, "\"event\""), "a message is taken: the answer, then one added with its values");
+		for (i = 0; i < 1000 && !pocsag.current_msg; i++)
+			get_codeword(&pocsag);
+		for (i = 0; i < 1000 && pocsag.current_msg; i++)
+			get_codeword(&pocsag);
+		got = ask("{\"op\":\"hello\"}");
+		sent = strstr(got, "\"addr\":\"pocsag/queue.sent\"");
+		changed = strstr(got, "{\"event\":\"changed\",\"addr\":\"pocsag/queue/5.sent\",");
+		check(sent && changed > sent && strstr(changed, "\"value\":1}"), "sent: the event, then its new count at once");
+		got = ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/5.cancel\"}");
+		check(!strncmp(got, "{\"ok\":true}\n", 12) && strstr(got, "{\"event\":\"removed\",\"addr\":\"pocsag/queue/5\","), "cancelled: the answer, then removed");
+
+		/* a message that is sent and gone before the socket is looked at again */
+		got = "{\"op\":\"do\",\"addr\":\"pocsag.page\",\"args\":{\"to\":\"204\"}}\n";
+		if (send(fd, got, strlen(got), 0) < 0)
+			return 1;
+		control_poll(now += 1.0);
+		for (i = 0; i < 1000 && queued(204); i++)
+			get_codeword(&pocsag);
+		got = ask("{\"op\":\"hello\"}");
+		added = strstr(got, "{\"event\":\"added\",\"addr\":\"pocsag/queue/6\",");
+		sent = strstr(got, "\"addr\":\"pocsag/queue.sent\"");
+		removed = strstr(got, "{\"event\":\"removed\",\"addr\":\"pocsag/queue/6\",");
+		check(!strncmp(got, "{\"ok\":true,\"result\":{\"msg\":6}}\n", 31) && added && sent > added && removed > sent && !queued(204),
+		      "sent at once: the answer, added, sent, removed");
+		ask("{\"op\":\"unsubscribe\",\"addr\":\"pocsag/queue\"}");
+	}
 
 	pages_close();
 	control_stop();

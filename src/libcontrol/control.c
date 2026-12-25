@@ -46,7 +46,7 @@ typedef struct entry {
 	const control_component_t	*c;
 	unsigned long			number;
 	char				*base;		/* the settings at the start or as saved */
-	int				untold;		/* offered since the last pass: clients are not told yet */
+	int				untold;		/* offered or changed since the last pass: clients are told at the next one */
 } entry_t;
 
 /* What a client was told last about a component: its settings, then its status */
@@ -1138,6 +1138,18 @@ void control_changed(const control_component_t *component)
 		;
 	if (e)
 		tell_entry(e);
+}
+
+void control_changed_later(const control_component_t *component)
+{
+	entry_t *e;
+
+	for (e = entries; e && e->c != component; e = e->next)
+		;
+	if (e && !e->untold) {
+		e->untold = 1;
+		untold_n++;
+	}
 }
 
 /* A component goes: every client that covers it is told what it was not told yet, then that it is gone.

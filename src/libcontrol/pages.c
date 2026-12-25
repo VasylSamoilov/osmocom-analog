@@ -220,7 +220,12 @@ void pages_sent(page_t *page)
 	if (!page->in->ops)
 		return;
 	page->in->ops->get(page->msg, &sent.info);
+	/* the message is told before its transmission, and again after the program has counted it */
+	if (page->offered)
+		control_changed(&page->c);
 	control_event(&page->in->c, "sent", &sent);
+	if (page->offered)
+		control_changed_later(&page->c);
 }
 
 void pages_remove(page_t *page)

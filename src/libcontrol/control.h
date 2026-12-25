@@ -121,6 +121,8 @@ void control_remove(const control_component_t *component);
 void control_remove_gone(const control_component_t *component);
 /* The component is complete, or a value of it has changed: its subscribers are told now, not at their interval */
 void control_changed(const control_component_t *component);
+/* The same at the next pass of the socket, for values that the program still changes after this call */
+void control_changed_later(const control_component_t *component);
 /* Tell the subscribers of a component that is offered; data: the struct that the fields of the event describe */
 void control_event(const control_component_t *component, const char *name, const void *data);
 
