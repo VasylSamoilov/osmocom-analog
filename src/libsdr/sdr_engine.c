@@ -339,10 +339,144 @@ static int shared_rate(int sdr_rate, int dsp_rate, int n, const double *off, dou
 	return best;
 }
 
+/* The receive side of a group: a channel chain per channel (with a shared first stage when asked and possible) or the
+ * filter bank's channels. Returns 0, -1 with the error text set, -2 without memory */
+static int group_add_rx(sdr_engine_t *e, sdr_group_t *g, int dsp_rate, int n_rx, const double *rx_offset, int shared)
+{
+	int c, rc;
+
+	if (n_rx && g->chain) {
+		int in_rate = e->rx_rate, in_block = e->max_block;
+		double centre = 0.0;
+
+		/* opt-in: one first stage for the group's span (the NCO to its
+		 * middle and the halfbands down to the narrowest rate that holds
+		 * all channels), then each channel from that */
+		if (shared && (g->pre_rate = shared_rate(e->rx_rate, dsp_rate, n_rx, rx_offset, &centre)) > 0) {
+			double half = 0.0;
+
+			for (c = 0; c < n_rx; c++)
+				if (fabs(rx_offset[c] - centre) > half)
+					half = fabs(rx_offset[c] - centre);
+			half += 0.5 * dsp_rate;
+			rc = channelizer_rx_init(&g->pre, e->rx_rate, g->pre_rate, centre, 2.0 * half, e->max_block);
+			if (rc < 0) {
+				snprintf(error_text, sizeof(error_text), "shared stage at %+.0f Hz, %d S/s: %s", centre, g->pre_rate, channelizer_error());
+				g->pre_rate = 0;
+				g->n_rx = 0;
+				return -1;
+			}
+			g->pre_init = 1;
+			g->pre_centre = centre;
+			g->pre_max = (int)ceil((double)e->max_block * g->pre_rate / e->rx_rate) + 8;
+			g->pre_i = calloc(g->pre_max, sizeof(sample_t));
+			g->pre_q = calloc(g->pre_max, sizeof(sample_t));
+			g->pre_iq = calloc((size_t)2 * g->pre_max, sizeof(float));
+			if (!g->pre_i || !g->pre_q || !g->pre_iq)
+				return -2;
+			in_rate = g->pre_rate;
+			in_block = g->pre_max;
+		} else {
+			/* no room for a shared stage: the plain chain */
+			g->pre_rate = 0;
+			centre = 0.0;
+		}
+		/* the chain takes every SDR block whole: its output per block */
+		g->crx = calloc(n_rx, sizeof(*g->crx));
+		g->rx_max = (int)ceil((double)e->max_block * dsp_rate / e->rx_rate) + 8;
+		g->rx_out_i = calloc((size_t)n_rx * g->rx_max, sizeof(sample_t));
+		g->rx_out_q = calloc((size_t)n_rx * g->rx_max, sizeof(sample_t));
+		if (!g->crx || !g->rx_out_i || !g->rx_out_q)
+			return -2;
+		for (c = 0; c < n_rx; c++) {
+			g->rx_offset[c] = rx_offset[c];
+			/* the same guarantee as the tails: flat to 0.4 of the DSP rate */
+			rc = channelizer_rx_init(&g->crx[c], in_rate, dsp_rate, rx_offset[c] - centre, 2.0 * CHANNELIZER_PASS * dsp_rate, in_block);
+			if (rc < 0) {
+				snprintf(error_text, sizeof(error_text), "RX channel at %+.0f Hz, DSP rate %d: %s", rx_offset[c], dsp_rate, channelizer_error());
+				g->n_rx = c;
+				return -1;
+			}
+		}
+	} else if (n_rx) {
+		int fb = pfb_bin_rate(&e->bank_rx);
+
+		g->rx = calloc(n_rx, sizeof(*g->rx));
+		g->rx_max = (int)ceil((double)e->rx_frames_max * dsp_rate / fb) + 8;
+		g->rx_out_i = calloc((size_t)n_rx * g->rx_max, sizeof(sample_t));
+		g->rx_out_q = calloc((size_t)n_rx * g->rx_max, sizeof(sample_t));
+		if (!g->rx || !g->rx_out_i || !g->rx_out_q)
+			return -2;
+		for (c = 0; c < n_rx; c++) {
+			g->rx_offset[c] = rx_offset[c];
+			rc = pfb_chan_rx_init(&g->rx[c], &e->bank_rx, rx_offset[c], dsp_rate, e->rx_frames_max);
+			if (rc < 0) {
+				snprintf(error_text, sizeof(error_text), "RX channel at %+.0f Hz: %s", rx_offset[c], pfb_error());
+				g->n_rx = c;
+				return -1;
+			}
+		}
+	}
+
+	return 0;
+}
+
+/* The transmit side of a group: a channel chain per channel or the filter bank's channels.
+ * Returns 0, -1 with the error text set, -2 without memory */
+static int group_add_tx(sdr_engine_t *e, sdr_group_t *g, int dsp_rate, int n_tx, const double *tx_offset, int tx_target, int rows)
+{
+	int c, rc;
+
+	if (n_tx && g->chain) {
+		g->ctx = calloc(n_tx, sizeof(*g->ctx));
+		g->tx_max = (int)ceil((double)e->max_block * dsp_rate / e->tx_rate) + 8;
+		g->tx_in_i = calloc((size_t)n_tx * g->tx_max, sizeof(sample_t));
+		g->tx_in_q = calloc((size_t)n_tx * g->tx_max, sizeof(sample_t));
+		if (!g->ctx || !g->tx_in_i || !g->tx_in_q)
+			return -2;
+		for (c = 0; c < n_tx; c++) {
+			g->tx_offset[c] = tx_offset[c];
+			rc = channelizer_tx_init(&g->ctx[c], e->tx_rate, dsp_rate, tx_offset[c], 2.0 * CHANNELIZER_PASS * dsp_rate, g->tx_max);
+			if (rc < 0) {
+				snprintf(error_text, sizeof(error_text), "TX channel at %+.0f Hz, DSP rate %d: %s", tx_offset[c], dsp_rate, channelizer_error());
+				g->n_tx = c;
+				return -1;
+			}
+		}
+		/* what one pull makes on top of a block still to give */
+		g->tx_fifo_size = e->max_block + channelizer_tx_max(&g->ctx[0], g->tx_max) + 16;
+		g->tx_fifo = calloc((size_t)2 * g->tx_fifo_size, sizeof(float));
+		if (!g->tx_fifo)
+			return -2;
+		g->tx_target = (tx_target < rows - 1) ? tx_target : rows - 1;
+	} else if (n_tx) {
+		int fb = pfb_bin_rate(&e->bank_tx);
+
+		g->tx = calloc(n_tx, sizeof(*g->tx));
+		g->tx_max = (int)ceil((double)e->tx_frames_max * dsp_rate / fb) + 8;
+		g->tx_in_i = calloc((size_t)n_tx * g->tx_max, sizeof(sample_t));
+		g->tx_in_q = calloc((size_t)n_tx * g->tx_max, sizeof(sample_t));
+		if (!g->tx || !g->tx_in_i || !g->tx_in_q)
+			return -2;
+		for (c = 0; c < n_tx; c++) {
+			g->tx_offset[c] = tx_offset[c];
+			rc = pfb_chan_tx_init(&g->tx[c], &e->bank_tx, tx_offset[c], dsp_rate, g->tx_max);
+			if (rc < 0) {
+				snprintf(error_text, sizeof(error_text), "TX channel at %+.0f Hz: %s", tx_offset[c], pfb_error());
+				g->n_tx = c;
+				return -1;
+			}
+		}
+		g->tx_target = (tx_target < rows - 1) ? tx_target : rows - 1;
+	}
+
+	return 0;
+}
+
 static sdr_group_t *group_add(sdr_engine_t *e, int dsp_rate, int n_rx, const double *rx_offset, int n_tx, const double *tx_offset, int ring_ms, int tx_target, void *mem, size_t size, int shared)
 {
 	sdr_group_t *g = NULL;
-	int c, i, rc, rows;
+	int i, rc, rows;
 	size_t vsize;
 
 	error_text[0] = '\0';
@@ -404,120 +538,16 @@ static sdr_group_t *group_add(sdr_engine_t *e, int dsp_rate, int n_rx, const dou
 	g->view->rows = rows;
 	g->view->tx_scale = sdr_engine_tx_scale(e);
 	view_rings(g->view, n_rx, n_tx, rows, &g->rx_ring, &g->tx_ring);
-	if (n_rx && g->chain) {
-		int in_rate = e->rx_rate, in_block = e->max_block;
-		double centre = 0.0;
-
-		/* opt-in: one first stage for the group's span (the NCO to its
-		 * middle and the halfbands down to the narrowest rate that holds
-		 * all channels), then each channel from that */
-		if (shared && (g->pre_rate = shared_rate(e->rx_rate, dsp_rate, n_rx, rx_offset, &centre)) > 0) {
-			double half = 0.0;
-
-			for (c = 0; c < n_rx; c++)
-				if (fabs(rx_offset[c] - centre) > half)
-					half = fabs(rx_offset[c] - centre);
-			half += 0.5 * dsp_rate;
-			rc = channelizer_rx_init(&g->pre, e->rx_rate, g->pre_rate, centre, 2.0 * half, e->max_block);
-			if (rc < 0) {
-				snprintf(error_text, sizeof(error_text), "shared stage at %+.0f Hz, %d S/s: %s", centre, g->pre_rate, channelizer_error());
-				g->pre_rate = 0;
-				g->n_rx = 0;
-				goto fail;
-			}
-			g->pre_init = 1;
-			g->pre_centre = centre;
-			g->pre_max = (int)ceil((double)e->max_block * g->pre_rate / e->rx_rate) + 8;
-			g->pre_i = calloc(g->pre_max, sizeof(sample_t));
-			g->pre_q = calloc(g->pre_max, sizeof(sample_t));
-			g->pre_iq = calloc((size_t)2 * g->pre_max, sizeof(float));
-			if (!g->pre_i || !g->pre_q || !g->pre_iq)
-				goto nomem;
-			in_rate = g->pre_rate;
-			in_block = g->pre_max;
-		} else {
-			/* no room for a shared stage: the plain chain */
-			g->pre_rate = 0;
-			centre = 0.0;
-		}
-		/* the chain takes every SDR block whole: its output per block */
-		g->crx = calloc(n_rx, sizeof(*g->crx));
-		g->rx_max = (int)ceil((double)e->max_block * dsp_rate / e->rx_rate) + 8;
-		g->rx_out_i = calloc((size_t)n_rx * g->rx_max, sizeof(sample_t));
-		g->rx_out_q = calloc((size_t)n_rx * g->rx_max, sizeof(sample_t));
-		if (!g->crx || !g->rx_out_i || !g->rx_out_q)
-			goto nomem;
-		for (c = 0; c < n_rx; c++) {
-			g->rx_offset[c] = rx_offset[c];
-			/* the same guarantee as the tails: flat to 0.4 of the DSP rate */
-			rc = channelizer_rx_init(&g->crx[c], in_rate, dsp_rate, rx_offset[c] - centre, 2.0 * CHANNELIZER_PASS * dsp_rate, in_block);
-			if (rc < 0) {
-				snprintf(error_text, sizeof(error_text), "RX channel at %+.0f Hz, DSP rate %d: %s", rx_offset[c], dsp_rate, channelizer_error());
-				g->n_rx = c;
-				goto fail;
-			}
-		}
-	} else if (n_rx) {
-		int fb = pfb_bin_rate(&e->bank_rx);
-
-		g->rx = calloc(n_rx, sizeof(*g->rx));
-		g->rx_max = (int)ceil((double)e->rx_frames_max * dsp_rate / fb) + 8;
-		g->rx_out_i = calloc((size_t)n_rx * g->rx_max, sizeof(sample_t));
-		g->rx_out_q = calloc((size_t)n_rx * g->rx_max, sizeof(sample_t));
-		if (!g->rx || !g->rx_out_i || !g->rx_out_q)
-			goto nomem;
-		for (c = 0; c < n_rx; c++) {
-			g->rx_offset[c] = rx_offset[c];
-			rc = pfb_chan_rx_init(&g->rx[c], &e->bank_rx, rx_offset[c], dsp_rate, e->rx_frames_max);
-			if (rc < 0) {
-				snprintf(error_text, sizeof(error_text), "RX channel at %+.0f Hz: %s", rx_offset[c], pfb_error());
-				g->n_rx = c;
-				goto fail;
-			}
-		}
-	}
-	if (n_tx && g->chain) {
-		g->ctx = calloc(n_tx, sizeof(*g->ctx));
-		g->tx_max = (int)ceil((double)e->max_block * dsp_rate / e->tx_rate) + 8;
-		g->tx_in_i = calloc((size_t)n_tx * g->tx_max, sizeof(sample_t));
-		g->tx_in_q = calloc((size_t)n_tx * g->tx_max, sizeof(sample_t));
-		if (!g->ctx || !g->tx_in_i || !g->tx_in_q)
-			goto nomem;
-		for (c = 0; c < n_tx; c++) {
-			g->tx_offset[c] = tx_offset[c];
-			rc = channelizer_tx_init(&g->ctx[c], e->tx_rate, dsp_rate, tx_offset[c], 2.0 * CHANNELIZER_PASS * dsp_rate, g->tx_max);
-			if (rc < 0) {
-				snprintf(error_text, sizeof(error_text), "TX channel at %+.0f Hz, DSP rate %d: %s", tx_offset[c], dsp_rate, channelizer_error());
-				g->n_tx = c;
-				goto fail;
-			}
-		}
-		/* what one pull makes on top of a block still to give */
-		g->tx_fifo_size = e->max_block + channelizer_tx_max(&g->ctx[0], g->tx_max) + 16;
-		g->tx_fifo = calloc((size_t)2 * g->tx_fifo_size, sizeof(float));
-		if (!g->tx_fifo)
-			goto nomem;
-		g->tx_target = (tx_target < rows - 1) ? tx_target : rows - 1;
-	} else if (n_tx) {
-		int fb = pfb_bin_rate(&e->bank_tx);
-
-		g->tx = calloc(n_tx, sizeof(*g->tx));
-		g->tx_max = (int)ceil((double)e->tx_frames_max * dsp_rate / fb) + 8;
-		g->tx_in_i = calloc((size_t)n_tx * g->tx_max, sizeof(sample_t));
-		g->tx_in_q = calloc((size_t)n_tx * g->tx_max, sizeof(sample_t));
-		if (!g->tx || !g->tx_in_i || !g->tx_in_q)
-			goto nomem;
-		for (c = 0; c < n_tx; c++) {
-			g->tx_offset[c] = tx_offset[c];
-			rc = pfb_chan_tx_init(&g->tx[c], &e->bank_tx, tx_offset[c], dsp_rate, g->tx_max);
-			if (rc < 0) {
-				snprintf(error_text, sizeof(error_text), "TX channel at %+.0f Hz: %s", tx_offset[c], pfb_error());
-				g->n_tx = c;
-				goto fail;
-			}
-		}
-		g->tx_target = (tx_target < rows - 1) ? tx_target : rows - 1;
-	}
+	rc = group_add_rx(e, g, dsp_rate, n_rx, rx_offset, shared);
+	if (rc == -2)
+		goto nomem;
+	if (rc < 0)
+		goto fail;
+	rc = group_add_tx(e, g, dsp_rate, n_tx, tx_offset, tx_target, rows);
+	if (rc == -2)
+		goto nomem;
+	if (rc < 0)
+		goto fail;
 	g->view->tx_target = g->tx_target;
 	/* complete: the program side may attach (the magic last) */
 	g->view->version = SDR_VIEW_VERSION;
