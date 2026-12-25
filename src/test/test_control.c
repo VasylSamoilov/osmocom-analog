@@ -440,6 +440,75 @@ static void test_field_subscription(int fd)
 	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr\"}", "{\"ok\":true}");
 }
 
+/* Subscriptions of one connection that cover the same values */
+static void test_overlap(int fd)
+{
+	const char *got;
+
+	got = ask(fd, "{\"op\":\"subscribe\",\"addr\":\"sdr\",\"every\":0.1}");
+	check(count(got, "\"event\":\"snapshot\"") == 16 && count(got, "\"covers\":2") == 1, "a subscription to two components");
+	got = ask(fd, "{\"op\":\"subscribe\",\"addr\":\"sdr/rx\",\"every\":0.1}");
+	check(count(got, "\"event\":\"snapshot\"") == 11 && count(got, "\n") == 13, "a second one to one of them has its whole snapshot");
+	status.level = -9;
+	cfg.gain = 42;
+	poll_control(12);
+	got = take(fd);
+	check(count(got, "\"addr\":\"sdr/rx.level\"") == 1 && count(got, "\"addr\":\"sdr/rx.gain\"") == 1 && count(got, "\"addr\":\"sdr/rx2.gain\"") == 1
+	      && count(got, "\n") == 3, "a change that both cover is told once");
+	control_event(&rx, "full", NULL);
+	check(count(take(fd), "\n") == 1, "what happens is told once");
+	got = ask(fd, "{\"op\":\"subscribe\",\"addr\":\"sdr/rx.count\",\"every\":0.1}");
+	check(count(got, "\"event\":\"snapshot\"") == 1 && count(got, "\n") == 3, "a third one to one value has its snapshot");
+	status.count = 5;
+	poll_control(12);
+	check(count(take(fd), "\n") == 1, "a change that three cover is told once");
+
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr\"}", "{\"ok\":true}");
+	cfg.gain = 43;
+	poll_control(12);
+	got = take(fd);
+	check(count(got, "\"addr\":\"sdr/rx.gain\"") == 1 && count(got, "\n") == 1, "one of them ended: the other still tells its component, and only that");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx\"}", "{\"ok\":true}");
+	status.level = -10;
+	status.count = 6;
+	poll_control(12);
+	got = take(fd);
+	check(count(got, "\"addr\":\"sdr/rx.count\"") == 1 && count(got, "\n") == 1, "the one to one value is left: only that value");
+	control_remove(&rx);
+	poll_control(12);
+	got = take(fd);
+	check(strstr(got, "{\"event\":\"removed\",\"addr\":\"sdr/rx\"") == got && count(got, "\n") == 1, "its component removed");
+	control_add(&rx);
+	poll_control(12);
+	got = take(fd);
+	check(count(got, "\"addr\":\"sdr/rx.count\"") == 1 && count(got, "\n") == 1, "and offered again");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx.count\"}", "{\"ok\":true}");
+
+	/* the shorter interval counts where two cover a component */
+	ask(fd, "{\"op\":\"subscribe\",\"addr\":\"sdr\",\"every\":1}");
+	ask(fd, "{\"op\":\"subscribe\",\"addr\":\"sdr/rx\",\"every\":0.1}");
+	poll_control(100);
+	take(fd);
+	cfg.code = 7;
+	poll_control(12);
+	got = take(fd);
+	check(count(got, "\"addr\":\"sdr/rx.code\"") == 1 && count(got, "\n") == 1, "the component of both is told after the shorter interval");
+	poll_control(100);
+	got = take(fd);
+	check(count(got, "\"addr\":\"sdr/rx2.code\"") == 1 && count(got, "\n") == 1, "the other one after the longer");
+	/* a change that waits for its interval is not lost by the snapshot of a new subscription */
+	cfg.code = 8;
+	got = ask(fd, "{\"id\":9,\"op\":\"subscribe\",\"addr\":\"sdr/rx2.code\",\"every\":0.1}");
+	check(count(got, "\"event\":\"changed\",\"addr\":\"sdr/rx.code\"") == 1 && count(got, "\"event\":\"changed\",\"addr\":\"sdr/rx2.code\"") == 1
+	      && count(got, "\"event\":\"snapshot\",\"addr\":\"sdr/rx2.code\"") == 1 && count(got, "\n") == 5
+	      && strstr(got, "{\"id\":9,") > strstr(got, "\"changed\""), "a new subscription: what waits is told first, then its snapshot");
+	poll_control(120);
+	check(!take(fd)[0], "and not again");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr\"}", "{\"ok\":true}");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx\"}", "{\"ok\":true}");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx2.code\"}", "{\"ok\":true}");
+}
+
 static void run_tool(const char *path, const char *args, int status, const char *expected);
 
 static void test_clients(const char *path)
@@ -773,6 +842,7 @@ int main(void)
 	test_operations(fd);
 	test_subscription(fd);
 	test_field_subscription(fd);
+	test_overlap(fd);
 	test_clients(path);
 	test_half_close(path);
 	test_idle(path);

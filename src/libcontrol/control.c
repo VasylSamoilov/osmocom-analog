@@ -45,7 +45,7 @@ typedef struct entry {
 	char				*base;		/* the settings at the start or as saved */
 } entry_t;
 
-/* What a subscriber was told last about a component: its settings, then its status */
+/* What a client was told last about a component: its settings, then its status */
 typedef struct seen {
 	struct seen	*next;
 	unsigned long	number;
@@ -61,7 +61,7 @@ typedef struct subscription {
 	size_t			path_len;	/* of addr: the path */
 	const char		*field;		/* in addr: the name of the one value, NULL: all values */
 	double			every, due;
-	seen_t			*seen;
+	int			is_due;		/* in the pass that runs */
 } subscription_t;
 
 typedef struct client {
@@ -78,6 +78,7 @@ typedef struct client {
 	int		asked;		/* a request has arrived */
 	unsigned long	events;
 	subscription_t	*subscriptions;
+	seen_t		*seen;		/* one copy for all subscriptions */
 	int		local;		/* a Unix socket: descriptors can be passed */
 	int		admitted;	/* over TCP: the first request was hello with the secret */
 	control_stream_t *holds[MAX_HOLDS];	/* NULL: this place is free */
@@ -879,12 +880,6 @@ static void free_seen(seen_t *seen)
 
 static void free_subscription(subscription_t *sub)
 {
-	seen_t *seen;
-
-	while ((seen = sub->seen)) {
-		sub->seen = seen->next;
-		free_seen(seen);
-	}
 	free(sub->addr);
 	free(sub);
 }
@@ -922,19 +917,55 @@ static int covers(const subscription_t *sub, const char *path)
 	return is_below(path, sub->addr);
 }
 
+/* What the subscriptions of a client cover of the component at this path: 0 nothing, 1 single values, 2 all values.
+ * due: one of these subscriptions is due in this pass. */
+static int coverage(const client_t *client, const char *path, int *due)
+{
+	const subscription_t *sub;
+	int most = 0;
+
+	*due = 0;
+	for (sub = client->subscriptions; sub; sub = sub->next) {
+		if (!covers(sub, path))
+			continue;
+		if (!sub->field)
+			most = 2;
+		else if (!most)
+			most = 1;
+		*due |= sub->is_due;
+	}
+	return most;
+}
+
+/* A subscription of the client to a single value names this value */
+static int is_named(const client_t *client, const char *path, const char *name)
+{
+	const subscription_t *sub;
+
+	for (sub = client->subscriptions; sub; sub = sub->next) {
+		if (sub->field && !strcmp(sub->field, name) && covers(sub, path))
+			return 1;
+	}
+	return 0;
+}
+
 typedef struct tell {
 	client_t	*client;
 	const char	*event;
 	const char	*before;	/* what the client was told, NULL: nothing yet */
 	size_t		cfg_size;
 	const char	*only;		/* the name of the one value to tell, NULL: all */
+	const char	*named;		/* the path of the component: only the values that single subscriptions name */
 } tell_t;
 
 static void tell_value(void *arg, const char *addr, const setting_t *s, const control_field_t *f, const void *data)
 {
 	tell_t *tell = arg;
+	const char *name = s ? s->name : f->name;
 
-	if (tell->only && strcmp(tell->only, s ? s->name : f->name))
+	if (tell->only && strcmp(tell->only, name))
+		return;
+	if (tell->named && !is_named(tell->client, tell->named, name))
 		return;
 	if (tell->before && (s ? same_setting(s, tell->before, data) : same_field(f, tell->before + tell->cfg_size, data)))
 		return;
@@ -943,52 +974,111 @@ static void tell_value(void *arg, const char *addr, const setting_t *s, const co
 	event_end(tell->client);
 }
 
-/* Tell a subscriber what has changed since the last time; everything at first */
-static void serve_subscription(client_t *client, subscription_t *sub, const char *event)
+static seen_t *find_seen(const client_t *client, unsigned long number)
 {
+	seen_t *seen;
+
+	for (seen = client->seen; seen && seen->number != number; seen = seen->next)
+		;
+	return seen;
+}
+
+/* Keep the values of a component as what the client was told; seen is its copy so far, or NULL */
+static void keep_seen(client_t *client, seen_t *seen, const entry_t *e, const char *data, size_t cfg_size, size_t size)
+{
+	if (!seen) {
+		seen = calloc(1, sizeof(*seen) + size + 16);
+		if (seen && !(seen->path = strdup(e->c->path))) {
+			free(seen);
+			seen = NULL;
+		}
+		if (!seen)
+			return;
+		seen->number = e->number;
+		seen->cfg_size = cfg_size;
+		seen->next = client->seen;
+		client->seen = seen;
+	}
+	memcpy(seen->data, data, size);
+	seen->present = 1;
+}
+
+/* Tell a client what has changed since the last time in the components that a due subscription covers, and
+ * which components are gone. A value is told once, however many subscriptions cover it. all: every subscription is due. */
+static void serve_subscriptions(client_t *client, double now, int all)
+{
+	subscription_t *sub;
 	seen_t *seen, **link;
 	entry_t *e;
 	char *data;
 	size_t cfg_size, size;
+	int most, due = 0;
 
-	for (seen = sub->seen; seen; seen = seen->next)
+	for (sub = client->subscriptions; sub; sub = sub->next) {
+		sub->is_due = all || now >= sub->due;
+		if (sub->is_due)
+			sub->due = now + sub->every;
+		due |= sub->is_due;
+	}
+	if (!due)
+		return;
+	for (seen = client->seen; seen; seen = seen->next)
 		seen->present = 0;
 	for (e = entries; e; e = e->next) {
-		if (!covers(sub, e->c->path))
+		most = coverage(client, e->c->path, &due);
+		if (!most)
 			continue;
-		data = read_component(e->c, &cfg_size, &size);
+		seen = find_seen(client, e->number);
+		if (seen)
+			seen->present = 1;
+		data = due ? read_component(e->c, &cfg_size, &size) : NULL;
 		if (!data)
 			continue;
-		for (seen = sub->seen; seen && seen->number != e->number; seen = seen->next)
-			;
 		each_value(e->c, data, cfg_size, tell_value,
-			   &(tell_t){ client, event, seen ? seen->data : NULL, seen ? seen->cfg_size : 0, sub->field });
-		if (!seen) {
-			seen = calloc(1, sizeof(*seen) + size + 16);
-			if (seen && !(seen->path = strdup(e->c->path))) {
-				free(seen);
-				seen = NULL;
-			}
-			if (seen) {
-				seen->number = e->number;
-				seen->cfg_size = cfg_size;
-				seen->next = sub->seen;
-				sub->seen = seen;
-			}
-		}
-		if (seen) {
-			memcpy(seen->data, data, size);
-			seen->present = 1;
-		}
+			   &(tell_t){ client, "changed", seen ? seen->data : NULL, seen ? seen->cfg_size : 0, NULL, (most == 1) ? e->c->path : NULL });
+		keep_seen(client, seen, e, data, cfg_size, size);
 		free(data);
 	}
-	for (link = &sub->seen; (seen = *link);) {
+	for (link = &client->seen; (seen = *link);) {
 		if (seen->present) {
 			link = &seen->next;
 			continue;
 		}
 		event_open(client, "removed", seen->path);
 		event_end(client);
+		*link = seen->next;
+		free_seen(seen);
+	}
+}
+
+/* All values that a new subscription covers */
+static void tell_snapshot(client_t *client, const subscription_t *sub)
+{
+	entry_t *e;
+	char *data;
+	size_t cfg_size, size;
+
+	for (e = entries; e; e = e->next) {
+		data = covers(sub, e->c->path) ? read_component(e->c, &cfg_size, &size) : NULL;
+		if (!data)
+			continue;
+		each_value(e->c, data, cfg_size, tell_value, &(tell_t){ client, "snapshot", NULL, 0, sub->field, NULL });
+		keep_seen(client, find_seen(client, e->number), e, data, cfg_size, size);
+		free(data);
+	}
+}
+
+/* Forget what the client was told about components that no subscription covers any more */
+static void forget_seen(client_t *client)
+{
+	seen_t *seen, **link;
+	int due;
+
+	for (link = &client->seen; (seen = *link);) {
+		if (coverage(client, seen->path, &due)) {
+			link = &seen->next;
+			continue;
+		}
 		*link = seen->next;
 		free_seen(seen);
 	}
@@ -1042,6 +1132,8 @@ static void do_subscribe(client_t *client, const json_node_t *request, const cha
 		answer_no_address(&client->out, request, addr);
 		return;
 	}
+	/* what the subscriptions so far have to tell comes first: the snapshot makes the copy new */
+	serve_subscriptions(client, now, 1);
 	/* the same address again replaces the subscription */
 	for (link = &client->subscriptions; (sub = *link); link = &sub->next) {
 		if (!strcmp(sub->addr, addr)) {
@@ -1072,7 +1164,7 @@ static void do_subscribe(client_t *client, const json_node_t *request, const cha
 	json_number(&client->out, "every", sub->every);
 	json_integer(&client->out, "covers", count);
 	answer_end(&client->out);
-	serve_subscription(client, sub, "snapshot");
+	tell_snapshot(client, sub);
 	event_open(client, "synced", addr);
 	event_end(client);
 }
@@ -1085,6 +1177,7 @@ static void do_unsubscribe(client_t *client, const json_node_t *request, const c
 		if (!strcmp(sub->addr, addr)) {
 			*link = sub->next;
 			free_subscription(sub);
+			forget_seen(client);
 			answer(&client->out, request, 1);
 			answer_end(&client->out);
 			return;
@@ -1375,6 +1468,7 @@ static void close_client(client_t *client)
 		client->subscriptions = sub->next;
 		free_subscription(sub);
 	}
+	forget_seen(client);
 	stream_reader_close(&client->feed);
 	free(client->chunk);
 	free(client->in);
@@ -1602,7 +1696,6 @@ double control_time(void)
 void control_poll(double now)
 {
 	client_t *client;
-	subscription_t *sub;
 	int i;
 
 	/* the clock of a caller may start anywhere */
@@ -1628,12 +1721,8 @@ void control_poll(double now)
 			close_client(client);
 			continue;
 		}
-		for (sub = client->subscriptions; sub; sub = sub->next) {
-			if (now < sub->due || client->closing)
-				continue;
-			sub->due = now + sub->every;
-			serve_subscription(client, sub, "changed");
-		}
+		if (!client->closing)
+			serve_subscriptions(client, now, 0);
 		if (send_output(client, now) < 0 || (client->feed.header && !client->out.len && send_feed(client) < 0))
 			close_client(client);
 	}

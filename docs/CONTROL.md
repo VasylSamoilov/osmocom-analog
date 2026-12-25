@@ -315,6 +315,10 @@ with `covers` 0: components may come there later, calls and queued messages do. 
 value (`sdr/rx.overflows`) gives only that value. An address with a name that is no setting and no
 status of its component is refused with `ENOENT`.
 
+The subscriptions of one connection may cover the same values: a change is told once to the
+connection, and where two cover a component the shorter `every` counts. Each `subscribe` has its
+whole snapshot; changes that the earlier subscriptions still had to tell come before its answer.
+
 After `subscribe` every value comes as an event `snapshot`, then `synced`, then `changed` for each
 value that has changed, at most once per `every`. `removed` names a component that is gone. Events
 have a number `seq` that counts up for the connection, and the time in UTC:
