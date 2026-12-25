@@ -11466,12 +11466,479 @@ static void rds_group_ptyn(rds_decoder_t *rds)
 	}
 }
 
+/* paging, address group of an international functions message */
+static void rds_page_functions_address(rds_decoder_t *rds, uint8_t ab_flag)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* PSAC 1: international functions address group (M.2.1.6.6).
+	 * Address in C + D high byte; D low byte = country digits X1 X2. */
+	uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+	pd->address = addr;
+	pd->msg_type = RDS_PAGING_INTLFUNC;
+	pd->assembling = 1;
+	pd->assembly_start = get_time_t();
+	pd->msg_len = 0;
+	pd->last_ni = 1;
+	pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
+	pd->expected_psac = RDS_7A_PSAC_NUM10_DATA;
+	if (rds->verbose)
+		LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: INTLFUNC addr=%02u-%04u flag=%s (assembling)\n",
+		     addr / 10000, addr % 10000, PAG_AB(ab_flag));
+}
+
+/* paging, address group of an international 15 digit message */
+static void rds_page_intl15_address(rds_decoder_t *rds, uint8_t ab_flag)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* PSAC 7: international 15-digit numeric address group (M.2.1.6.5).
+	 * Address in C + D high byte; D low byte = country digits X1 X2. */
+	uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+	pd->address = addr;
+	pd->msg_type = RDS_PAGING_INTL15;
+	pd->assembling = 1;
+	pd->assembly_start = get_time_t();
+	pd->msg_len = 0;
+	pd->last_ni = 1;
+	pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
+	pd->expected_psac = RDS_7A_PSAC_NUM18_DATA1;
+	if (rds->verbose)
+		LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: INTL15 addr=%02u-%04u flag=%s (assembling)\n",
+		     addr / 10000, addr % 10000, PAG_AB(ab_flag));
+}
+
+/* paging, a tone only call: one group */
+static void rds_page_tone(rds_decoder_t *rds, uint8_t ab_flag)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* Tone-only: single group, address in C+D upper, ctrl in D lower */
+	uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+	uint8_t ctrl = b4 & 0xFF;
+	pd->address = addr;
+	pd->msg_type = RDS_PAGING_TONE;
+	pd->msg_valid = 1;
+	pd->last_type = RDS_PAGING_TONE;
+	pd->last_address = addr;
+	pd->last_msg[0] = '\0';
+	pd->last_msg_len = 0;
+	/* Enhanced control byte: E2E1E0 R P3P2P1P0 */
+	pd->last_ctrl = ctrl;
+	pd->last_tonetype = (ctrl >> RDS_PAGING_CTRL_E_SHIFT) & 0x07;
+	pd->last_r_flag = (ctrl >> RDS_PAGING_CTRL_R_BIT) & 1;
+	pd->last_call_counter = ctrl & 0x0F;
+	pd->last_ni = 0;
+	rds_paging_received(rds, ab_flag);
+}
+
+/* paging, address group of a 10 digit message */
+static void rds_page_num10_address(rds_decoder_t *rds, uint8_t ab_flag)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* 10-digit numeric: address group */
+	uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+	uint8_t nib[2] = { (b4 >> 4) & 0xF, b4 & 0xF };
+	pd->address = addr;
+	pd->msg_type = RDS_PAGING_NUM10;
+	pd->assembling = 1;
+	pd->assembly_start = get_time_t();
+	pd->msg_len = 0;
+	rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
+	pd->msg_len = 2;
+	pd->expected_psac = RDS_7A_PSAC_NUM10_DATA;
+	if (rds->verbose) {
+		char prog[RDS_PAGING_NUM10_DIGITS + 1];
+		int k;
+		for (k = 0; k < RDS_PAGING_NUM10_DIGITS; k++)
+			prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
+		prog[RDS_PAGING_NUM10_DIGITS] = '\0';
+		LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM10 addr=%02u-%04u flag=%s (assembling: \"%s\")\n",
+		     addr / 10000, addr % 10000, PAG_AB(ab_flag), prog);
+	}
+}
+
+/* paging, data group of a 10 digit or of an international functions message */
+static void rds_page_num10_data(rds_decoder_t *rds, uint8_t ab_flag)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* PSAC 3: 10-digit numeric data group, OR the international
+	 * functions data group (X3 + F1..F7 hex). */
+	if (pd->assembling && pd->msg_type == RDS_PAGING_INTLFUNC) {
+		/* Block C: X3 (hi nibble) completes country code; F1 F2 F3.
+		 * Block D: F4 F5 F6 F7. Functions use full hex 0-F. */
+		uint8_t x3 = (b3 >> 12) & 0xF;
+		pd->last_country_code += x3;
+		uint8_t nib[7] = {
+			(b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+			(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+		};
+		char tmp[8];
+		int n = rds_paging_hex_decode(nib, 7, tmp, sizeof(tmp));
+		memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+		pd->msg_len += n;
+		pd->msg_buf[pd->msg_len] = '\0';
+		pd->assembling = 0;
+		pd->msg_valid = 1;
+		pd->last_type = RDS_PAGING_INTLFUNC;
+		pd->last_address = pd->address;
+		memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+		pd->last_msg_len = pd->msg_len;
+		rds_paging_received(rds, ab_flag);
+		return;
+	}
+	/* 10-digit numeric: data group (8 digits) */
+	if (!pd->assembling || pd->msg_type != RDS_PAGING_NUM10) {
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: NUM10 data without address, ignoring\n");
+		return;
+	}
+	uint8_t nib[8] = {
+		(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+		(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+	};
+	char tmp[9];
+	rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
+	memcpy(pd->msg_buf + pd->msg_len, tmp, 8);
+	pd->msg_len += 8;
+	pd->msg_buf[pd->msg_len] = '\0';
+	pd->assembling = 0;
+	pd->msg_valid = 1;
+	pd->last_type = RDS_PAGING_NUM10;
+	pd->last_address = pd->address;
+	memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+	pd->last_msg_len = pd->msg_len;
+	rds_paging_received(rds, ab_flag);
+}
+
+/* paging, address group of an 18 digit message */
+static void rds_page_num18_address(rds_decoder_t *rds, uint8_t ab_flag)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* 18-digit numeric: address group */
+	uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+	uint8_t nib[2] = { (b4 >> 4) & 0xF, b4 & 0xF };
+	pd->address = addr;
+	pd->msg_type = RDS_PAGING_NUM18;
+	pd->assembling = 1;
+	pd->assembly_start = get_time_t();
+	pd->msg_len = 0;
+	rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
+	pd->msg_len = 2;
+	pd->expected_psac = RDS_7A_PSAC_NUM18_DATA1;
+	if (rds->verbose) {
+		char prog[RDS_PAGING_NUM18_DIGITS + 1];
+		int k;
+		for (k = 0; k < RDS_PAGING_NUM18_DIGITS; k++)
+			prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
+		prog[RDS_PAGING_NUM18_DIGITS] = '\0';
+		LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM18 addr=%02u-%04u flag=%s (assembling: \"%s\")\n",
+		     addr / 10000, addr % 10000, PAG_AB(ab_flag), prog);
+	}
+}
+
+/* paging, one of the two data groups of an 18 digit or of an international 15 digit message */
+static void rds_page_num18_data(rds_decoder_t *rds, uint8_t psac, uint8_t ab_flag)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* PSAC 5/6: 18-digit national data groups, OR 15-digit
+	 * international data groups (M.2.1.6.5). */
+	if (pd->assembling && pd->msg_type == RDS_PAGING_INTL15) {
+		if (psac == RDS_7A_PSAC_NUM18_DATA1) {
+			/* Group 2: X3 (block C hi nibble) completes country
+			 * code, then A1 A2 A3 (C) + A4 A5 A6 A7 (D). */
+			uint8_t x3 = (b3 >> 12) & 0xF;
+			pd->last_country_code += x3;
+			uint8_t nib[7] = {
+				(b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+				(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+			};
+			char tmp[8];
+			int n = rds_paging_bcd_decode(nib, 7, tmp, sizeof(tmp));
+			memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+			pd->msg_len += n;
+			pd->expected_psac = RDS_7A_PSAC_NUM18_DATA2;
+		} else {
+			/* Group 3: A8..A15 (8 digits across C and D). */
+			uint8_t nib[8] = {
+				(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+				(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+			};
+			char tmp[9];
+			int n = rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
+			memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+			pd->msg_len += n;
+			pd->msg_buf[pd->msg_len] = '\0';
+			pd->assembling = 0;
+			pd->msg_valid = 1;
+			pd->last_type = RDS_PAGING_INTL15;
+			pd->last_address = pd->address;
+			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+			pd->last_msg_len = pd->msg_len;
+			rds_paging_received(rds, ab_flag);
+		}
+		return;
+	}
+	/* 18-digit numeric: data groups */
+	if (!pd->assembling || pd->msg_type != RDS_PAGING_NUM18) {
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: NUM18 data without address, ignoring\n");
+		return;
+	}
+	if (psac != pd->expected_psac) {
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: NUM18 PSAC out of sequence (got %d, expected %d)\n",
+			     psac, pd->expected_psac);
+		return;
+	}
+	uint8_t nib[8] = {
+		(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+		(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+	};
+	char tmp[9];
+	rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
+	memcpy(pd->msg_buf + pd->msg_len, tmp, 8);
+	pd->msg_len += 8;
+	pd->msg_buf[pd->msg_len] = '\0';
+
+	if (psac == RDS_7A_PSAC_NUM18_DATA2) {
+		/* Complete */
+		pd->assembling = 0;
+		pd->msg_valid = 1;
+		pd->last_type = RDS_PAGING_NUM18;
+		pd->last_address = pd->address;
+		memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+		pd->last_msg_len = pd->msg_len;
+		rds_paging_received(rds, ab_flag);
+	} else {
+		pd->expected_psac = RDS_7A_PSAC_NUM18_DATA2;
+		if (rds->verbose) {
+			char prog[RDS_PAGING_NUM18_DIGITS + 1];
+			int k;
+			for (k = 0; k < RDS_PAGING_NUM18_DIGITS; k++)
+				prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
+			prog[RDS_PAGING_NUM18_DIGITS] = '\0';
+			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM18 addr=%02u-%04u (assembling: \"%s\")\n",
+			     pd->address / 10000, pd->address % 10000, prog);
+		}
+	}
+}
+
+/* paging, address group of a message of variable length: alphanumeric, numeric or functions */
+static void rds_page_variable_address(rds_decoder_t *rds, uint8_t ab_flag)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* PSAC=8: address group for alpha or enhanced variable-length.
+	 * Control byte in D lower byte determines message type via MT.
+	 * Only ALPHA and VNUM use this -- tone/basic numeric do not. */
+	uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+	uint8_t ctrl = b4 & 0xFF;
+	uint8_t mt = (ctrl >> RDS_PAGING_CTRL_MT_SHIFT) & 0x03;
+	pd->address = addr;
+	pd->assembling = 1;
+	pd->assembly_start = get_time_t();
+	pd->msg_len = 0;
+	pd->overflow_logged = 0;
+	pd->expected_psac = RDS_7A_PSAC_ALPHA_DATA_FIRST;
+	/* Enhanced control byte: MT1 MT0 NI R P3P2P1P0 */
+	pd->last_ctrl = ctrl;
+	pd->last_tonetype = 0;
+	pd->assembly_mt = mt;
+	pd->last_ni = (ctrl >> RDS_PAGING_CTRL_NI_BIT) & 1;
+	pd->last_r_flag = (ctrl >> RDS_PAGING_CTRL_R_BIT) & 1;
+	pd->last_call_counter = ctrl & 0x0F;
+	pd->last_country_code = 0;
+	pd->last_opc = 0;
+	pd->intl_pending = pd->last_ni; /* expect country code in next group */
+	pd->msg_type = (mt == RDS_PAGING_CTRL_MT_NUMERIC)   ? RDS_PAGING_VNUM
+		       : (mt == RDS_PAGING_CTRL_MT_FUNCTIONS) ? RDS_PAGING_FUNCTIONS
+							      : RDS_PAGING_ALPHA;
+	if (rds->verbose)
+		LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: %s addr=%02u-%04u flag=%s %s tx=%s cnt=%d ctrl=0x%02X (assembling)\n",
+		     rds_paging_type_name(pd->msg_type),
+		     addr / 10000, addr % 10000, PAG_AB(ab_flag),
+		     PAG_NI(pd->last_ni), PAG_R(pd->last_r_flag),
+		     pd->last_call_counter, ctrl);
+}
+
+/* paging, last data group of a message of variable length */
+static void rds_page_variable_end(rds_decoder_t *rds, uint8_t ab_flag)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* PSAC=0xF: end-of-message for alpha or vnum.
+	 * This group carries the final data, not an empty sentinel. */
+	if (!pd->assembling ||
+	    (pd->msg_type != RDS_PAGING_ALPHA && pd->msg_type != RDS_PAGING_VNUM &&
+	     pd->msg_type != RDS_PAGING_FUNCTIONS)) {
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: end (PSAC=F) without address, ignoring\n");
+		return;
+	}
+	if (pd->msg_type != RDS_PAGING_ALPHA) {
+		/* VNUM / FUNCTIONS: extract 8 nibbles from blocks C and D */
+		uint8_t nib[8] = {
+			(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+			(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+		};
+		char tmp[9];
+		int n = rds_paging_vdata_decode(pd->msg_type, nib, 8, tmp, sizeof(tmp));
+		if (rds_paging_dec_room(pd, n)) {
+			memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+			pd->msg_len += n;
+		}
+		/* Strip trailing BCD spaces (numeric only; functions has none) */
+		if (pd->msg_type == RDS_PAGING_VNUM)
+			while (pd->msg_len > 0 && pd->msg_buf[pd->msg_len - 1] == ' ')
+				pd->msg_len--;
+		rds_paging_dec_check_len(pd);
+		pd->assembling = 0;
+		pd->msg_buf[pd->msg_len] = '\0';
+		pd->msg_valid = 1;
+		pd->last_type = pd->msg_type;
+		pd->last_address = pd->address;
+		memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+		pd->last_msg_len = pd->msg_len;
+		rds_paging_received(rds, ab_flag);
+	} else {
+		/* Alpha: extract up to 4 characters from blocks C and D */
+		if (rds_paging_dec_room(pd, 4)) {
+			pd->msg_buf[pd->msg_len++] = (b3 >> 8) & 0xFF;
+			pd->msg_buf[pd->msg_len++] = b3 & 0xFF;
+			pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
+			pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
+		}
+		/* Strip trailing padding (spaces 0x20) from final group */
+		while (pd->msg_len > 0 && pd->msg_buf[pd->msg_len - 1] == 0x20)
+			pd->msg_len--;
+		rds_paging_dec_check_len(pd);
+		pd->assembling = 0;
+		pd->msg_buf[pd->msg_len] = '\0';
+		pd->msg_valid = 1;
+		pd->last_type = RDS_PAGING_ALPHA;
+		pd->last_address = pd->address;
+		memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+		pd->last_msg_len = pd->msg_len;
+		rds_paging_received(rds, ab_flag);
+	}
+}
+
+/* paging, data group of a message of variable length */
+static void rds_page_variable_data(rds_decoder_t *rds, uint8_t psac)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	if (!pd->assembling ||
+	    (pd->msg_type != RDS_PAGING_ALPHA && pd->msg_type != RDS_PAGING_VNUM &&
+	     pd->msg_type != RDS_PAGING_FUNCTIONS)) {
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: data (PSAC=%d) without address, ignoring\n", psac);
+		return;
+	}
+	/* International mode (EN 50067 M.3.5.7): first data group
+	 * has Block C = I1I2I3(12) + OPC(4), Block D = message data.
+	 * Extract country code, then process Block D only. */
+	if (pd->intl_pending) {
+		pd->intl_pending = 0;
+		uint8_t i1 = (b3 >> 12) & 0xF;
+		uint8_t i2 = (b3 >> 8) & 0xF;
+		uint8_t i3 = (b3 >> 4) & 0xF;
+		pd->last_country_code = i1 * 100 + i2 * 10 + i3;
+		pd->last_opc = b3 & 0xF;
+		if (rds->verbose) {
+			const char *cname = mcc_name(pd->last_country_code);
+			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: %s addr=%02u-%04u international: MCC=%d (%s) OPC=%d\n",
+			     rds_paging_type_name(pd->msg_type),
+			     pd->address / 10000, pd->address % 10000,
+			     pd->last_country_code,
+			     cname ? cname : "unknown",
+			     pd->last_opc);
+		}
+		/* Block D carries partial message data */
+		if (pd->msg_type != RDS_PAGING_ALPHA) {
+			uint8_t nib[4] = {
+				(b4 >> 12) & 0xF, (b4 >> 8) & 0xF,
+				(b4 >> 4) & 0xF, b4 & 0xF
+			};
+			char tmp[5];
+			int n = rds_paging_vdata_decode(pd->msg_type, nib, 4, tmp, sizeof(tmp));
+			if (rds_paging_dec_room(pd, n)) {
+				memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+				pd->msg_len += n;
+			}
+		} else {
+			/* Alpha: 2 chars from Block D */
+			if (rds_paging_dec_room(pd, 2)) {
+				pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
+				pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
+			}
+		}
+	} else if (pd->msg_type != RDS_PAGING_ALPHA) {
+		/* VNUM / FUNCTIONS: 8 nibbles per group */
+		uint8_t nib[8] = {
+			(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+			(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+		};
+		char tmp[9];
+		int n = rds_paging_vdata_decode(pd->msg_type, nib, 8, tmp, sizeof(tmp));
+		if (rds_paging_dec_room(pd, n)) {
+			memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+			pd->msg_len += n;
+		}
+	} else {
+		/* 4 alpha characters per group */
+		if (rds_paging_dec_room(pd, 4)) {
+			pd->msg_buf[pd->msg_len++] = (b3 >> 8) & 0xFF;
+			pd->msg_buf[pd->msg_len++] = b3 & 0xFF;
+			pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
+			pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
+		}
+	}
+	/* Update expected PSAC (cycles 9-14) */
+	pd->expected_psac = (psac < RDS_7A_PSAC_ALPHA_DATA_LAST) ? psac + 1 : RDS_7A_PSAC_ALPHA_DATA_FIRST;
+	if (rds->verbose) {
+		pd->msg_buf[pd->msg_len] = '\0';
+		if (pd->msg_type == RDS_PAGING_VNUM) {
+			LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: VNUM data PSAC=%d addr=%02u-%04u (assembling: \"%s...\")\n",
+			     psac, pd->address / 10000, pd->address % 10000, pd->msg_buf);
+		} else {
+			char alpha_partial[RDS_PAGING_DISP_SIZE];
+			rds_text_to_display((uint8_t *)pd->msg_buf, pd->msg_len, alpha_partial, sizeof(alpha_partial));
+			LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: ALPHA data PSAC=%d addr=%02u-%04u (assembling: \"%s...\")\n",
+			     psac, pd->address / 10000, pd->address % 10000, alpha_partial);
+		}
+	}
+}
+
 /* group 7A: radio paging */
 static void rds_group_paging(rds_decoder_t *rds)
 {
 	uint16_t b2 = rds->blocks[1];
-	uint16_t b3 = rds->blocks[2];
-	uint16_t b4 = rds->blocks[3];
 
 	/* Group 7A: Radio Paging (EN 50067 Annex M)
 	 * Block B bit 4: A/B flag, bits 3-0: PSAC */
@@ -11501,420 +11968,40 @@ static void rds_group_paging(rds_decoder_t *rds)
 	}
 
 	switch (psac) {
-	case RDS_7A_PSAC_FUNC_ADDR: {
-		/* PSAC 1: international functions address group (M.2.1.6.6).
-		 * Address in C + D high byte; D low byte = country digits X1 X2. */
-		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-		pd->address = addr;
-		pd->msg_type = RDS_PAGING_INTLFUNC;
-		pd->assembling = 1;
-		pd->assembly_start = get_time_t();
-		pd->msg_len = 0;
-		pd->last_ni = 1;
-		pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
-		pd->expected_psac = RDS_7A_PSAC_NUM10_DATA;
-		if (rds->verbose)
-			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: INTLFUNC addr=%02u-%04u flag=%s (assembling)\n",
-			     addr / 10000, addr % 10000, PAG_AB(ab_flag));
+	case RDS_7A_PSAC_FUNC_ADDR:
+		rds_page_functions_address(rds, ab_flag);
 		break;
-	}
-	case RDS_7A_PSAC_INTL15: {
-		/* PSAC 7: international 15-digit numeric address group (M.2.1.6.5).
-		 * Address in C + D high byte; D low byte = country digits X1 X2. */
-		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-		pd->address = addr;
-		pd->msg_type = RDS_PAGING_INTL15;
-		pd->assembling = 1;
-		pd->assembly_start = get_time_t();
-		pd->msg_len = 0;
-		pd->last_ni = 1;
-		pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
-		pd->expected_psac = RDS_7A_PSAC_NUM18_DATA1;
-		if (rds->verbose)
-			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: INTL15 addr=%02u-%04u flag=%s (assembling)\n",
-			     addr / 10000, addr % 10000, PAG_AB(ab_flag));
+	case RDS_7A_PSAC_INTL15:
+		rds_page_intl15_address(rds, ab_flag);
 		break;
-	}
-	case RDS_7A_PSAC_TONE: {
-		/* Tone-only: single group, address in C+D upper, ctrl in D lower */
-		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-		uint8_t ctrl = b4 & 0xFF;
-		pd->address = addr;
-		pd->msg_type = RDS_PAGING_TONE;
-		pd->msg_valid = 1;
-		pd->last_type = RDS_PAGING_TONE;
-		pd->last_address = addr;
-		pd->last_msg[0] = '\0';
-		pd->last_msg_len = 0;
-		/* Enhanced control byte: E2E1E0 R P3P2P1P0 */
-		pd->last_ctrl = ctrl;
-		pd->last_tonetype = (ctrl >> RDS_PAGING_CTRL_E_SHIFT) & 0x07;
-		pd->last_r_flag = (ctrl >> RDS_PAGING_CTRL_R_BIT) & 1;
-		pd->last_call_counter = ctrl & 0x0F;
-		pd->last_ni = 0;
-		rds_paging_received(rds, ab_flag);
+	case RDS_7A_PSAC_TONE:
+		rds_page_tone(rds, ab_flag);
 		break;
-	}
-	case RDS_7A_PSAC_NUM10_ADDR: {
-		/* 10-digit numeric: address group */
-		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-		uint8_t nib[2] = { (b4 >> 4) & 0xF, b4 & 0xF };
-		pd->address = addr;
-		pd->msg_type = RDS_PAGING_NUM10;
-		pd->assembling = 1;
-		pd->assembly_start = get_time_t();
-		pd->msg_len = 0;
-		rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
-		pd->msg_len = 2;
-		pd->expected_psac = RDS_7A_PSAC_NUM10_DATA;
-		if (rds->verbose) {
-			char prog[RDS_PAGING_NUM10_DIGITS + 1];
-			int k;
-			for (k = 0; k < RDS_PAGING_NUM10_DIGITS; k++)
-				prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
-			prog[RDS_PAGING_NUM10_DIGITS] = '\0';
-			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM10 addr=%02u-%04u flag=%s (assembling: \"%s\")\n",
-			     addr / 10000, addr % 10000, PAG_AB(ab_flag), prog);
-		}
+	case RDS_7A_PSAC_NUM10_ADDR:
+		rds_page_num10_address(rds, ab_flag);
 		break;
-	}
-	case RDS_7A_PSAC_NUM10_DATA: {
-		/* PSAC 3: 10-digit numeric data group, OR the international
-		 * functions data group (X3 + F1..F7 hex). */
-		if (pd->assembling && pd->msg_type == RDS_PAGING_INTLFUNC) {
-			/* Block C: X3 (hi nibble) completes country code; F1 F2 F3.
-			 * Block D: F4 F5 F6 F7. Functions use full hex 0-F. */
-			uint8_t x3 = (b3 >> 12) & 0xF;
-			pd->last_country_code += x3;
-			uint8_t nib[7] = {
-				(b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-				(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-			};
-			char tmp[8];
-			int n = rds_paging_hex_decode(nib, 7, tmp, sizeof(tmp));
-			memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-			pd->msg_len += n;
-			pd->msg_buf[pd->msg_len] = '\0';
-			pd->assembling = 0;
-			pd->msg_valid = 1;
-			pd->last_type = RDS_PAGING_INTLFUNC;
-			pd->last_address = pd->address;
-			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-			pd->last_msg_len = pd->msg_len;
-			rds_paging_received(rds, ab_flag);
-			break;
-		}
-		/* 10-digit numeric: data group (8 digits) */
-		if (!pd->assembling || pd->msg_type != RDS_PAGING_NUM10) {
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: NUM10 data without address, ignoring\n");
-			break;
-		}
-		uint8_t nib[8] = {
-			(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-			(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-		};
-		char tmp[9];
-		rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
-		memcpy(pd->msg_buf + pd->msg_len, tmp, 8);
-		pd->msg_len += 8;
-		pd->msg_buf[pd->msg_len] = '\0';
-		pd->assembling = 0;
-		pd->msg_valid = 1;
-		pd->last_type = RDS_PAGING_NUM10;
-		pd->last_address = pd->address;
-		memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-		pd->last_msg_len = pd->msg_len;
-		rds_paging_received(rds, ab_flag);
+	case RDS_7A_PSAC_NUM10_DATA:
+		rds_page_num10_data(rds, ab_flag);
 		break;
-	}
-	case RDS_7A_PSAC_NUM18_ADDR: {
-		/* 18-digit numeric: address group */
-		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-		uint8_t nib[2] = { (b4 >> 4) & 0xF, b4 & 0xF };
-		pd->address = addr;
-		pd->msg_type = RDS_PAGING_NUM18;
-		pd->assembling = 1;
-		pd->assembly_start = get_time_t();
-		pd->msg_len = 0;
-		rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
-		pd->msg_len = 2;
-		pd->expected_psac = RDS_7A_PSAC_NUM18_DATA1;
-		if (rds->verbose) {
-			char prog[RDS_PAGING_NUM18_DIGITS + 1];
-			int k;
-			for (k = 0; k < RDS_PAGING_NUM18_DIGITS; k++)
-				prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
-			prog[RDS_PAGING_NUM18_DIGITS] = '\0';
-			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM18 addr=%02u-%04u flag=%s (assembling: \"%s\")\n",
-			     addr / 10000, addr % 10000, PAG_AB(ab_flag), prog);
-		}
+	case RDS_7A_PSAC_NUM18_ADDR:
+		rds_page_num18_address(rds, ab_flag);
 		break;
-	}
 	case RDS_7A_PSAC_NUM18_DATA1:
-	case RDS_7A_PSAC_NUM18_DATA2: {
-		/* PSAC 5/6: 18-digit national data groups, OR 15-digit
-		 * international data groups (M.2.1.6.5). */
-		if (pd->assembling && pd->msg_type == RDS_PAGING_INTL15) {
-			if (psac == RDS_7A_PSAC_NUM18_DATA1) {
-				/* Group 2: X3 (block C hi nibble) completes country
-				 * code, then A1 A2 A3 (C) + A4 A5 A6 A7 (D). */
-				uint8_t x3 = (b3 >> 12) & 0xF;
-				pd->last_country_code += x3;
-				uint8_t nib[7] = {
-					(b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-					(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-				};
-				char tmp[8];
-				int n = rds_paging_bcd_decode(nib, 7, tmp, sizeof(tmp));
-				memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-				pd->msg_len += n;
-				pd->expected_psac = RDS_7A_PSAC_NUM18_DATA2;
-			} else {
-				/* Group 3: A8..A15 (8 digits across C and D). */
-				uint8_t nib[8] = {
-					(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-					(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-				};
-				char tmp[9];
-				int n = rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
-				memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-				pd->msg_len += n;
-				pd->msg_buf[pd->msg_len] = '\0';
-				pd->assembling = 0;
-				pd->msg_valid = 1;
-				pd->last_type = RDS_PAGING_INTL15;
-				pd->last_address = pd->address;
-				memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-				pd->last_msg_len = pd->msg_len;
-				rds_paging_received(rds, ab_flag);
-			}
-			break;
-		}
-		/* 18-digit numeric: data groups */
-		if (!pd->assembling || pd->msg_type != RDS_PAGING_NUM18) {
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: NUM18 data without address, ignoring\n");
-			break;
-		}
-		if (psac != pd->expected_psac) {
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: NUM18 PSAC out of sequence (got %d, expected %d)\n",
-				     psac, pd->expected_psac);
-			break;
-		}
-		uint8_t nib[8] = {
-			(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-			(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-		};
-		char tmp[9];
-		rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
-		memcpy(pd->msg_buf + pd->msg_len, tmp, 8);
-		pd->msg_len += 8;
-		pd->msg_buf[pd->msg_len] = '\0';
-
-		if (psac == RDS_7A_PSAC_NUM18_DATA2) {
-			/* Complete */
-			pd->assembling = 0;
-			pd->msg_valid = 1;
-			pd->last_type = RDS_PAGING_NUM18;
-			pd->last_address = pd->address;
-			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-			pd->last_msg_len = pd->msg_len;
-			rds_paging_received(rds, ab_flag);
-		} else {
-			pd->expected_psac = RDS_7A_PSAC_NUM18_DATA2;
-			if (rds->verbose) {
-				char prog[RDS_PAGING_NUM18_DIGITS + 1];
-				int k;
-				for (k = 0; k < RDS_PAGING_NUM18_DIGITS; k++)
-					prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
-				prog[RDS_PAGING_NUM18_DIGITS] = '\0';
-				LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM18 addr=%02u-%04u (assembling: \"%s\")\n",
-				     pd->address / 10000, pd->address % 10000, prog);
-			}
-		}
+	case RDS_7A_PSAC_NUM18_DATA2:
+		rds_page_num18_data(rds, psac, ab_flag);
 		break;
-	}
-	case RDS_7A_PSAC_ALPHA_ADDR: {
-		/* PSAC=8: address group for alpha or enhanced variable-length.
-		 * Control byte in D lower byte determines message type via MT.
-		 * Only ALPHA and VNUM use this -- tone/basic numeric do not. */
-		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-		uint8_t ctrl = b4 & 0xFF;
-		uint8_t mt = (ctrl >> RDS_PAGING_CTRL_MT_SHIFT) & 0x03;
-		pd->address = addr;
-		pd->assembling = 1;
-		pd->assembly_start = get_time_t();
-		pd->msg_len = 0;
-		pd->overflow_logged = 0;
-		pd->expected_psac = RDS_7A_PSAC_ALPHA_DATA_FIRST;
-		/* Enhanced control byte: MT1 MT0 NI R P3P2P1P0 */
-		pd->last_ctrl = ctrl;
-		pd->last_tonetype = 0;
-		pd->assembly_mt = mt;
-		pd->last_ni = (ctrl >> RDS_PAGING_CTRL_NI_BIT) & 1;
-		pd->last_r_flag = (ctrl >> RDS_PAGING_CTRL_R_BIT) & 1;
-		pd->last_call_counter = ctrl & 0x0F;
-		pd->last_country_code = 0;
-		pd->last_opc = 0;
-		pd->intl_pending = pd->last_ni; /* expect country code in next group */
-		pd->msg_type = (mt == RDS_PAGING_CTRL_MT_NUMERIC)   ? RDS_PAGING_VNUM
-			       : (mt == RDS_PAGING_CTRL_MT_FUNCTIONS) ? RDS_PAGING_FUNCTIONS
-								      : RDS_PAGING_ALPHA;
-		if (rds->verbose)
-			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: %s addr=%02u-%04u flag=%s %s tx=%s cnt=%d ctrl=0x%02X (assembling)\n",
-			     rds_paging_type_name(pd->msg_type),
-			     addr / 10000, addr % 10000, PAG_AB(ab_flag),
-			     PAG_NI(pd->last_ni), PAG_R(pd->last_r_flag),
-			     pd->last_call_counter, ctrl);
+	case RDS_7A_PSAC_ALPHA_ADDR:
+		rds_page_variable_address(rds, ab_flag);
 		break;
-	}
-	case RDS_7A_PSAC_ALPHA_END: {
-		/* PSAC=0xF: end-of-message for alpha or vnum.
-		 * This group carries the final data, not an empty sentinel. */
-		if (!pd->assembling ||
-		    (pd->msg_type != RDS_PAGING_ALPHA && pd->msg_type != RDS_PAGING_VNUM &&
-		     pd->msg_type != RDS_PAGING_FUNCTIONS)) {
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: end (PSAC=F) without address, ignoring\n");
-			break;
-		}
-		if (pd->msg_type != RDS_PAGING_ALPHA) {
-			/* VNUM / FUNCTIONS: extract 8 nibbles from blocks C and D */
-			uint8_t nib[8] = {
-				(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-				(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-			};
-			char tmp[9];
-			int n = rds_paging_vdata_decode(pd->msg_type, nib, 8, tmp, sizeof(tmp));
-			if (rds_paging_dec_room(pd, n)) {
-				memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-				pd->msg_len += n;
-			}
-			/* Strip trailing BCD spaces (numeric only; functions has none) */
-			if (pd->msg_type == RDS_PAGING_VNUM)
-				while (pd->msg_len > 0 && pd->msg_buf[pd->msg_len - 1] == ' ')
-					pd->msg_len--;
-			rds_paging_dec_check_len(pd);
-			pd->assembling = 0;
-			pd->msg_buf[pd->msg_len] = '\0';
-			pd->msg_valid = 1;
-			pd->last_type = pd->msg_type;
-			pd->last_address = pd->address;
-			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-			pd->last_msg_len = pd->msg_len;
-			rds_paging_received(rds, ab_flag);
-		} else {
-			/* Alpha: extract up to 4 characters from blocks C and D */
-			if (rds_paging_dec_room(pd, 4)) {
-				pd->msg_buf[pd->msg_len++] = (b3 >> 8) & 0xFF;
-				pd->msg_buf[pd->msg_len++] = b3 & 0xFF;
-				pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
-				pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
-			}
-			/* Strip trailing padding (spaces 0x20) from final group */
-			while (pd->msg_len > 0 && pd->msg_buf[pd->msg_len - 1] == 0x20)
-				pd->msg_len--;
-			rds_paging_dec_check_len(pd);
-			pd->assembling = 0;
-			pd->msg_buf[pd->msg_len] = '\0';
-			pd->msg_valid = 1;
-			pd->last_type = RDS_PAGING_ALPHA;
-			pd->last_address = pd->address;
-			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-			pd->last_msg_len = pd->msg_len;
-			rds_paging_received(rds, ab_flag);
-		}
+	case RDS_7A_PSAC_ALPHA_END:
+		rds_page_variable_end(rds, ab_flag);
 		break;
-	}
 	default:
 		/* PSAC 9-14: data groups for alpha, vnum or functions */
-		if (psac >= RDS_7A_PSAC_ALPHA_DATA_FIRST && psac <= RDS_7A_PSAC_ALPHA_DATA_LAST) {
-			if (!pd->assembling ||
-			    (pd->msg_type != RDS_PAGING_ALPHA && pd->msg_type != RDS_PAGING_VNUM &&
-			     pd->msg_type != RDS_PAGING_FUNCTIONS)) {
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: data (PSAC=%d) without address, ignoring\n", psac);
-				break;
-			}
-			/* International mode (EN 50067 M.3.5.7): first data group
-			 * has Block C = I1I2I3(12) + OPC(4), Block D = message data.
-			 * Extract country code, then process Block D only. */
-			if (pd->intl_pending) {
-				pd->intl_pending = 0;
-				uint8_t i1 = (b3 >> 12) & 0xF;
-				uint8_t i2 = (b3 >> 8) & 0xF;
-				uint8_t i3 = (b3 >> 4) & 0xF;
-				pd->last_country_code = i1 * 100 + i2 * 10 + i3;
-				pd->last_opc = b3 & 0xF;
-				if (rds->verbose) {
-					const char *cname = mcc_name(pd->last_country_code);
-					LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: %s addr=%02u-%04u international: MCC=%d (%s) OPC=%d\n",
-					     rds_paging_type_name(pd->msg_type),
-					     pd->address / 10000, pd->address % 10000,
-					     pd->last_country_code,
-					     cname ? cname : "unknown",
-					     pd->last_opc);
-				}
-				/* Block D carries partial message data */
-				if (pd->msg_type != RDS_PAGING_ALPHA) {
-					uint8_t nib[4] = {
-						(b4 >> 12) & 0xF, (b4 >> 8) & 0xF,
-						(b4 >> 4) & 0xF, b4 & 0xF
-					};
-					char tmp[5];
-					int n = rds_paging_vdata_decode(pd->msg_type, nib, 4, tmp, sizeof(tmp));
-					if (rds_paging_dec_room(pd, n)) {
-						memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-						pd->msg_len += n;
-					}
-				} else {
-					/* Alpha: 2 chars from Block D */
-					if (rds_paging_dec_room(pd, 2)) {
-						pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
-						pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
-					}
-				}
-			} else if (pd->msg_type != RDS_PAGING_ALPHA) {
-				/* VNUM / FUNCTIONS: 8 nibbles per group */
-				uint8_t nib[8] = {
-					(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-					(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-				};
-				char tmp[9];
-				int n = rds_paging_vdata_decode(pd->msg_type, nib, 8, tmp, sizeof(tmp));
-				if (rds_paging_dec_room(pd, n)) {
-					memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-					pd->msg_len += n;
-				}
-			} else {
-				/* 4 alpha characters per group */
-				if (rds_paging_dec_room(pd, 4)) {
-					pd->msg_buf[pd->msg_len++] = (b3 >> 8) & 0xFF;
-					pd->msg_buf[pd->msg_len++] = b3 & 0xFF;
-					pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
-					pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
-				}
-			}
-			/* Update expected PSAC (cycles 9-14) */
-			pd->expected_psac = (psac < RDS_7A_PSAC_ALPHA_DATA_LAST) ? psac + 1 : RDS_7A_PSAC_ALPHA_DATA_FIRST;
-			if (rds->verbose) {
-				pd->msg_buf[pd->msg_len] = '\0';
-				if (pd->msg_type == RDS_PAGING_VNUM) {
-					LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: VNUM data PSAC=%d addr=%02u-%04u (assembling: \"%s...\")\n",
-					     psac, pd->address / 10000, pd->address % 10000, pd->msg_buf);
-				} else {
-					char alpha_partial[RDS_PAGING_DISP_SIZE];
-					rds_text_to_display((uint8_t *)pd->msg_buf, pd->msg_len, alpha_partial, sizeof(alpha_partial));
-					LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: ALPHA data PSAC=%d addr=%02u-%04u (assembling: \"%s...\")\n",
-					     psac, pd->address / 10000, pd->address % 10000, alpha_partial);
-				}
-			}
-		} else {
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: unknown PSAC=%d\n", psac);
-		}
+		if (psac >= RDS_7A_PSAC_ALPHA_DATA_FIRST && psac <= RDS_7A_PSAC_ALPHA_DATA_LAST)
+			rds_page_variable_data(rds, psac);
+		else if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: unknown PSAC=%d\n", psac);
 		break;
 	}
 }
