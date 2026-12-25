@@ -119,10 +119,64 @@ int sender_audio_none(void)
 	return sender_head != NULL;
 }
 
+/* Links the sender as slave to the sender on the same device, or selects its own audio device; negative return = error */
+static int sender_link_device(sender_t *sender, const char *kanal, const char *device, int use_sdr, enum paging_signal paging_signal)
+{
+	sender_t *master, *slave;
+	int rc = 0;
+
+	/* if we find a channel that uses the same device as we do,
+	 * we will link us as slave to this master channel. then we 
+	 * receive and send audio via second channel of the device
+	 * of the master channel.
+	 */
+	for (master = sender_head; master; master = master->next) {
+		if (!strcmp(master->kanal, kanal)) {
+			LOGP(DSENDER, LOGL_ERROR, "Channel %s may not be defined for multiple transceivers!\n", kanal);
+			rc = -EIO;
+			return rc;
+		}
+		if (check_channel && abs(atoi(master->kanal) - atoi(kanal)) == 1) {
+			LOGP(DSENDER, LOGL_NOTICE, "------------------------------------------------------------------------\n");
+			LOGP(DSENDER, LOGL_NOTICE, "NOTE: Channel %s is next to channel %s. This will cause interferences.\n", kanal, master->kanal);
+			LOGP(DSENDER, LOGL_NOTICE, "Please use at least one channel distance to avoid that.\n");
+			LOGP(DSENDER, LOGL_NOTICE, "------------------------------------------------------------------------\n");
+		}
+		if (!strcmp(master->device, device))
+			break;
+	}
+	if (master) {
+		if (master->paging_signal != PAGING_SIGNAL_NONE && !use_sdr) {
+			LOGP(DSENDER, LOGL_ERROR, "Cannot share audio device with channel %s, because its second audio channel is used for paging signal! Use different audio device.\n", master->kanal);
+			rc = -EBUSY;
+			return rc;
+		}
+		if (paging_signal != PAGING_SIGNAL_NONE && !use_sdr) {
+			LOGP(DSENDER, LOGL_ERROR, "Cannot share audio device with channel %s, because we need a second audio channel for paging signal! Use different audio device.\n", master->kanal);
+			rc = -EBUSY;
+			return rc;
+		}
+		/* link us to a master */
+		sender->master = master;
+		/* link master (or last slave) to us */
+		for (slave = master; ; slave = slave->slave) {
+			if (!slave->slave)
+				break;
+		}
+		slave->slave = sender;
+	} else {
+		/* link audio device */
+		rc = sender_select_audio(sender, use_sdr);
+		if (rc < 0)
+			return rc;
+	}
+
+	return rc;
+}
+
 /* Init transceiver instance and link to list of transceivers. */
 int sender_create(sender_t *sender, const char *kanal, double sendefrequenz, double empfangsfrequenz, const char *device, int use_sdr, int samplerate, double rx_gain, double tx_gain, int pre_emphasis, int de_emphasis, const char *write_rx_wave, const char *write_tx_wave, const char *read_rx_wave, const char *read_tx_wave, int loopback, enum paging_signal paging_signal)
 {
-	sender_t *master, *slave;
 	int rc = 0;
 
 	sender->kanal = kanal;
@@ -155,51 +209,9 @@ int sender_create(sender_t *sender, const char *kanal, double sendefrequenz, dou
 
 	LOGP_CHAN(DSENDER, LOGL_DEBUG, "Creating 'Sender' instance\n");
 
-	/* if we find a channel that uses the same device as we do,
-	 * we will link us as slave to this master channel. then we 
-	 * receive and send audio via second channel of the device
-	 * of the master channel.
-	 */
-	for (master = sender_head; master; master = master->next) {
-		if (!strcmp(master->kanal, kanal)) {
-			LOGP(DSENDER, LOGL_ERROR, "Channel %s may not be defined for multiple transceivers!\n", kanal);
-			rc = -EIO;
-			goto error;
-		}
-		if (check_channel && abs(atoi(master->kanal) - atoi(kanal)) == 1) {
-			LOGP(DSENDER, LOGL_NOTICE, "------------------------------------------------------------------------\n");
-			LOGP(DSENDER, LOGL_NOTICE, "NOTE: Channel %s is next to channel %s. This will cause interferences.\n", kanal, master->kanal);
-			LOGP(DSENDER, LOGL_NOTICE, "Please use at least one channel distance to avoid that.\n");
-			LOGP(DSENDER, LOGL_NOTICE, "------------------------------------------------------------------------\n");
-		}
-		if (!strcmp(master->device, device))
-			break;
-	}
-	if (master) {
-		if (master->paging_signal != PAGING_SIGNAL_NONE && !use_sdr) {
-			LOGP(DSENDER, LOGL_ERROR, "Cannot share audio device with channel %s, because its second audio channel is used for paging signal! Use different audio device.\n", master->kanal);
-			rc = -EBUSY;
-			goto error;
-		}
-		if (paging_signal != PAGING_SIGNAL_NONE && !use_sdr) {
-			LOGP(DSENDER, LOGL_ERROR, "Cannot share audio device with channel %s, because we need a second audio channel for paging signal! Use different audio device.\n", master->kanal);
-			rc = -EBUSY;
-			goto error;
-		}
-		/* link us to a master */
-		sender->master = master;
-		/* link master (or last slave) to us */
-		for (slave = master; ; slave = slave->slave) {
-			if (!slave->slave)
-				break;
-		}
-		slave->slave = sender;
-	} else {
-		/* link audio device */
-		rc = sender_select_audio(sender, use_sdr);
-		if (rc < 0)
-			goto error;
-	}
+	rc = sender_link_device(sender, kanal, device, use_sdr, paging_signal);
+	if (rc < 0)
+		goto error;
 
 	rc = init_samplerate(&sender->srstate, 8000.0, (double)samplerate, 3400.0);
 	if (rc < 0) {
