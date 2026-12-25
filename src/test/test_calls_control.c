@@ -208,6 +208,28 @@ static int call_is(int callref, const char *field, const char *value)
 	return is(addr, value);
 }
 
+/* a moment of a call: seconds from now as it is read, -1e9: not known */
+static double call_moment(int callref, const char *field)
+{
+	char request[100];
+	const char *value;
+
+	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"net/calls/%d.%s\"}", callref, field);
+	value = strstr(ask(request), "\"value\":");
+	return (value && strncmp(value + 8, "null", 4)) ? atof(value + 8) - (double)time(NULL) : -1e9;
+}
+
+/* a number in an event line, -1e9: not there or not known */
+static double member(const char *line, const char *name)
+{
+	char key[40];
+	const char *value;
+
+	snprintf(key, sizeof(key), "\"%s\":", name);
+	value = line ? strstr(line, key) : NULL;
+	return (value && strncmp(value + strlen(key), "null", 4)) ? atof(value + strlen(key)) : -1e9;
+}
+
 static const char *release(int callref, const char *args)
 {
 	char request[120];
@@ -350,8 +372,12 @@ static void test_rows(void)
 	got = ask("{\"op\":\"hello\"}");
 	changed = line_of(got, "changed", state);
 	check(changed && strstr(changed, "\"value\":\"active\"}"), "answered: at once");
+	usleep(50000);
 	got = release(call, "");
 	ended = line_of(got, "happened", "calls.ended");
+	check(fabs(member(ended, "started_at") - (double)time(NULL)) < 5.0 && member(ended, "answered_at") >= member(ended, "started_at")
+	   && member(ended, "duration") >= 0.05 && member(ended, "duration") < 5.0 && ended && !strstr(ended, "\"active\""),
+	      "the end tells when it was set up and answered, and how long it was");
 	removed = line_of(got, "removed", path);
 	check(!strncmp(got, "{\"ok\":true}\n", 12) && ended && removed > ended && !line_of(got, "added", path), "released: the answer, ended, removed");
 	net_send(call, OSMO_CC_MSG_REL_REQ, 16);
@@ -390,11 +416,20 @@ int main(void)
 	first = call_up_setup("5550001", "0123", OSMO_CC_NETWORK_UNDEFINED, "");
 	work();
 	check(call_is(first, "state", "\"setup\"") && call_is(first, "direction", "\"from_phone\""), "a call from a phone");
-	check(call_is(first, "caller", "\"5550001\"") && call_is(first, "called", "\"0123\"") && call_is(first, "active", "null"), "its numbers");
+	check(call_is(first, "caller", "\"5550001\"") && call_is(first, "called", "\"0123\"") && call_is(first, "answered_at", "null"), "its numbers");
+	check(fabs(call_moment(first, "started_at")) < 5.0, "the moment of its setup");
 	net_send(first, OSMO_CC_MSG_ALERT_REQ, 0);
 	check(call_is(first, "state", "\"alerting\""), "it alerts");
 	net_send(first, OSMO_CC_MSG_SETUP_RSP, 0);
-	check(call_is(first, "state", "\"active\"") && !call_is(first, "active", "null") && is("calls.answered", "1"), "answered");
+	check(call_is(first, "state", "\"active\"") && fabs(call_moment(first, "answered_at")) < 5.0 && is("calls.answered", "1"), "answered");
+	{
+		char request[80], before[4000];
+
+		snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"net/calls/%d\"}", first);
+		snprintf(before, sizeof(before), "%s", ask(request));
+		usleep(30000);
+		check(before[0] && !strcmp(before, ask(request)), "a call that goes on reads the same later");
+	}
 	{
 		sender_t radio = { .kanal = "17" };
 		sample_t samples[160] = { 0 };
@@ -465,6 +500,7 @@ int main(void)
 	phone_released = net_callref = 0;
 	answered = release(second, "");
 	check(strstr(answered, "\"net/calls.ended\"") && strstr(answered, "\"cause\":17}}"), "it ends with the cause of the tone");
+	check(strstr(answered, "\"answered_at\":null,\"duration\":null,") != NULL, "never answered: no moment, no duration");
 	check(!strncmp(answered, "{\"ok\":true}\n{\"event\":", 20) && strstr(answered, "\"cause\":17}}\n"), "the event is a line of its own after the answer");
 	check(strstr(answered, "\"ok\":true") && net_callref == second && net_msg == OSMO_CC_MSG_DISC_IND && phone_released == 0, "released towards the network only");
 

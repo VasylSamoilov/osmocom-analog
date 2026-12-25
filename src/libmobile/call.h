@@ -59,7 +59,8 @@ typedef struct call_info {
 	char		caller[33], called[33], codec[16];
 	char		channel[16];	/* the radio channel the phone's audio came from last */
 	int		held;		/* the phone has put the other side on hold */
-	double		seconds, active;	/* since the setup, since the answer (NAN: none yet) */
+	double		started_at, answered_at;	/* the moments of the setup and of the answer (NAN: none yet), s since 1970 */
+	double		duration;		/* s since the answer, NAN: none yet */
 } call_info_t;
 typedef struct call_counters {
 	int		now;

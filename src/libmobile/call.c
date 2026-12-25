@@ -28,6 +28,7 @@
 #include <arpa/inet.h>
 #include "../libsample/sample.h"
 #include "../liblogging/logging.h"
+#include "../libtime/get_time.h"
 #include "../libtones/tones.h"
 #include <osmocom/core/timer.h>
 #include <osmocom/core/select.h>
@@ -195,6 +196,7 @@ typedef struct process {
 	/* for call_get_info() */
 	char caller[33], called[33], channel[16];
 	double setup_at, answered_at;	/* s, CLOCK_MONOTONIC; answered_at 0: not yet */
+	double setup_time, answer_time;	/* the same moments as get_time() */
 } process_t;
 
 static process_t *process_head = NULL;
@@ -269,6 +271,7 @@ static process_t *create_process(int callref, enum process_state state)
 	process->callref = callref;
 	process->state = state;
 	process->setup_at = clock_now();
+	process->setup_time = get_time();
 	tones_set_tone(&call_tones, &process->tones, TONES_TONE_OFF);
 	
 	/* Initialize echo suppressor fields */
@@ -630,6 +633,7 @@ static void new_state_process(int callref, enum process_state state)
 	process->state = state;
 	if (state == PROCESS_CONNECT && !process->answered_at) {
 		process->answered_at = clock_now();
+		process->answer_time = get_time();
 		counters.answered++;
 	}
 	calls_control_changed(callref);
@@ -1843,8 +1847,9 @@ int call_get_info(int callref, call_info_t *info)
 	if (process->codec && process->codec->payload_name)
 		snprintf(info->codec, sizeof(info->codec), "%s", process->codec->payload_name);
 	info->held = process->remote_on_hold;
-	info->seconds = clock_now() - process->setup_at;
-	info->active = process->answered_at ? clock_now() - process->answered_at : NAN;
+	info->started_at = process->setup_time;
+	info->answered_at = process->answered_at ? process->answer_time : NAN;
+	info->duration = process->answered_at ? clock_now() - process->answered_at : NAN;
 	return 0;
 }
 

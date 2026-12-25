@@ -48,8 +48,8 @@ static const control_field_t call_fields[] = {
 	FIELD(call_info_t, channel, CONTROL_STRING, NULL, "radio channel the phone was heard on last, empty: not known; two calls of a phone have the same"),
 	FIELD(call_info_t, codec, CONTROL_STRING, NULL, "towards the network"),
 	FIELD(call_info_t, held, CONTROL_BOOL, NULL, "the phone has put the other side on hold"),
-	FIELD(call_info_t, seconds, CONTROL_DOUBLE, "s", "since it was set up"),
-	FIELD(call_info_t, active, CONTROL_DOUBLE, "s", "since it was answered, unknown: not yet"),
+	FIELD(call_info_t, started_at, CONTROL_TIME, NULL, "when it was set up"),
+	FIELD(call_info_t, answered_at, CONTROL_TIME, NULL, "when it was answered, unknown: not yet"),
 	{ .name = NULL }
 };
 
@@ -270,7 +270,9 @@ static const control_field_t ended_fields[] = {
 	{ .name = "caller", .type = CONTROL_STRING, .offset = offsetof(ended_t, info.caller) },
 	{ .name = "called", .type = CONTROL_STRING, .offset = offsetof(ended_t, info.called) },
 	{ .name = "channel", .type = CONTROL_STRING, .offset = offsetof(ended_t, info.channel) },
-	{ .name = "active", .type = CONTROL_DOUBLE, .offset = offsetof(ended_t, info.active), .unit = "s", .help = "since it was answered, unknown: never" },
+	{ .name = "started_at", .type = CONTROL_TIME, .offset = offsetof(ended_t, info.started_at), .help = "when it was set up" },
+	{ .name = "answered_at", .type = CONTROL_TIME, .offset = offsetof(ended_t, info.answered_at), .help = "when it was answered, unknown: never" },
+	{ .name = "duration", .type = CONTROL_DOUBLE, .offset = offsetof(ended_t, info.duration), .unit = "s", .help = "from the answer to the end, unknown: never answered" },
 	{ .name = "cause", .type = CONTROL_INT, .offset = offsetof(ended_t, cause), .help = "ITU-T Q.850" },
 	{ .name = NULL }
 };
