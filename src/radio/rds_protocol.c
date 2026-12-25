@@ -4735,61 +4735,9 @@ void rds_server_set_scan_callback(rds_server_t *srv,
 	srv->scan_cb_arg = arg;
 }
 
-/* Feed raw IQ samples into the scan engine.
- * Called from the main loop on every sdr_read() when a scan is active.
- * iq_buf: interleaved float [I0,Q0,I1,Q1,...], count: number of IQ pairs
- * center_hz: current SDR center frequency, sdr_rate: SDR sample rate (Hz)
- *
- * Returns 1 if scan is still active, 0 if scan completed. */
-int rds_server_scan_feed_iq(rds_server_t *srv,
-			    const float *iq_buf, int count,
-			    double center_hz, int sdr_rate)
+/* The power of every point inside the received band from one spectrum, added to its average */
+static void scan_measure(rds_server_t *srv, double center_hz, int sdr_rate, double half_bw)
 {
-	if (!srv->scan_active || !iq_buf || count <= 0 || sdr_rate <= 0)
-		return srv->scan_active;
-
-	/* If client disconnected, abort */
-	if (srv->client_fd == RDS_FD_NONE) {
-		srv->scan_active = 0;
-		return 0;
-	}
-
-	double half_bw = sdr_rate / 2.0;
-
-	/* Fill FFT input buffer with IQ samples */
-	for (int i = 0; i < count && srv->scan_fft_fill < SCAN_FFT_SIZE; i++) {
-		srv->scan_fft_i[srv->scan_fft_fill] = (double)iq_buf[i * 2];
-		srv->scan_fft_q[srv->scan_fft_fill] = (double)iq_buf[i * 2 + 1];
-		srv->scan_fft_fill++;
-	}
-
-	if (srv->scan_fft_fill < SCAN_FFT_SIZE)
-		return 1;  /* Not enough samples yet */
-
-	/* Hann window, so that a strong station does not cover weak ones beside it.
-	 * It keeps 3/8 of the noise power, the factor restores that. */
-	static double window[SCAN_FFT_SIZE];
-	if (window[SCAN_FFT_SIZE / 2] == 0.0) {
-		for (int i = 0; i < SCAN_FFT_SIZE; i++)
-			window[i] = sqrt(8.0 / 3.0) * (0.5 - 0.5 * cos(2.0 * M_PI * i / SCAN_FFT_SIZE));
-	}
-	for (int i = 0; i < SCAN_FFT_SIZE; i++) {
-		srv->scan_fft_i[i] *= window[i];
-		srv->scan_fft_q[i] *= window[i];
-	}
-
-	/* Run FFT */
-	fft_process(1, SCAN_FFT_M, srv->scan_fft_i, srv->scan_fft_q);
-
-	/* Discard frames immediately after a retune to let the SDR settle */
-	if (srv->scan_settle_frames > 0) {
-		srv->scan_settle_frames--;
-		memset(srv->scan_fft_i, 0, sizeof(double) * SCAN_FFT_SIZE);
-		memset(srv->scan_fft_q, 0, sizeof(double) * SCAN_FFT_SIZE);
-		srv->scan_fft_fill = 0;
-		return 1;
-	}
-
 	/* Compute power per bin and map to scan result points.
 	 * FFT output is in natural order: bin 0 = DC, bins 1..N/2-1 = positive freqs,
 	 * bins N/2..N-1 = negative freqs (wrap-around).
@@ -4852,6 +4800,157 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 			     freq_khz, dbfs_now, center_hz);
 		}
 	}
+}
+
+/* The result of a finished pass to the client: every point above the noise floor around it */
+static void scan_report(rds_server_t *srv)
+{
+	/* Convert all accumulated linear power to dBFS first */
+	double dbfs_vals[SCAN_MAX_POINTS];
+	int npts = srv->scan_points_total;
+	for (int i = 0; i < npts; i++) {
+		if (srv->scan_measured[i] && srv->scan_power_cnt[i] > 0) {
+			double avg_linear = srv->scan_power_acc[i] / srv->scan_power_cnt[i];
+			dbfs_vals[i] = (avg_linear > 1e-30)
+				? (10.0 * log10(avg_linear) + 20.0 * log10(SCAN_FFT_SIZE))
+				: (-120.0 + 20.0 * log10(SCAN_FFT_SIZE));
+		} else {
+			dbfs_vals[i] = -120.0 + 20.0 * log10(SCAN_FFT_SIZE);
+		}
+	}
+
+	/* Compute a local noise floor for each point using a sliding minimum
+	 * over a ±1 MHz window.  This tracks
+	 * the SDR's frequency-dependent noise figure across the band, so
+	 * weak stations are visible even where the noise floor is higher. */
+	double local_noise[SCAN_MAX_POINTS];
+	int noise_half_win = 1000 / srv->scan_spacing_khz;
+	if (noise_half_win < 1)
+		noise_half_win = 1;
+	for (int i = 0; i < npts; i++) {
+		double min_val = dbfs_vals[i];
+		int lo = i - noise_half_win, hi = i + noise_half_win;
+		if (lo < 0) lo = 0;
+		if (hi >= npts) hi = npts - 1;
+		for (int j = lo; j <= hi; j++)
+			if (dbfs_vals[j] < min_val) min_val = dbfs_vals[j];
+		local_noise[i] = min_val;
+	}
+
+	/* Build result: the level of each point above its local noise floor (dB) */
+	srv->scan_result_len = 0;
+	srv->scan_result[0] = '\0';
+	for (int idx = 0; idx < npts; idx++) {
+		if (!srv->scan_measured[idx]) continue;
+		double snr_val = dbfs_vals[idx] - local_noise[idx];
+		int rem = (int)sizeof(srv->scan_result) - srv->scan_result_len - 1;
+		if (rem > 32) {
+			int n = snprintf(srv->scan_result + srv->scan_result_len, rem,
+					 "%d=%.1f,", scan_point_khz(srv, idx), snr_val);
+			if (n > 0) srv->scan_result_len += n;
+		}
+	}
+
+	char ubuf[sizeof(srv->scan_result) + 4];
+	int ulen = snprintf(ubuf, sizeof(ubuf), "U%s\n", srv->scan_result);
+	tx_write_str(srv, ubuf);
+
+	LOGP(DRADIO, LOGL_INFO,
+	     "XDR-GTK: Scan complete (%d points, %d bytes)\n",
+	     srv->scan_points_done, ulen);
+	LOGP(DRADIO, LOGL_INFO,
+	     "XDR-GTK: Scan result: %s\n", srv->scan_result);
+}
+
+/* The receiver to the middle of the next points that are not measured yet */
+static void scan_retune(rds_server_t *srv, int sdr_rate)
+{
+	/* Need to retune to cover remaining points.
+	 * Find the center of the next unmeasured cluster. */
+	int next = 0;
+	while (next < srv->scan_points_total && srv->scan_measured[next])
+		next++;
+	if (next < srv->scan_points_total && srv->scan_cb) {
+		int next_khz = scan_point_khz(srv, next);
+		/* Find the extent of the unmeasured block starting at next_khz,
+		 * then center the SDR window on the middle of that block so
+		 * all points in it land near the center (best SNR) rather than
+		 * at the band edge. */
+		int block_end_khz = next_khz;
+		int window_khz = sdr_rate / 1000;  /* SDR bandwidth in kHz */
+		for (int idx = next; idx < srv->scan_points_total; idx++) {
+			int f = scan_point_khz(srv, idx);
+			if (!srv->scan_measured[idx] && (f - next_khz) < window_khz)
+				block_end_khz = f;
+			else
+				break;
+		}
+		int new_center_khz = (next_khz + block_end_khz) / 2;
+		LOGP(DRADIO, LOGL_DEBUG,
+		     "XDR-GTK: Scan retuning to %d kHz to cover remaining points\n",
+		     new_center_khz);
+		srv->scan_cb(new_center_khz, srv->scan_cb_arg);
+		srv->scan_settle_frames = SCAN_SETTLE_FRAMES;
+		srv->scan_fft_fill = 0;
+	}
+}
+
+/* Feed raw IQ samples into the scan engine.
+ * Called from the main loop on every sdr_read() when a scan is active.
+ * iq_buf: interleaved float [I0,Q0,I1,Q1,...], count: number of IQ pairs
+ * center_hz: current SDR center frequency, sdr_rate: SDR sample rate (Hz)
+ *
+ * Returns 1 if scan is still active, 0 if scan completed. */
+int rds_server_scan_feed_iq(rds_server_t *srv,
+			    const float *iq_buf, int count,
+			    double center_hz, int sdr_rate)
+{
+	if (!srv->scan_active || !iq_buf || count <= 0 || sdr_rate <= 0)
+		return srv->scan_active;
+
+	/* If client disconnected, abort */
+	if (srv->client_fd == RDS_FD_NONE) {
+		srv->scan_active = 0;
+		return 0;
+	}
+
+	double half_bw = sdr_rate / 2.0;
+
+	/* Fill FFT input buffer with IQ samples */
+	for (int i = 0; i < count && srv->scan_fft_fill < SCAN_FFT_SIZE; i++) {
+		srv->scan_fft_i[srv->scan_fft_fill] = (double)iq_buf[i * 2];
+		srv->scan_fft_q[srv->scan_fft_fill] = (double)iq_buf[i * 2 + 1];
+		srv->scan_fft_fill++;
+	}
+
+	if (srv->scan_fft_fill < SCAN_FFT_SIZE)
+		return 1;  /* Not enough samples yet */
+
+	/* Hann window, so that a strong station does not cover weak ones beside it.
+	 * It keeps 3/8 of the noise power, the factor restores that. */
+	static double window[SCAN_FFT_SIZE];
+	if (window[SCAN_FFT_SIZE / 2] == 0.0) {
+		for (int i = 0; i < SCAN_FFT_SIZE; i++)
+			window[i] = sqrt(8.0 / 3.0) * (0.5 - 0.5 * cos(2.0 * M_PI * i / SCAN_FFT_SIZE));
+	}
+	for (int i = 0; i < SCAN_FFT_SIZE; i++) {
+		srv->scan_fft_i[i] *= window[i];
+		srv->scan_fft_q[i] *= window[i];
+	}
+
+	/* Run FFT */
+	fft_process(1, SCAN_FFT_M, srv->scan_fft_i, srv->scan_fft_q);
+
+	/* Discard frames immediately after a retune to let the SDR settle */
+	if (srv->scan_settle_frames > 0) {
+		srv->scan_settle_frames--;
+		memset(srv->scan_fft_i, 0, sizeof(double) * SCAN_FFT_SIZE);
+		memset(srv->scan_fft_q, 0, sizeof(double) * SCAN_FFT_SIZE);
+		srv->scan_fft_fill = 0;
+		return 1;
+	}
+
+	scan_measure(srv, center_hz, sdr_rate, half_bw);
 
 	/* Reset FFT buffer for next frame */
 	memset(srv->scan_fft_i, 0, sizeof(double) * SCAN_FFT_SIZE);
@@ -4875,62 +4974,7 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 
 	/* Check if all scan points are done */
 	if (srv->scan_points_done >= srv->scan_points_total) {
-		/* Convert all accumulated linear power to dBFS first */
-		double dbfs_vals[SCAN_MAX_POINTS];
-		int npts = srv->scan_points_total;
-		for (int i = 0; i < npts; i++) {
-			if (srv->scan_measured[i] && srv->scan_power_cnt[i] > 0) {
-				double avg_linear = srv->scan_power_acc[i] / srv->scan_power_cnt[i];
-				dbfs_vals[i] = (avg_linear > 1e-30)
-					? (10.0 * log10(avg_linear) + 20.0 * log10(SCAN_FFT_SIZE))
-					: (-120.0 + 20.0 * log10(SCAN_FFT_SIZE));
-			} else {
-				dbfs_vals[i] = -120.0 + 20.0 * log10(SCAN_FFT_SIZE);
-			}
-		}
-
-		/* Compute a local noise floor for each point using a sliding minimum
-		 * over a ±1 MHz window.  This tracks
-		 * the SDR's frequency-dependent noise figure across the band, so
-		 * weak stations are visible even where the noise floor is higher. */
-		double local_noise[SCAN_MAX_POINTS];
-		int noise_half_win = 1000 / srv->scan_spacing_khz;
-		if (noise_half_win < 1)
-			noise_half_win = 1;
-		for (int i = 0; i < npts; i++) {
-			double min_val = dbfs_vals[i];
-			int lo = i - noise_half_win, hi = i + noise_half_win;
-			if (lo < 0) lo = 0;
-			if (hi >= npts) hi = npts - 1;
-			for (int j = lo; j <= hi; j++)
-				if (dbfs_vals[j] < min_val) min_val = dbfs_vals[j];
-			local_noise[i] = min_val;
-		}
-
-		/* Build result: SNR above local noise floor, offset +10 so the
-		 * noise floor maps to ~10 and stations stand out above it. */
-		srv->scan_result_len = 0;
-		srv->scan_result[0] = '\0';
-		for (int idx = 0; idx < npts; idx++) {
-			if (!srv->scan_measured[idx]) continue;
-			double snr_val = dbfs_vals[idx] - local_noise[idx];
-			int rem = (int)sizeof(srv->scan_result) - srv->scan_result_len - 1;
-			if (rem > 32) {
-				int n = snprintf(srv->scan_result + srv->scan_result_len, rem,
-						 "%d=%.1f,", scan_point_khz(srv, idx), snr_val);
-				if (n > 0) srv->scan_result_len += n;
-			}
-		}
-
-		char ubuf[sizeof(srv->scan_result) + 4];
-		int ulen = snprintf(ubuf, sizeof(ubuf), "U%s\n", srv->scan_result);
-		tx_write_str(srv, ubuf);
-
-		LOGP(DRADIO, LOGL_INFO,
-		     "XDR-GTK: Scan complete (%d points, %d bytes)\n",
-		     srv->scan_points_done, ulen);
-		LOGP(DRADIO, LOGL_INFO,
-		     "XDR-GTK: Scan result: %s\n", srv->scan_result);
+		scan_report(srv);
 
 		if (srv->scan_continuous) {
 			/* Restart: reset all measurement state */
@@ -4953,34 +4997,7 @@ int rds_server_scan_feed_iq(rds_server_t *srv,
 			return 0;
 		}
 	} else {
-		/* Need to retune to cover remaining points.
-		 * Find the center of the next unmeasured cluster. */
-		int next = 0;
-		while (next < srv->scan_points_total && srv->scan_measured[next])
-			next++;
-		if (next < srv->scan_points_total && srv->scan_cb) {
-			int next_khz = scan_point_khz(srv, next);
-			/* Find the extent of the unmeasured block starting at next_khz,
-			 * then center the SDR window on the middle of that block so
-			 * all points in it land near the center (best SNR) rather than
-			 * at the band edge. */
-			int block_end_khz = next_khz;
-			int window_khz = sdr_rate / 1000;  /* SDR bandwidth in kHz */
-			for (int idx = next; idx < srv->scan_points_total; idx++) {
-				int f = scan_point_khz(srv, idx);
-				if (!srv->scan_measured[idx] && (f - next_khz) < window_khz)
-					block_end_khz = f;
-				else
-					break;
-			}
-			int new_center_khz = (next_khz + block_end_khz) / 2;
-			LOGP(DRADIO, LOGL_DEBUG,
-			     "XDR-GTK: Scan retuning to %d kHz to cover remaining points\n",
-			     new_center_khz);
-			srv->scan_cb(new_center_khz, srv->scan_cb_arg);
-			srv->scan_settle_frames = SCAN_SETTLE_FRAMES;
-			srv->scan_fft_fill = 0;
-		}
+		scan_retune(srv, sdr_rate);
 	}
 
 	return 1;
