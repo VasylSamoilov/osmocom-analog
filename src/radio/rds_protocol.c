@@ -2207,6 +2207,18 @@ static void uecp_mec_pi(rds_server_t *srv, uint8_t mec, uint8_t psn, int is_eon,
 	}
 }
 
+/* Eight character codes of a PS or PTYN element (IEC 62106-10 A.2.2, A.2.7: 0x20..0xFE, the RDS character
+ * set) as UTF-8; a code without a character becomes a question mark */
+static void uecp_name_to_utf8(const uint8_t *name, char *utf8, int size)
+{
+	uint8_t codes[8];
+	int i;
+
+	for (i = 0; i < 8; i++)
+		codes[i] = (name[i] < 0x20 || name[i] == 0x7F || name[i] == 0xFF) ? '?' : name[i];
+	rds_text_to_display(codes, 8, utf8, size);
+}
+
 /* message element: Programme Service name */
 static void uecp_mec_ps(rds_server_t *srv, uint8_t mec, uint8_t psn, int is_eon, const uint8_t *data, int len)
 {
@@ -2232,8 +2244,11 @@ static void uecp_mec_ps(rds_server_t *srv, uint8_t mec, uint8_t psn, int is_eon,
 				     name, mec, psn, psn - 2);
 			}
 		} else {
-			rds_enc_set_ps(enc, ps);
-			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\"\n", name, mec, ps);
+			char utf8[33];
+
+			uecp_name_to_utf8(data + 2, utf8, sizeof(utf8));
+			rds_enc_set_ps(enc, utf8);
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\"\n", name, mec, utf8);
 		}
 	}
 }
@@ -2900,11 +2915,11 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 
 	case UECP_MEC_PTYN:
 		if (len >= 10) {
-			char ptyn[9];
-			memcpy(ptyn, data + 2, 8);
-			ptyn[8] = '\0';
-			rds_enc_set_ptyn(enc, ptyn);
-			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\"\n", name, mec, ptyn);
+			char utf8[33];
+
+			uecp_name_to_utf8(data + 2, utf8, sizeof(utf8));
+			rds_enc_set_ptyn(enc, utf8);
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\"\n", name, mec, utf8);
 		}
 		break;
 
