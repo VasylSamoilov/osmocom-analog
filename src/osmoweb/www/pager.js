@@ -13,7 +13,7 @@ App.pages.pager = (() => {
 			empty = el('p', { class: 'help' });
 			formFor = null;
 			node = el('div', {});
-			queue = keyedTable(['Number', 'To', 'Type', 'State', 'Sent', 'Repeats left', 'Given', 'May be sent', ''], { Given: 'time', 'May be sent': 'time' });
+			queue = keyedTable(['Number', 'To', 'Type', 'Text', 'State', 'Sent', 'Repeats left', 'Given', 'May be sent', ''], { Text: 'wrap', Given: 'time', 'May be sent': 'time' });
 			sent = keyedTable(['When', 'Number', 'To', 'Type'], { When: 'time' });
 			received = keyedTable(['When', 'Values'], { When: 'time', Values: 'wrap' });
 			main.append(el('div', { class: 'row' }, labelled('Program', select.node)), empty, node);
@@ -37,7 +37,7 @@ App.pages.pager = (() => {
 				const v = n => showValue(prog.values[path + '.' + n], metaOf(prog, path, 'status', n));
 				const cancel = metaOf(prog, path, 'actions', 'cancel');
 				readCounting(prog, path);
-				return [path.slice(path.lastIndexOf('/') + 1), v('to'), v('type'), v('state'), v('sent'), v('repeat'), v('queued_at'),
+				return [path.slice(path.lastIndexOf('/') + 1), v('to'), v('type'), show(prog.values[path + '.text']), v('state'), v('sent'), v('repeat'), v('queued_at'),
 					prog.values[path + '.due_at'] == null ? 'at once' : v('due_at'),
 					cancel ? el('button', { onclick: () => request(name, { op: 'do', addr: path + '.cancel' }) }, 'Cancel') : ''];
 			});
