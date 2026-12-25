@@ -83,6 +83,7 @@ SUBDIRS += \
 	recalibrate \
 	osmoconvert \
 	osmoctl \
+	osmoweb \
 	sdrbackend
 
 if HAVE_ALSA

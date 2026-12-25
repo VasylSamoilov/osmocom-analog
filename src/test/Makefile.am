@@ -97,6 +97,7 @@ noinst_PROGRAMS = \
 	test_flex_page \
 	test_fir_window \
 	test_settings_list \
+	test_web \
 	test_control \
 	test_config_save \
 	test_stream \
@@ -133,6 +134,7 @@ CHECK_RUNS = \
 	test_dms \
 	test_nmt_sms \
 	test_settings_list \
+	test_web \
 	test_control \
 	test_config_save \
 	test_stream \
@@ -1110,6 +1112,11 @@ test_fmsql_LDADD = \
 	-lm
 
 test_settings_list_SOURCES = test_settings_list.c
+
+test_web_SOURCES = test_web.c
+
+test_web_LDADD = \
+	$(top_builddir)/src/osmoweb/libosmoweb.a
 
 test_settings_list_LDADD = \
 	$(top_builddir)/src/libsettings/libsettings.a \

@@ -59,6 +59,8 @@ src/mobitex/mobitex
 src/recalibrate/recalibrate
 src/osmoconvert/osmoconvert
 src/osmoctl/osmo-ctl
+src/osmoweb/osmo-web
+src/osmoweb/osmo-sdr-list
 src/sdrbackend/osmo-sdr-backend
 src/sdrbackend/osmo-sdr-airtime
 extra/cnetz_memory_card_generator

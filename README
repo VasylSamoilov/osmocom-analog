@@ -327,6 +327,7 @@ Documentation
  * docs/SDR-CLOCK-CALIBRATION.md              SDR clock, calibration, NTP
  * docs/HEADLESS.md                           running without the console
  * docs/CONTROL.md                            control socket and osmo-ctl
+ * docs/WEB.md                                the programs in a web browser
 
 
 Acknowledgements:

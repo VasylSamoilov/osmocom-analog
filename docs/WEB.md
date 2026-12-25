@@ -1,0 +1,103 @@
+# The programs in a web browser
+
+`osmo-web` serves a few pages and carries what they ask to the control sockets of the running
+programs (docs/CONTROL.md). It keeps no state of the programs and knows none of their fields: what
+a page shows is what the program's `list` and `subscribe` give. It can also start and stop the
+programs of this package, so that a radio is set up and put to use from the browser.
+
+    osmo-web
+    osmo-web: open http://127.0.0.1:8074/?token=<64 characters>
+
+Open the address it prints. The first request stores the token as a cookie and leaves an address
+without it.
+
+## The pages
+
+| Page | What it is for |
+|---|---|
+| Overview | all running programs, their radio, channels and counts; the programs started from the pages with their output. |
+| All values | every component of a program with its settings, status and actions; one request as JSON; the events. |
+
+A time is carried and kept as a number of seconds since 1970 (UTC); only the page turns it into
+local date and time.
+
+## Options
+
+| Option | Meaning |
+|---|---|
+| `--listen <address>[:<port>]` | where browsers connect, default `127.0.0.1:8074`. Another address of the computer lets other computers in; they need the token. |
+| `--token-file <file>` | the file with the token, default `$XDG_RUNTIME_DIR/osmocom/web.token`. It is made with a random token and mode 0600 if it is missing. A file that others can read is not taken. |
+| `--dir <directory>` | the directory of the control sockets, default the private one of docs/CONTROL.md |
+| `--web-root <directory>` | the directory of the page files, default the installed one |
+| `--bin-dir <directory>` | the directory of the programs to start, default where `osmo-web` itself is |
+
+## Who may use it
+
+Every request needs the token: the page files, and the WebSocket. It is taken from the cookie
+`osmo_web_token`, from `Authorization: Bearer <token>`, or from `?token=<token>` in the address.
+Without it the answer is 401. A WebSocket is only made for a page that came from `osmo-web` itself
+(the `Origin` of the request is its own address), otherwise the answer is 403.
+
+Who has the token can do what the user of `osmo-web` can do with the programs of this package:
+change them, start them with any options, stop those that were started from the pages. The
+connection is not encrypted. For another computer, carry it through a tunnel of ssh:
+
+    ssh -L 8074:127.0.0.1:8074 <computer with the radio>
+
+Limits: 16 browsers at once, a request line and headers of 8192 bytes, a message of 65536 bytes,
+page files only from the one directory and without sub-directories.
+
+## Starting and stopping programs
+
+The pages start: `osmo-sdr-backend`, `recalibrate`, `osmoradio`, the pagers (`pocsag`, `flexpager`,
+`golay`, `ermes`, `mobitex`, `eurosignal`), the networks (`nmt`, `amps`, `tacs`, `jtacs`, `cnetz`,
+`bnetz`, `anetz`, `radiocom2000`, `imts`, `mpt1327`), `selcall`, and `osmo-sdr-list` for the search
+of devices. No other program is started and no shell is used: the options go to the program as
+they are. A program runs without the console; what it prints is kept (the last 64 KiB) and shown.
+At most 16 run at once. File names in options are relative to the directory where `osmo-web` was
+started. Stop sends the signal to end; a program that has not ended after 3 seconds is killed.
+When `osmo-web` ends, the programs it started are stopped too. A program that was started in
+another way is shown and can be changed, but not stopped from the pages.
+
+`osmo-sdr-list [--args <arguments>]` prints the devices that SoapySDR finds as one line of JSON,
+without opening one:
+
+    {"devices":[{"driver":"soapy","args":"driver=rtlsdr,serial=1","label":"...","values":{...}}],"drivers":["soapy"]}
+
+## The WebSocket
+
+`ws://<address>/ws`. A text message is the name of a program, one blank, and one line of the
+control socket (docs/CONTROL.md), in both directions and unchanged:
+
+    > pocsag {"id":1,"op":"subscribe","addr":"","every":0.5}
+    < pocsag {"id":1,"ok":true,"covers":14}
+    < pocsag {"event":"snapshot","addr":"pocsag/queue.waiting","value":0}
+
+The first message for a program connects to its socket; each browser connection has its own
+connection to each program, so subscriptions and streams of two browsers do not meet.
+
+The name `osmo-web` is the bridge itself:
+
+| Request | Meaning |
+|---|---|
+| `{"op":"programs"}` | the names of the running programs |
+| `{"op":"children"}` | the programs started from the pages: number, program, options, process, state (`running`, `stopping`, `ended`), start time, exit code or signal |
+| `{"op":"start","program":"pocsag","args":["-T","-k","466.075"]}` | starts a program of the list |
+| `{"op":"stop","child":1}` | stops one that was started |
+| `{"op":"forget","child":1}` | drops an ended one from the list |
+| `{"op":"output","child":1}` | what it has printed |
+
+and it tells without being asked: `programs` (when the list changes; a socket that nobody answers
+is not listed), `children`, `output` (new text of a started program), `disconnected` (the
+connection to a program has ended, with the reason), `refused` (a message that was not carried).
+
+A stream (`{"op":"stream","addr":...}`) is opened by the program as for any client; the bridge
+tells its number once
+
+    < osmo-web {"event":"stream","program":"osmoradio","addr":"sdr/rx/ch0/receiver.audio","stream":1,"channels":2,"rate":48000}
+
+and sends the samples as binary messages every 50 ms: the number of the stream and the number of
+channels as two unsigned 32-bit numbers, then the samples as 32-bit floats, all in the byte order
+of the computer. A stream of up to 400000 values a second (audio, spectrum) is sent whole; of a
+faster one (IQ, FM multiplex) only the first 16384 values of each interval are sent, enough for a
+picture. `unstream` or the end of the connection ends it.
