@@ -180,6 +180,7 @@ typedef struct flex_msg {
 	int			total_fragments;
 	uint32_t		retrieval_num;	/* → N field (6 bits, 0-63) */
 	int			fragment_sent;		/* 1 after this fragment has been transmitted */
+	int			split_waits;		/* 1 while the queue has no room for the fragments of the message */
 	int			fragment_tx_phase;	/* phase index where the initial fragment
 						 * (fragment_index==0) was actually transmitted.
 						 * -1 = not yet transmitted (default).

@@ -301,12 +301,9 @@ static void flex_start_sending(flex_t *flex)
 		flex_new_state(flex, flex->network_mode ? FLEX_STATE_NET_FRAME : FLEX_STATE_MESSAGE);
 }
 
-/*
- * Create msg instance.
- */
-flex_msg_t *flex_msg_create(flex_t *flex, uint64_t capcode,
-			    enum flex_msg_type msg_type,
-			    const char *data, int data_length)
+/* Queue a message.  part: a fragment of a queued message, which the limit of the queue does not refuse. */
+static flex_msg_t *flex_msg_queue(flex_t *flex, uint64_t capcode, enum flex_msg_type msg_type, const char *data, int data_length,
+				  int part)
 {
 	double polarity = flex->default_polarity ? flex->default_polarity : FLEX_DEFAULT_POLARITY;
 	int pi = pol_index(polarity);
@@ -315,7 +312,7 @@ flex_msg_t *flex_msg_create(flex_t *flex, uint64_t capcode,
 	flex_log_capcode(capcode, msg_type);
 
 	/* a message may get another polarity later, but the queue of the default one is checked */
-	if (flex->tx_pol[pi].msg_count >= FLEX_MSG_QUEUE_MAX) {
+	if (!part && flex->tx_pol[pi].msg_count >= FLEX_MSG_QUEUE_MAX) {
 		LOGP(DFLEX, LOGL_NOTICE,
 		     "Queue overflow: polarity=%s depth=%d, rejecting capcode=%" PRIu64 "\n",
 		     (pi == FLEX_POL_INVERTED) ? "inverted" : "normal",
@@ -380,6 +377,16 @@ flex_msg_t *flex_msg_create(flex_t *flex, uint64_t capcode,
 	flex_log_enqueued(msg);
 	flex_start_sending(flex);
 	return msg;
+}
+
+/*
+ * Create msg instance.
+ */
+flex_msg_t *flex_msg_create(flex_t *flex, uint64_t capcode,
+			    enum flex_msg_type msg_type,
+			    const char *data, int data_length)
+{
+	return flex_msg_queue(flex, capcode, msg_type, data, data_length, 0);
 }
 
 /* Set the polarity of a queued message. flex_msg_create() counted it under the default polarity: the count moves
@@ -856,13 +863,14 @@ static int flex_split_data(const flex_msg_t *msg, int words, char **fragments)
 	return flex_fragment_binary(msg->data, blocking, words - header_words, words - 1, fragments, FLEX_MAX_FRAGMENTS);
 }
 
-/* Queue a fragment with the settings of its message */
-static void flex_create_fragment(flex_t *flex, flex_msg_t *msg, const char *data, int index, int count, uint32_t retrieval_num)
+/* Queue a fragment with the settings of its message.  Returns it, or NULL if its data is not valid. */
+static flex_msg_t *flex_create_fragment(flex_t *flex, flex_msg_t *msg, const char *data, int index, int count,
+					uint32_t retrieval_num)
 {
-	flex_msg_t *frag = flex_msg_create(flex, msg->capcode, msg->msg_type, data, (int)strlen(data));
+	flex_msg_t *frag = flex_msg_queue(flex, msg->capcode, msg->msg_type, data, (int)strlen(data), 1);
 
 	if (!frag)
-		return;
+		return NULL;
 	frag->speed = msg->speed;
 	frag->modulation_type = msg->modulation_type;
 	flex_msg_set_polarity(frag, msg->polarity);
@@ -897,59 +905,110 @@ static void flex_create_fragment(flex_t *flex, flex_msg_t *msg, const char *data
 	/* The first fragment has the signature of the whole message */
 	if (index == 0)
 		frag->precomputed_sig = msg->precomputed_sig;
-	if (index == count - 1)
-		pages_move(&frag->page, &msg->page, frag);
+	return frag;
 }
 
-/* Replace each message that does not fit in a frame by its fragments.  Numeric messages have no fragments (STD-43A 4.2): the
- * pager receives the parts of a long one as messages of their own. */
-static void flex_fragment_queue(flex_t *flex)
+/* Replace a message by its fragments: all of them, or the message stays as it is.  The last fragment takes the report to the
+ * sender.  Returns 1, or 0 if the message stays. */
+static int flex_replace_by_fragments(flex_t *flex, flex_msg_t *msg, char **fragments, int count, uint32_t retrieval_num)
 {
+	flex_msg_t *frags[FLEX_MAX_FRAGMENTS];
+	int i;
+
+	for (i = 0; i < count; i++) {
+		frags[i] = flex_create_fragment(flex, msg, fragments[i], i, count, retrieval_num);
+		if (!frags[i])
+			break;
+	}
+	if (i < count) {
+		while (i > 0)
+			flex_msg_destroy(frags[--i]);
+		return 0;
+	}
+	pages_move(&frags[count - 1]->page, &msg->page, frags[count - 1]);
+	flex_msg_destroy(msg);
+	return 1;
+}
+
+/* Replace a message that does not fit in a frame by its fragments, if the queue has room for all of them.  Numeric messages
+ * have no fragments (STD-43A 4.2): the pager receives the parts of a long one as messages of their own.
+ * always: split it without room in the queue.  Returns 1 if the message waits for room, else 0. */
+static int flex_split_message(flex_t *flex, flex_msg_t *msg, int always)
+{
+	uint32_t *sequence = &flex->tx_pol[pol_index(msg->polarity)].frag_retrieval_seq;
 	char *fragments[FLEX_MAX_FRAGMENTS];
-	flex_msg_t *msg, *next;
-	int words, count, i;
+	int words, count, room, waits = 0, i;
 
-	for (msg = flex->msg_list; msg; msg = next) {
-		uint32_t *sequence = &flex->tx_pol[pol_index(msg->polarity)].frag_retrieval_seq;
-		uint32_t retrieval_num;
+	if (msg->msg_type != FLEX_MSG_TYPE_ALPHA && msg->msg_type != FLEX_MSG_TYPE_NUMERIC &&
+	    msg->msg_type != FLEX_MSG_TYPE_HEX && msg->msg_type != FLEX_MSG_TYPE_SECURE)
+		return 0;
+	if (msg->total_fragments > 0)
+		return 0;
 
-		next = msg->next;
-		if (msg->msg_type != FLEX_MSG_TYPE_ALPHA && msg->msg_type != FLEX_MSG_TYPE_NUMERIC &&
-		    msg->msg_type != FLEX_MSG_TYPE_HEX && msg->msg_type != FLEX_MSG_TYPE_SECURE)
-			continue;
-		if (msg->total_fragments > 0)
-			continue;
+	/* The encoding of a secure message is not known when it is created */
+	if (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->precomputed_sig == 0xFFFFFFFF) {
+		if (msg->secure_encoding == 0)
+			msg->precomputed_sig = flex_compute_alpha_signature(msg->data, msg->data_length);
+		else if (msg->secure_encoding == 1)
+			msg->precomputed_sig = flex_compute_hex_signature(msg->data, msg->data_length);
+	}
 
-		/* The encoding of a secure message is not known when it is created */
-		if (msg->msg_type == FLEX_MSG_TYPE_SECURE && msg->precomputed_sig == 0xFFFFFFFF) {
-			if (msg->secure_encoding == 0)
-				msg->precomputed_sig = flex_compute_alpha_signature(msg->data, msg->data_length);
-			else if (msg->secure_encoding == 1)
-				msg->precomputed_sig = flex_compute_hex_signature(msg->data, msg->data_length);
-		}
+	words = flex_message_words(flex, msg);
+	if (msg->data_length <= flex_max_chars(msg, words))
+		return 0;
+	count = flex_split_data(msg, words, fragments);
+	if (count <= 1) {
+		if (count == 1)
+			free(fragments[0]);
+		return 0;
+	}
 
-		words = flex_message_words(flex, msg);
-		if (msg->data_length <= flex_max_chars(msg, words))
-			continue;
-		count = flex_split_data(msg, words, fragments);
-		if (count <= 1) {
-			if (count == 1)
-				free(fragments[0]);
-			continue;
-		}
-
+	room = FLEX_MSG_QUEUE_MAX - flex->tx_pol[pol_index(msg->polarity)].msg_count;
+	if (count - 1 > room && !always) {
+		if (!msg->split_waits)
+			LOGP(DFLEX, LOGL_NOTICE,
+			     "The message for capcode %" PRIu64 " waits for room in the queue for its %d fragments.\n",
+			     msg->capcode, count);
+		msg->split_waits = 1;
+		waits = 1;
+	} else {
 		/* This number keeps the fragments of a message together in the queue; the message number is given at the first
 		 * transmission */
-		retrieval_num = *sequence;
-		*sequence = (*sequence + 1) & 0x3F;
 		LOGP(DFLEX, LOGL_INFO,
 		     "Fragmenting message for capcode %" PRIu64 " into %d fragments (retrieval=%u).\n",
-		     msg->capcode, count, retrieval_num);
-		for (i = 0; i < count; i++) {
-			flex_create_fragment(flex, msg, fragments[i], i, count, retrieval_num);
-			free(fragments[i]);
+		     msg->capcode, count, *sequence);
+		if (flex_replace_by_fragments(flex, msg, fragments, count, *sequence)) {
+			*sequence = (*sequence + 1) & 0x3F;
+		} else {
+			LOGP(DFLEX, LOGL_ERROR, "The message for capcode %" PRIu64 " cannot be split, it is removed whole.\n",
+			     msg->capcode);
+			flex_msg_destroy(msg);
 		}
-		flex_msg_destroy(msg);
+	}
+	for (i = 0; i < count; i++)
+		free(fragments[i]);
+	return waits;
+}
+
+/* Split the messages of the queue that do not fit in a frame.  A queue of one polarity in which every message waits for room
+ * would never get it: its first message is split then, and the queue is longer than its limit by less than
+ * FLEX_MAX_FRAGMENTS messages. */
+static void flex_fragment_queue(flex_t *flex)
+{
+	int sendable[2] = { 0, 0 }, pi;
+	flex_msg_t *msg, *next;
+
+	for (msg = flex->msg_list; msg; msg = next) {
+		next = msg->next;
+		pi = pol_index(msg->polarity);
+		if (!flex_split_message(flex, msg, 0))
+			sendable[pi] = 1;
+	}
+	for (pi = 0; pi < 2; pi++) {
+		for (msg = flex->msg_list; msg && (sendable[pi] || pol_index(msg->polarity) != pi); msg = msg->next)
+			;
+		if (msg)
+			flex_split_message(flex, msg, 1);
 	}
 }
 
@@ -2258,7 +2317,7 @@ static int flex_excluded_by_fragments(const flex_t *flex, const flex_tx_frame_t 
 /* Whether a message can go in the frame, in this pass */
 static int flex_is_candidate(const flex_t *flex, const flex_tx_frame_t *fr, const flex_msg_t *msg, enum flex_tx_pass pass)
 {
-	if (pol_index(msg->polarity) != flex->last_tx_polarity || !flex_message_due(msg, fr))
+	if (pol_index(msg->polarity) != flex->last_tx_polarity || !flex_message_due(msg, fr) || msg->split_waits)
 		return 0;
 
 	/* A fragment kept for its retransmission is sent again after the last one */
