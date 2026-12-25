@@ -102,6 +102,7 @@ static int codewords;		/* codewords since begin() */
 static int frame_left;		/* slots left of the random access frame that was announced last */
 static int lost_slots;		/* Aloha messages that announce no frame when none is left */
 static int transmits[3];	/* the channel has sent a codeword before */
+static int was_sending[3];	/* the same, one codeword earlier */
 static int ends;		/* transmissions on traffic channels that have ended */
 
 static void count_frame(mpt1327_codeword_t *codeword)
@@ -135,12 +136,15 @@ static void run(int num)
 				check(length == 1, "a bit follows the last codeword");
 				ends++;
 			}
+			was_sending[i] = transmits[i];
 			transmits[i] = (length == 64);
 			if (length != 64)
 				continue;
+			if ((channels[i] != cc || cc->dsp_mode == DSP_MODE_TRAFFIC) && (bits == (0xaaaaULL << 16 | SYNT) || bits == (0xaaaaaaaaaaaaULL << 16 | SYNT))) {
+				check((bits >> 63) == (uint64_t)was_sending[i], "only bit reversals precede a message that follows another one (3.3.2)");
+				continue;
+			}
 			if (channels[i] != cc && !(bits >> 63)) {
-				if ((bits & 0xffff) == SYNT)
-					continue;
 				check(on_traffic && on_traffic->data_num < 4, "a data codeword follows its message");
 				if (on_traffic && on_traffic->data_num < 4)
 					on_traffic->data[on_traffic->data_num++] = (bits >> 16) & 0x7fffffffffffULL;

@@ -218,6 +218,7 @@ static struct definitions {
 	{ 1, MPT_DOWN,	MPT_START_SYNC,	"LET:32=00000000000000000000000000000000 PREAMBLE:16=1010101010101010 1100010011010111", "Startup", "Startup sequence on CC" },
 	{ 0, MPT_DOWN,	MPT_CCSC,	"0 SYS:15 CCS:16 PREAMBLE:16=1010101010101010 P:16", "CCSC/DCSC", "System Identification" },
 	{ 1, MPT_DOWN,	MPT_START_SYNT,	"LET:32=00000000000000000000000000000000 PREAMBLE:16=1010101010101010 0011101100101000", "SYNT", "Startup sequence on TC" },
+	{ 1, MPT_DOWN,	MPT_NEXT_SYNT,	"PREAMBLE:48=101010101010101010101010101010101010101010101010 0011101100101000", "SYNT", "Bit reversals between messages on TC" },
 
 	/* Data codewords following ACKT(QUAL=0) address codeword */
 	{ 1, MPT_DOWN,	MPT_ACKT_DT1,	"0 RSA:1 FCW:2 BCD11:44 P:16", "ACKT Data 1", "Ack: Acknowledge, try on given address; Data Word 1" },
@@ -418,6 +419,7 @@ static void debug_codeword(const char *prefix, int i, uint64_t bits, int enc)
 	case MPT_START_SYNC:
 	case MPT_CCSC:
 	case MPT_START_SYNT:
+	case MPT_NEXT_SYNT:
 	case MPT_ALH:
 	case MPT_ALHS:
 	case MPT_ALHD:

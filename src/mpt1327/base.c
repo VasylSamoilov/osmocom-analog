@@ -1897,14 +1897,19 @@ static int send_codeword_traffic(mpt1327_t *mpt1327, mpt1327_codeword_t *codewor
 		}
 		if (clear)
 			call->sends--;
-		codeword->type = MPT_START_SYNT;
+		/* a message that follows another one is preceded by bit reversals only (3.3.2) */
+		codeword->type = (sched->state == SCHED_STATE_TC_ADDR || sched->state == SCHED_STATE_TC_DATA) ? MPT_NEXT_SYNT : MPT_START_SYNT;
 		sched->state = SCHED_STATE_TC_SYNT;
 		return 64;
 	}
 
 	if (!clear) {
+		if (!send_queued(mpt1327, codeword)) {
+			sched->state = SCHED_STATE_TC_IDLE;
+			return 0;
+		}
 		sched->state = SCHED_STATE_TC_ADDR;
-		return (send_queued(mpt1327, codeword)) ? 64 : 0;
+		return 64;
 	}
 
 	codeword->type = MPT_CLEAR;
