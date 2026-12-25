@@ -1761,8 +1761,6 @@ static void st_in_answer_wait(amps_t *amps, transaction_t *trans, int tone, enum
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** ST LOST during MT_ANSWER_WAIT with SAT present - phone answered (callref=%d) ***\n",
 				trans->callref);
 			osmo_timer_del(&trans->timer);
-			if (!trans->sat_detected)
-				osmo_timer_schedule(&trans->timer, SAT_TO1);
 			if (trans->maintenance) {
 				/* the call is up: the Maintenance order's waiting ends */
 				LOGP_CHAN(DAMPS, LOGL_INFO, "Answered after the Maintenance order: back to the call\n");
