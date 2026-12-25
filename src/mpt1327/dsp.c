@@ -93,6 +93,7 @@ int dsp_init_sender(mpt1327_t *mpt1327, double squelch_db)
 		return -EINVAL;
 	}
 	iir_butterworth_highpass_init(mpt1327->rx_hp_filter, MPT1327_RX_HP_HZ, mpt1327->sender.samplerate, MPT1327_RX_HP_ORDER);
+	iir_butterworth_lowpass_init(mpt1327->repeater_lp_filter, CUT_OFF_LOWPASS_DEFAULT, mpt1327->sender.samplerate, REPEATER_LP_ORDER);
 
 	mpt1327->dmp_frame_level = display_measurements_add(&mpt1327->sender.dispmeas, "Frame Level", "%.1f %% (last)", DISPLAY_MEAS_LAST, DISPLAY_MEAS_LEFT, 0.0, 150.0, 100.0);
 	mpt1327->dmp_frame_quality = display_measurements_add(&mpt1327->sender.dispmeas, "Frame Quality", "%.1f %% (last)", DISPLAY_MEAS_LAST, DISPLAY_MEAS_LEFT, 0.0, 100.0, 100.0);
@@ -321,8 +322,14 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 	if (mpt1327->dsp_mode == DSP_MODE_TRAFFIC) {
 		/* if repeater mode, store sample in jitter buffer */
 		if (mpt1327->repeater)  {
+			sample_t speech[length];
 			jitter_frame_t *jf;
-			jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)samples, length * sizeof(*samples), 0, mpt1327->repeater_sequence, mpt1327->repeater_timestamp, 123);
+
+			/* the receiver's noise above the speech band is not sent again: no more deviation
+			 * above 2.55 kHz than at 2.55 kHz, 6 dB less at 6 kHz (MPT 1323 4.3.2.3) */
+			memcpy(speech, samples, sizeof(speech));
+			iir_butterworth_process(mpt1327->repeater_lp_filter, REPEATER_LP_ORDER, speech, length);
+			jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)speech, length * sizeof(*speech), 0, mpt1327->repeater_sequence, mpt1327->repeater_timestamp, 123);
 			if (jf)
 				jitter_save(&mpt1327->repeater_dejitter, jf);
 			mpt1327->repeater_sequence += 1;
@@ -401,13 +408,11 @@ void sender_send(sender_t *sender, sample_t *samples, uint8_t *power, int length
 			for (i = 0; i < length; i++)
 				samples[i] += uplink[i];
 		}
-		/* keep the sum of both below the maximum deviation, a radio unit's own speech is limited by itself */
-		if (callref) {
-			if (!mpt1327->tx_limiter_active)
-				tx_limiter_reset(&mpt1327->tx_limiter);
-			tx_limiter_process(&mpt1327->tx_limiter, samples, length);
-		}
-		mpt1327->tx_limiter_active = (callref != 0);
+		/* keep the sum of both below the maximum deviation */
+		if (!mpt1327->tx_limiter_active)
+			tx_limiter_reset(&mpt1327->tx_limiter);
+		tx_limiter_process(&mpt1327->tx_limiter, samples, length);
+		mpt1327->tx_limiter_active = 1;
 	} else
 		memset(samples, 0, sizeof(*samples) * length);
 

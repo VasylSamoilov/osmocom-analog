@@ -167,6 +167,8 @@ typedef struct mpt1327_call {
  * 150 Hz 1005 / 960 / 327 (no cost centred; settles within a few bits of a burst's preamble) */
 #define MPT1327_RX_HP_ORDER	2
 #define MPT1327_RX_HP_HZ	150.0
+/* order of the low pass for the speech that is sent again on the traffic channel */
+#define REPEATER_LP_ORDER	4
 
 typedef struct mpt1327 {
 	sender_t		sender;
@@ -216,7 +218,8 @@ typedef struct mpt1327 {
 	int			tx_count;		/* next bit to transmit */
 	squelch_t		squelch;		/* squelch detection process */
 	emphasis_t		speech_estate;		/* emphasis of the speech from and to the network, at 8 kHz */
-	tx_limiter_t		tx_limiter;		/* limits the deviation in calls with the network */
+	tx_limiter_t		tx_limiter;		/* limits the deviation of the speech that is sent */
+	iir_filter_t		repeater_lp_filter[REPEATER_LP_ORDER / 2];	/* Butterworth: speech band of repeated audio */
 	int			tx_limiter_active;	/* it has processed the previous samples */
 } mpt1327_t;
 
