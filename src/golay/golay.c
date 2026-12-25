@@ -3111,7 +3111,7 @@ static gsc_msg_t *dequeue_batch_group(gsc_msg_t **queue_head, int *count,
 	msgp = queue_head;
 	while (*msgp && dequeued < max_batch) {
 		gsc_msg_t *msg = *msgp;
-		if (msg->preamble_index == preamble_index && msg->polarity == polarity) {
+		if (msg->type != TYPE_VOICE && msg->preamble_index == preamble_index && msg->polarity == polarity) {
 			/* Unlink from queue */
 			*msgp = msg->next;
 			/* Append to result list */
