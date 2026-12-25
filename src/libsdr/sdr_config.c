@@ -1389,7 +1389,7 @@ static void sdr_configure_auto_rate_split(int samplerate)
 	 * both TX and RX SDR rates are >= DSP rate (and ideally
 	 * integer multiples of it). */
 #if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
-	int split_dsp_rate = sdr_config->samplerate_given ? samplerate : 0;
+	int split_dsp_rate = sdr_config->samplerate_given ? samplerate : sdr_config->rate_unit;
 	sdr_rate_info_t rates = {0};
 #else
 	(void)samplerate;
@@ -1557,7 +1557,7 @@ static void sdr_configure_auto_rate_unified(int samplerate)
 		} else {
 			/* User didn't set -s: find smallest supported SDR rate */
 			LOGP(DSDR, LOGL_INFO, "No explicit DSP rate (-s), finding smallest supported SDR rate\n");
-			if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, 0, &rates, sdr_config_device_rule(0), &selected_rate) == 0) {
+			if (sdr_select_optimal_rate(sdr_config->bandwidth_hint, min_if_bw, sdr_config->rate_unit, &rates, sdr_config_device_rule(0), &selected_rate) == 0) {
 				sdr_config->samplerate = selected_rate;
 				LOGP(DSDR, LOGL_NOTICE, "Auto-selected SDR rate: %d Hz\n", selected_rate);
 				LOGP(DSDR, LOGL_NOTICE, "DSP rate will be adjusted to match (oversample=1, no resampling)\n");

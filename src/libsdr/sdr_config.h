@@ -107,6 +107,7 @@ typedef struct sdr_config {
 	/* Bandwidth hint for auto rate selection */
 	double		bandwidth_hint;		/* Total required bandwidth (Hz) */
 	int		bandwidth_hint_set;	/* Flag: bandwidth hint was provided */
+	int		rate_unit;		/* the rate selected for the hint is this (Hz) x 2^k where the device has it, 0: any */
 	int		samplerate_given;	/* Flag: user explicitly set -s */
 	int		sdr_samplerate_given;	/* Flag: user explicitly set --sdr-samplerate */
 	int		auto_selection_done;	/* Flag: auto rate selection already completed */

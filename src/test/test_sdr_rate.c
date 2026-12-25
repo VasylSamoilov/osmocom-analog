@@ -56,12 +56,25 @@ static int receives(sdr_t *sdr)
 	return 0;
 }
 
+/* The SDR's rate for a signal that needs 360 kHz with its filter (FM with RDS), in steps of 240 kHz x 2^k */
+static void test_selection(void)
+{
+	static double rtl_rates[] = { 960000, 1024000, 1152000, 2400000 };
+	sdr_rate_info_t range = { .min_rate = 62500, .max_rate = 61440000, .is_continuous = 1 };
+	sdr_rate_info_t list = { .rates = rtl_rates, .num_rates = 4, .min_rate = 960000, .max_rate = 2400000 };
+	int rate = 0;
+
+	check(sdr_select_optimal_rate(360000, 0, 240000, &range, sdr_device_rule(SDR_API_UHD, NULL), &rate) == 0 && rate == 480000, "480 kS/s of a device with any rate");
+	check(sdr_select_optimal_rate(360000, 0, 240000, &list, sdr_device_rule(SDR_API_RTL, NULL), &rate) == 0 && rate == 960000, "960 kS/s of a device with a list of rates");
+}
+
 int main(void)
 {
 	static sdr_t sdr;
 	static sdr_config_t config;
 	pthread_t tid;
 
+	test_selection();
 	sdr_config = &config;
 	rx_driver = 4;
 	device_rate = config.samplerate = sdr.samplerate = sdr.rx_rate = sdr.rx_rate_open = 2000000;

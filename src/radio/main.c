@@ -1542,6 +1542,7 @@ static int handle_options(int short_option, int argi, char **argv)
 		break;
 	case 's':
 		st->dsp_samplerate = atof(argv[argi]);
+		sdr_config->samplerate_given = 1;
 		break;
 	case 'r':
 		/* more than once: a list; the command line replaces the config file's */
@@ -2866,19 +2867,9 @@ static void station_check_options(char *arg0)
  * wider stations are on the per-channel chain (docs/RADIO-STATIONS.md) */
 #define BANK_DSP_RATE	48000
 
-/* After sdr_configure(), per station (the global st): its bandwidth, the
- * extent of its signal and its IQ rate; the checks of its signal (main's,
- * moved as they were). One station: the lowest SDR rate / 2^k as before;
- * several: the rate class of the signal - the bank's DSP rate, 240 k or
- * 480 k (each band its own rate), or --channelizer-rate. */
-static void station_signal(void)
+/* The bandwidth of a station (the global st) and the extent of its signal */
+static void station_extent(void)
 {
-	/* Determine input samplerate */
-	if (st->channelizer_rate > 0)
-		st->iq_rate = st->channelizer_rate;
-	else
-		st->iq_rate = st->dsp_samplerate;
-
 	/* Set default bandwidth based on modulation type (must be before channelizer rate calc) */
 	if (st->bandwidth == 0) {
 		if (st->modulation == MODULATION_FM)
@@ -2915,6 +2906,44 @@ static void station_signal(void)
 		baseband_extent = st->bandwidth;
 	}
 	st->baseband_extent = baseband_extent;
+}
+
+/* The rates chosen for a station are this (Hz) x 2^k where the device has them */
+#define STATION_RATE_UNIT	240000
+
+/* Before sdr_configure(), one station: if no rate is given and the default is too low for its signal,
+ * the SDR's rate is selected by the signal's width (its filter needs a third more than the width) */
+static void station_rate_hint(void)
+{
+	double need;
+
+	if (sdr_config->samplerate_given || sdr_config->samplerate || sdr_config->rx_samplerate || sdr_config->tx_samplerate
+	 || sdr_config->backend || sdr_config->rx_file || sdr_config->tx_file || st->channelizer_rate > 0)
+		return;
+	station_extent();
+	need = st->baseband_extent * 2.0 / 0.75;
+	if (need <= st->dsp_samplerate)
+		return;
+	sdr_config->bandwidth_hint = need;
+	sdr_config->bandwidth_hint_set = 1;
+	sdr_config->rate_unit = STATION_RATE_UNIT;
+}
+
+/* After sdr_configure(), per station (the global st): its bandwidth, the
+ * extent of its signal and its IQ rate; the checks of its signal (main's,
+ * moved as they were). One station: the lowest SDR rate / 2^k as before;
+ * several: the rate class of the signal - the bank's DSP rate, 240 k or
+ * 480 k (each band its own rate), or --channelizer-rate. */
+static void station_signal(void)
+{
+	/* Determine input samplerate */
+	if (st->channelizer_rate > 0)
+		st->iq_rate = st->channelizer_rate;
+	else
+		st->iq_rate = st->dsp_samplerate;
+
+	station_extent();
+	double baseband_extent = st->baseband_extent;
 
 	if (num_stations > 1) {
 		double need = baseband_extent * 2.0 / 0.75;
@@ -3578,6 +3607,8 @@ int main(int argc, char *argv[])
 			(hi - lo + 2 * 240000.0) / 0.75, lo / 1e6, hi / 1e6);
 		return -EINVAL;
 	}
+	if (num_stations == 1)
+		station_rate_hint();
 	/* the multiplex as a file: one FM station; read from it, no SDR */
 	if (mpx_in_file || mpx_rx_out || mpx_tx_out) {
 		st->radio_opts.mpx_scale = mpx_scale;
