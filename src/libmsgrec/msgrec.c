@@ -128,7 +128,7 @@ static void wav_header(FILE *fp, int rate, int channels, uint64_t frames)
 	put32(fp, data);
 }
 
-/* <part's start, UTC>Z-<message number>; a part of the same message keeps the number */
+/* <part's start, seconds since 1970 to the ms>-<message number>; a part of the same message keeps the number */
 /* a time to whole ms (all of a message's times: the name, start and end agree) */
 static long long to_ms(double t)
 {
@@ -138,12 +138,17 @@ static long long to_ms(double t)
 static void base_name(const msgrec_t *m, char *out, size_t len)
 {
 	long long ms = to_ms(m->part_start);
-	time_t t = (time_t)(ms / 1000);
-	struct tm tm;
 
-	gmtime_r(&t, &tm);
-	snprintf(out, len, "%04d%02d%02dT%02d%02d%02d.%03dZ-%06lu", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday,
-		 tm.tm_hour, tm.tm_min, tm.tm_sec, (int)(ms % 1000), m->number);
+	snprintf(out, len, "%lld.%03d-%06lu", ms / 1000, (int)(ms % 1000), m->number);
+}
+
+/* 1 if the text before len is a message's name: <digits>.<3 digits>-<6 digits> */
+static int is_base_name(const char *name, size_t len)
+{
+	size_t digits = strspn(name, "0123456789");
+
+	return digits > 0 && digits + 11 <= len && name[digits] == '.' && strspn(name + digits + 1, "0123456789") == 3
+		&& name[digits + 4] == '-' && strspn(name + digits + 5, "0123456789") == len - digits - 5;
 }
 
 static int open_part(msgrec_t *m)
@@ -197,12 +202,18 @@ void msgrec_set_fields(msgrec_t *m, const char *fields)
 	m->fields = fields ? strdup(fields) : NULL;
 }
 
+/* by the time in the name: the one with fewer digits of seconds is the older */
 static int cmp_names(const void *a, const void *b)
 {
-	return strcmp(*(char *const *)a, *(char *const *)b);
+	const char *x = *(char *const *)a, *y = *(char *const *)b;
+	size_t dx = strspn(x, "0123456789"), dy = strspn(y, "0123456789");
+
+	if (dx != dy)
+		return dx < dy ? -1 : 1;
+	return strcmp(x, y);
 }
 
-/* the oldest beyond keep: our names only (<time>Z-<seq>.json), both files */
+/* the oldest beyond keep: our names only (<time>-<seq>.json), both files */
 static void trim(msgrec_t *m)
 {
 	DIR *d;
@@ -218,7 +229,7 @@ static void trim(msgrec_t *m)
 	while ((e = readdir(d))) {
 		size_t l = strlen(e->d_name);
 
-		if (l < 30 || e->d_name[0] == '.' || strcmp(e->d_name + l - 5, ".json") || e->d_name[15] != '.' || e->d_name[19] != 'Z')
+		if (l < 6 || strcmp(e->d_name + l - 5, ".json") || !is_base_name(e->d_name, l - 5))
 			continue;
 		if (n == cap) {
 			char **p = realloc(names, (cap ? cap * 2 : 128) * sizeof(*names));

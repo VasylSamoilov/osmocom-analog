@@ -144,7 +144,8 @@ JSON file. The JSON holds:
 - its deviation;
 - the CNR, when it is measured.
 
-Files are named `<UTC time>Z-<number>.wav` / `.json`, and only complete
+Files are named `<time>-<number>.wav` / `.json` (the time in seconds since
+1970, to the ms, e.g. `1796139012.345-000001.wav`), and only complete
 messages appear. Defaults:
 
 | Setting | Default | Meaning |

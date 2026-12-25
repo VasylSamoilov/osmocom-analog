@@ -664,7 +664,7 @@ static void print_help(const char *arg0)
 	printf("        on is counted in samples sent.\n");
 	printf("    --rx-record on | off | <name>=<value>[,...]\n");
 	printf("        FM: each received message (an opening of the CTCSS / DCS squelch) into\n");
-	printf("        <time>Z-<number>.wav and .json (when, how long, the frequency, the\n");
+	printf("        <time>-<number>.wav and .json (when, how long, the frequency, the\n");
 	printf("        tone or code heard, its deviation and error, the CNR), the newest\n");
 	printf("        kept (changeable while running: rigctl \\set_rx_record, U RECORD):\n");
 	settings_help(msgrec_settings, "      ");

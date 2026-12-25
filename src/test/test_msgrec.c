@@ -124,7 +124,7 @@ int main(int argc, char **argv)
 	msgrec_get_status(&m, &s);
 	snprintf(path, sizeof(path), "%s/%s.wav", dir, s.name);
 	snprintf(line, sizeof(line), "%s.wav: %ld bytes (44 + 1.5 s x 8000 x 2 = 24044)", s.name, file_size(path));
-	check(file_size(path) == 24044 && !strcmp(s.name, "20010909T014640.250Z-000001"), line);
+	check(file_size(path) == 24044 && !strcmp(s.name, "1000000000.250-000001"), line);
 	snprintf(path, sizeof(path), "%s/%s.json", dir, s.name);
 	fp = fopen(path, "r");
 	got = fp ? fread(buf, 1, sizeof(buf) - 1, fp) : 0;
@@ -134,7 +134,7 @@ int main(int argc, char **argv)
 	printf("%s", buf);
 	check(strstr(buf, "\"start\": 1000000000.250,") && strstr(buf, "\"end\": 1000000001.750,") && !strstr(buf, "start_unix")
 	      && !strstr(buf, "Z\",") && strstr(buf, "\"duration_s\": 1.500") &&
-	      strstr(buf, "\"ctcss_hz\": 88.5") && strstr(buf, "\"audio\": \"20010909T014640.250Z-000001.wav\""), "JSON: start, duration, the caller's fields, audio");
+	      strstr(buf, "\"ctcss_hz\": 88.5") && strstr(buf, "\"audio\": \"1000000000.250-000001.wav\""), "JSON: start, duration, the caller's fields, audio");
 
 	/* too short: deleted */
 	msgrec_open(&m, 1000000010.0);
@@ -152,7 +152,7 @@ int main(int argc, char **argv)
 	count(dir, &all, &hidden, &wav, &json);
 	msgrec_get_status(&m, &s);
 	snprintf(line, sizeof(line), "4.5 s (max 2): 3 parts, the last %s; %d .json kept (keep 3), %lu deleted", s.name, json, s.deleted);
-	check(json == 3 && wav == 3 && !strcmp(s.name, "20010909T014704.000Z-000003") && s.deleted == 1, line);
+	check(json == 3 && wav == 3 && !strcmp(s.name, "1000000024.000-000003") && s.deleted == 1, line);
 
 	/* reset closes, counters */
 	msgrec_open(&m, 1000000030.0);
@@ -172,6 +172,20 @@ int main(int argc, char **argv)
 	msgrec_get_status(&m, &s);
 	count(dir, &all, &hidden, &wav, &json);
 	check(!s.recording && hidden == 0, "off while recording: closed");
+
+	/* a time with fewer digits is older than those with more */
+	c.on = 1;
+	msgrec_apply(&m, &c);
+	msgrec_open(&m, 999999000.0);
+	feed(&m, 1.0);
+	msgrec_close(&m, NULL);
+	msgrec_get_status(&m, &s);
+	count(dir, &all, &hidden, &wav, &json);
+	snprintf(path, sizeof(path), "%s/%s.json", dir, s.name);
+	snprintf(line, sizeof(line), "%s: older than the %d kept, deleted at once", s.name, json);
+	check(json == 3 && !strncmp(s.name, "999999000.000-", 14) && file_size(path) < 0, line);
+	c.on = 0;
+	msgrec_apply(&m, &c);
 
 	/* settings */
 	check(settings_parse_list(msgrec_settings, &c, "max=0.5", NULL) == -ERANGE, "max 0.5 s refused");

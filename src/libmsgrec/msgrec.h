@@ -8,10 +8,10 @@
  * and renamed when complete, the JSON last: a reader sees whole messages only. After each
  * message the oldest beyond keep are deleted (both files).
  *
- *   <dir>/<UTC time>-<seq>.wav   e.g. 20261201T153012.345Z-000001.wav
- *   <dir>/<UTC time>-<seq>.json
+ *   <dir>/<time>-<seq>.wav   e.g. 1796139012.345-000001.wav
+ *   <dir>/<time>-<seq>.json
  *
- * In the JSON start and end are seconds since 1970 (UTC), to the ms.
+ * The time in the name, and start and end in the JSON, are seconds since 1970 (UTC), to the ms.
  *
  * Single thread: the caller's DSP thread (the audio goes through stdio's buffer).
  */
@@ -24,7 +24,7 @@
 #include "../libsettings/settings.h"
 
 #define MSGREC_DIR_MAX		256
-#define MSGREC_BASE_MAX		48	/* a message's name: <time>Z-<number> */
+#define MSGREC_BASE_MAX		48	/* a message's name: <time>-<number> */
 #define MSGREC_NAME_MAX		(MSGREC_DIR_MAX + MSGREC_BASE_MAX + 16)
 #define MSGREC_FIELDS_MAX	2048
 
