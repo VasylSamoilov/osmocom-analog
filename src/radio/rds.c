@@ -5331,7 +5331,7 @@ static void rds_build_group_8a(rds_encoder_t *rds, uint8_t *group)
 		     "RDS TX 8A TMC: event=%u loc=%u dir=%s ext=%u div=%d DP=%u\n",
 		     m->event, m->location,
 		     m->direction ? "neg" : "pos",
-		     m->extent + 1, m->diversion, m->dp);
+		     m->extent, m->diversion, m->dp);
 }
 
 /* TMC encoder API */
@@ -5468,13 +5468,36 @@ int rds_dec_get_long_ps_complete(const rds_decoder_t *rds)
 }
 
 /* ============================================================
- * TMC event-code text lookup (optional runtime table)
- * Loads docs/rds/tmc_events.csv (semicolon-delimited, 10 columns).
- * Column 0 = event code (integer), column 1 = English description.
+ * TMC event list (optional table read at start)
+ * A text file like docs/rds/tmc_events.csv: one event per line, the
+ * fields separated by semicolons, the first line naming the columns.
+ * The first column is the event code, the second its description.
+ * The columns named N (nature) and T (duration type) of ISO 14819-2
+ * tell how a duration code of the event is read.
  * ============================================================ */
 #define TMC_EVENT_TABLE_SIZE 2048
+#define TMC_EVENT_FIELDS     12
 static char *tmc_event_table[TMC_EVENT_TABLE_SIZE]; /* NULL until loaded */
+static char  tmc_event_nature[TMC_EVENT_TABLE_SIZE]; /* 'F' forecast, 'S' silent, 0 information */
+static char  tmc_event_dtype[TMC_EVENT_TABLE_SIZE];  /* 'D' dynamic, 'L' longer lasting, 'd' and 'l' the same in brackets (duration not presented), 0 none */
 static int   tmc_events_loaded = 0;
+
+/* splits a line of the event list at the semicolons; returns the number of fields */
+static int rds_tmc_split_fields(char *line, char *field[TMC_EVENT_FIELDS])
+{
+	int n = 0;
+	char *p = line;
+
+	p[strcspn(p, "\r\n")] = '\0';
+	while (n < TMC_EVENT_FIELDS) {
+		field[n++] = p;
+		p = strchr(p, ';');
+		if (!p)
+			break;
+		*p++ = '\0';
+	}
+	return n;
+}
 
 int rds_tmc_load_events(const char *csv_path)
 {
@@ -5486,32 +5509,43 @@ int rds_tmc_load_events(const char *csv_path)
 	rds_tmc_unload_events(); /* free any previous table */
 
 	char line[512];
+	char *field[TMC_EVENT_FIELDS];
 	int  loaded = 0;
 	int  lineno = 0;
+	int  col_nature = -1, col_dtype = -1;
 
 	while (fgets(line, sizeof(line), f)) {
+		int n = rds_tmc_split_fields(line, field);
+
 		lineno++;
-		/* Skip header line (starts with "Code") */
-		if (lineno == 1) continue;
+		if (lineno == 1) {
+			for (int i = 2; i < n; i++) {
+				if (!strcmp(field[i], "N"))
+					col_nature = i;
+				if (!strcmp(field[i], "T"))
+					col_dtype = i;
+			}
+			continue;
+		}
+		if (n < 2) continue;
 
-		/* Parse: Code;Description;... (semicolon-delimited) */
-		char *p = line;
-		char *code_s = p;
-		while (*p && *p != ';') p++;
-		if (!*p) continue;
-		*p++ = '\0';
-
-		char *desc_s = p;
-		while (*p && *p != ';' && *p != '\n' && *p != '\r') p++;
-		*p = '\0';
-
-		int code = atoi(code_s);
+		int code = atoi(field[0]);
 		if (code <= 0 || code >= TMC_EVENT_TABLE_SIZE) continue;
-		if (!*desc_s) continue;
+		if (!*field[1]) continue;
 
 		free(tmc_event_table[code]);
-		tmc_event_table[code] = strdup(desc_s);
+		tmc_event_table[code] = strdup(field[1]);
 		if (tmc_event_table[code]) loaded++;
+		tmc_event_nature[code] = (col_nature >= 0 && col_nature < n) ? field[col_nature][0] : 0;
+		tmc_event_dtype[code] = 0;
+		if (col_dtype >= 0 && col_dtype < n) {
+			const char *t = field[col_dtype];
+
+			if (t[0] == 'D' || t[0] == 'L')
+				tmc_event_dtype[code] = t[0];
+			else if (t[0] == '(' && (t[1] == 'D' || t[1] == 'L'))
+				tmc_event_dtype[code] = (char)(t[1] + ('a' - 'A'));
+		}
 	}
 
 	fclose(f);
@@ -5532,8 +5566,60 @@ void rds_tmc_unload_events(void)
 	for (int i = 0; i < TMC_EVENT_TABLE_SIZE; i++) {
 		free(tmc_event_table[i]);
 		tmc_event_table[i] = NULL;
+		tmc_event_nature[i] = 0;
+		tmc_event_dtype[i] = 0;
 	}
 	tmc_events_loaded = 0;
+}
+
+/* meaning of a duration code for an event (ISO 14819-1 5.3.5): the event list gives the event's
+ * nature and duration type; swap_type and swap_spoken are the control codes 3 and 4 of a message.
+ * Returns NULL when no duration is presented for the event or the event list is not loaded. */
+static const char *rds_tmc_duration_text(uint16_t event, int code, int swap_type, int swap_spoken)
+{
+	static const char * const dynamic_information[8] = {
+		"no explicit duration", "for at least the next 15 minutes",
+		"for at least the next 30 minutes", "for at least the next 1 hour",
+		"for at least the next 2 hours", "for at least the next 3 hours",
+		"for at least the next 4 hours", "for the rest of the day"
+	};
+	static const char * const dynamic_forecast[8] = {
+		"no explicit start time", "within the next 15 minutes",
+		"within the next 30 minutes", "within the next 1 hour",
+		"within the next 2 hours", "within the next 3 hours",
+		"within the next 4 hours", "later today"
+	};
+	static const char * const longer_information[8] = {
+		"no explicit duration", "for the next few hours",
+		"for the rest of the day", "until tomorrow evening",
+		"for the rest of the week", "until the end of next week",
+		"until the end of the month", "for a long period"
+	};
+	static const char * const longer_forecast[8] = {
+		"no explicit time horizon", "within the next few hours",
+		"later today", "tomorrow", "the day after tomorrow",
+		"this weekend", "later this week", "next week"
+	};
+	char type, nature;
+	int presented, dynamic;
+
+	if (!tmc_events_loaded || event >= TMC_EVENT_TABLE_SIZE)
+		return NULL;
+	type = tmc_event_dtype[event];
+	nature = tmc_event_nature[event];
+	if (!type || nature == 'S')
+		return NULL;
+	presented = (type == 'D' || type == 'L');
+	if (swap_spoken)
+		presented = !presented;
+	if (!presented)
+		return NULL;
+	dynamic = (type == 'D' || type == 'd');
+	if (swap_type)
+		dynamic = !dynamic;
+	if (nature == 'F')
+		return dynamic ? dynamic_forecast[code & 7] : longer_forecast[code & 7];
+	return dynamic ? dynamic_information[code & 7] : longer_information[code & 7];
 }
 
 /* ============================================================
@@ -12810,30 +12896,19 @@ static void rds_group_other(rds_decoder_t *rds, int group_type, int version)
 	}
 }
 
-/* Group 8A: Traffic Message Channel (ALERT-C)
- * EN 50067 S.3.1.5.12, Figure 27; ISO 14819.
- * Bit layout: gr-rds constants.h/parser_impl.cc (GPLv2) +
- * redsea src/tmc/ (MIT).
- *
- * DP/Duration table (ISO 14819-1 p.12, via gr-rds constants.h):
- *   col[0] = short event duration, col[1] = long persistence
- *   0="no duration" 1="15 min"/"next few hours"
- *   2="30 min"/"rest of day" 3="1 hour"/"until tomorrow"
- *   4="2 hours"/"rest of week" 5="3 hours"/"end of next week"
- *   6="4 hours"/"end of month" 7="rest of day"/"long period"
- *
- * Free-format label table (ISO 14819-1 S.5.5, via gr-rds+redsea):
- *   bits: {3,3,5,5,5,8,8,8,8,11,16,16,16,16,0,0}
- *   0=Duration 1=ControlCode 2=AffectedLen 3=SpeedLimit
- *   4=Quant5 5=Quant8 6=Suppl 7=StartTime 8=StopTime
- *   9=AddEvent(11bit) 10=DetailedDiv 11=Dest 12=RFU
- *   13=CrossLink 14=Separator 15=RFU/term
- *
- * Control codes (label 1, 3-bit value):
- *   0=IncreaseUrgency 1=ReduceUrgency 2=ChangeDir
- *   3=ChangeDurType 4=Spoken/Unspoken 5=SetDiversion
- *   6=+8extent 7=+16extent
- */
+/* Group 8A: Traffic Message Channel (ALERT-C), ISO 14819-1 clause 7.
+ * Block 2 bits 4-0 are X4-X0, block 3 is Y15-Y0, block 4 is Z15-Z0.
+ * X4 = 1: tuning information. X4 = 0: a user message; X3 = 1 marks a
+ * message of one group, X3 = 0 one group of a message of up to five. */
+
+/* bits of optional content in one subsequent group of a message: Y11-Y0 and Z15-Z0 (ISO 14819-1 7.6.2) */
+#define TMC_FREE_BITS		28
+/* groups in 15 seconds at 1187.5 bit/s and 104 bits a group: the time within which the groups
+ * of one message are linked (ISO 14819-1 7.6) */
+#define TMC_LINK_GROUPS		171
+/* location codes of a first group that name a foreign location table (ISO 14819-1 6.7.2) */
+#define TMC_FOREIGN_FIRST	64512
+#define TMC_FOREIGN_LAST	65532
 /* group 8A with T = 1: tuning information of the traffic message channel */
 static void rds_tmc_tuning_info(rds_decoder_t *rds)
 {
@@ -12881,162 +12956,345 @@ static void rds_tmc_tuning_info(rds_decoder_t *rds)
 	}
 }
 
+/* a field of the optional content of a message, the most significant bit first; pos counts
+ * the bits from Y11 of the second group of the message */
+static int rds_tmc_bits(const uint32_t *group, int pos, int count)
+{
+	int value = 0;
+
+	for (int i = pos; i < pos + count; i++)
+		value = (value << 1) | (int)((group[i / TMC_FREE_BITS] >> (TMC_FREE_BITS - 1 - i % TMC_FREE_BITS)) & 1);
+	return value;
+}
+
+/* a start or stop time code as text (ISO 14819-1 5.5.8) */
+static void rds_tmc_time_text(int code, char *text, size_t size)
+{
+	static const char * const month[12] = {
+		"January", "February", "March", "April", "May", "June", "July",
+		"August", "September", "October", "November", "December"
+	};
+
+	if (code <= 95)
+		snprintf(text, size, "%02d:%02d", code / 4, (code % 4) * 15);
+	else if (code <= 200)
+		snprintf(text, size, "%02d:00 on day %d after the day of reception",
+			 (code - 96) % 24, (code - 96) / 24 + 1);
+	else if (code <= 231)
+		snprintf(text, size, "day %d of the month", code - 200);
+	else
+		snprintf(text, size, "%s %s", ((code - 232) & 1) ? "end of" : "mid", month[(code - 232) / 2]);
+}
+
+/* one label of the optional content with its data field as text (ISO 14819-1 5.5.3 to 5.5.14);
+ * names tells whether location codes belong to the location table of the service */
+static void rds_tmc_label_text(int label, int value, int names, char *text, size_t size)
+{
+	static const char * const control[8] = {
+		"urgency increased", "urgency reduced", "directionality changed",
+		"duration type changed", "spoken duration changed", "diversion",
+		"extent +8", "extent +16"
+	};
+	static const char * const what[16] = {
+		[10] = "diversion via", [11] = "destination", [13] = "cross linkage"
+	};
+	static const char * const accuracy[4] = { "100 m", "500 m", "1 km", "over 1 km" };
+	static const char * const dynamics[4] = { "static", "approaching", "receding", "movement unknown" };
+	const char *name;
+	char when[64];
+
+	text[0] = '\0';
+	switch (label) {
+	case 1:
+		snprintf(text, size, "control=%d (%s)", value, control[value]);
+		break;
+	case 2:
+		if (value == 0)
+			snprintf(text, size, "length=over 100 km");
+		else
+			snprintf(text, size, "length=%d km",
+				 value <= 10 ? value : value <= 15 ? 10 + 2 * (value - 10) : 20 + 5 * (value - 15));
+		break;
+	case 3:
+		if (value >= 1 && value <= 26)
+			snprintf(text, size, "speed limit=%d km/h", 5 * value);
+		else
+			snprintf(text, size, "speed limit code=%d", value);
+		break;
+	case 4:
+	case 5:
+		snprintf(text, size, "quantifier=%d", value);
+		break;
+	case 6:
+		snprintf(text, size, "supplementary=%d", value);
+		break;
+	case 7:
+	case 8:
+		rds_tmc_time_text(value, when, sizeof(when));
+		snprintf(text, size, "%s=%s", label == 7 ? "start" : "stop", when);
+		break;
+	case 9:
+		name = rds_tmc_event_desc((uint16_t)value);
+		snprintf(text, size, "event=%d%s%s%s", value, name ? " (" : "", name ? name : "", name ? ")" : "");
+		break;
+	case 10:
+	case 11:
+	case 13:
+		name = names ? rds_tmc_location_desc((uint16_t)value) : NULL;
+		snprintf(text, size, "%s=%d%s%s%s", what[label], value, name ? " (" : "", name ? name : "", name ? ")" : "");
+		break;
+	case 12:
+		/* bits 10-0: distance from the primary location in steps of 100 m, bits 12-11:
+		 * accuracy, bit 13: approximate, bits 15-14: movement of the hazard point */
+		snprintf(text, size, "precise location=%d m (accuracy %s, %s, %s)",
+			 (value & 0x7FF) * 100, accuracy[(value >> 11) & 3],
+			 (value & 0x2000) ? "approximate" : "reliable", dynamics[(value >> 14) & 3]);
+		break;
+	case 14:
+		snprintf(text, size, "separator");
+		break;
+	}
+}
+
+/* event, location, direction and extent of a message as text. flt is the location code of the
+ * first group when it names a foreign location table (ISO 14819-1 6.7.2), else 0; located is 0
+ * while the location code of such a message is not yet known. */
+static void rds_tmc_basic_text(const rds_tmc_msg_t *msg, uint16_t flt, int located, char *text, size_t size)
+{
+	const char *desc = rds_tmc_event_desc(msg->event);
+	const char *name = flt ? NULL : rds_tmc_location_desc(msg->location);
+
+	snprintf(text, size, "event=%u%s%s%s", msg->event, desc ? " (" : "", desc ? desc : "", desc ? ")" : "");
+	if (located)
+		snprintf(text + strlen(text), size - strlen(text), " loc=%u%s%s%s",
+			 msg->location, name ? " (" : "", name ? name : "", name ? ")" : "");
+	if (flt)
+		snprintf(text + strlen(text), size - strlen(text), " (location table %u of country %X)",
+			 flt & 0x3F, (flt >> 6) & 0xF);
+	snprintf(text + strlen(text), size - strlen(text), " dir=%s extent=%u",
+		 msg->direction ? "neg" : "pos", msg->extent);
+}
+
+/* The open message of several groups ends. The optional content is one bit stream over the
+ * subsequent groups: a 4 bit label, then a data field whose length the label gives
+ * (ISO 14819-1 5.5.1, 7.6.2). complete is 0 when the last groups of the message are missing;
+ * what the linked groups hold whole is still reported (ISO 14819-1 7.6). */
+static void rds_tmc_message_end(rds_decoder_t *rds, int complete)
+{
+	static const uint8_t width[16] = { 3, 3, 5, 5, 5, 8, 8, 8, 8, 11, 16, 16, 16, 16, 0, 6 };
+	const uint32_t *group = rds->tmc_asm.free_fmt;
+	uint16_t c = rds->tmc_asm.c_first;
+	rds_tmc_msg_t msg = {0};
+	char line[1024], item[200];
+	const char *duration;
+	int bits = rds->tmc_asm.n_groups * TMC_FREE_BITS, pos = 0;
+	int control = 0, last_event, duration_event, diversion_from = -1;
+	uint16_t flt = 0;
+
+	rds->tmc_asm.pending = 0;
+	if (bits == 0)
+		return;
+	msg.direction = (c >> 14) & 1;
+	msg.extent    = (c >> 11) & 7;
+	msg.event     = c & 0x07FF;
+	msg.location  = rds->tmc_asm.d_first;
+	if (msg.location >= TMC_FOREIGN_FIRST && msg.location <= TMC_FOREIGN_LAST) {
+		flt = msg.location;
+		msg.location = (uint16_t)rds_tmc_bits(group, 0, 16);
+		pos = 16;
+	}
+	last_event = duration_event = msg.event;
+	line[0] = '\0';
+	while (bits - pos >= 4) {
+		int label = rds_tmc_bits(group, pos, 4), value;
+
+		if (bits - pos - 4 < width[label])
+			break;
+		value = rds_tmc_bits(group, pos + 4, width[label]);
+		pos += 4 + width[label];
+		if (label == 0 && value == 0)
+			break;
+		if (label != 10)
+			diversion_from = -1;
+		else if (diversion_from < 0)
+			diversion_from = (int)strlen(line);
+		if (label == 0) {
+			msg.dp = (uint8_t)value;
+			duration_event = last_event;
+			continue;
+		}
+		if (label == 15) {
+			snprintf(line + strlen(line), sizeof(line) - strlen(line),
+				 "; sub-label=%d, %d bits not read", value, bits - pos);
+			break;
+		}
+		if (label == 1)
+			control |= 1 << value;
+		if (label == 9)
+			last_event = value;
+		rds_tmc_label_text(label, value, !flt, item, sizeof(item));
+		snprintf(line + strlen(line), sizeof(line) - strlen(line), "; %s", item);
+	}
+	/* a diversion route at the end of a message that lacks its last groups may be cut short */
+	if (!complete && diversion_from >= 0)
+		line[diversion_from] = '\0';
+	msg.diversion = (control >> 5) & 1;
+	if (control & (1 << 6))
+		msg.extent += 8;
+	if (control & (1 << 7))
+		msg.extent += 16;
+	if (rds->verbose || rds->debug) {
+		char basic[400];
+
+		rds_tmc_basic_text(&msg, flt, 1, basic, sizeof(basic));
+		duration = rds_tmc_duration_text((uint16_t)duration_event, msg.dp, (control >> 3) & 1, (control >> 4) & 1);
+		if (msg.dp)
+			snprintf(item, sizeof(item), " duration=%u%s%s%s", msg.dp,
+				 duration ? " (" : "", duration ? duration : "", duration ? ")" : "");
+		else
+			item[0] = '\0';
+		LOGP(DRADIO, rds->verbose ? LOGL_INFO : LOGL_DEBUG, "RDS 8A TMC message%s: %s%s%s%s\n",
+		     complete ? "" : " (last groups missing)", basic,
+		     msg.diversion ? " (diversion)" : "", item, line);
+	}
+	if (rds->sink.tmc)
+		rds->sink.tmc(rds->sink.arg, &msg);
+}
+
+/* a message of one group (ISO 14819-1 7.4) */
+static void rds_tmc_single_group(rds_decoder_t *rds)
+{
+	uint16_t b3 = rds->blocks[2];
+	rds_tmc_msg_t msg = {0};
+
+	msg.f         = 1;
+	msg.dp        = rds->blocks[1] & 0x07;
+	msg.diversion = (b3 >> 15) & 1;
+	msg.direction = (b3 >> 14) & 1;
+	msg.extent    = (b3 >> 11) & 7;
+	msg.event     = b3 & 0x07FF;
+	msg.location  = rds->blocks[3];
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG,
+		     "RDS 8A TMC single: event=%u loc=%u dir=%s ext=%u div=%d DP=%u\n",
+		     msg.event, msg.location, msg.direction ? "neg" : "pos",
+		     msg.extent, msg.diversion, msg.dp);
+	if (rds->verbose) {
+		const char *duration = rds_tmc_duration_text(msg.event, msg.dp, 0, 0);
+		char basic[400];
+
+		rds_tmc_basic_text(&msg, 0, 1, basic, sizeof(basic));
+		LOGP(DRADIO, LOGL_INFO, "RDS 8A TMC: %s%s duration=%u%s%s%s\n", basic,
+		     msg.diversion ? " (diversion)" : "", msg.dp,
+		     duration ? " (" : "", duration ? duration : "", duration ? ")" : "");
+	}
+	if (rds->sink.tmc)
+		rds->sink.tmc(rds->sink.arg, &msg);
+}
+
+/* the first group of a message of several groups (ISO 14819-1 7.6.1): event, location,
+ * direction and extent; X2-X0 is the continuity index that links the groups */
+static void rds_tmc_first_group(rds_decoder_t *rds)
+{
+	uint16_t b3 = rds->blocks[2];
+	rds_tmc_msg_t msg = {0};
+	uint16_t flt;
+
+	if (rds->tmc_asm.pending)
+		rds_tmc_message_end(rds, 0);
+	rds->tmc_asm.pending     = 1;
+	rds->tmc_asm.ci          = rds->blocks[1] & 0x07;
+	rds->tmc_asm.last_gsi    = 0;
+	rds->tmc_asm.c_first     = b3;
+	rds->tmc_asm.d_first     = rds->blocks[3];
+	rds->tmc_asm.first_count = (uint16_t)rds->groups_received;
+	rds->tmc_asm.n_groups    = 0;
+
+	msg.direction = (b3 >> 14) & 1;
+	msg.extent    = (b3 >> 11) & 7;
+	msg.event     = b3 & 0x07FF;
+	msg.location  = rds->blocks[3];
+	flt = (msg.location >= TMC_FOREIGN_FIRST && msg.location <= TMC_FOREIGN_LAST) ? msg.location : 0;
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG,
+		     "RDS 8A TMC multi-first: event=%u loc=%u dir=%s ext=%u CI=%u\n",
+		     msg.event, msg.location, msg.direction ? "neg" : "pos",
+		     msg.extent, rds->tmc_asm.ci);
+	if (rds->verbose) {
+		char basic[400];
+
+		rds_tmc_basic_text(&msg, flt, !flt, basic, sizeof(basic));
+		LOGP(DRADIO, LOGL_INFO, "RDS 8A TMC first group: %s\n", basic);
+	}
+	if (rds->sink.tmc)
+		rds->sink.tmc(rds->sink.arg, &msg);
+}
+
+/* a subsequent group of a message of several groups (ISO 14819-1 7.6.2): Y14 marks the second
+ * group, Y13-Y12 count down to 0 in the last group, Y11-Z0 carry the optional content */
+static void rds_tmc_subsequent_group(rds_decoder_t *rds)
+{
+	uint16_t b3 = rds->blocks[2];
+	uint8_t ci = rds->blocks[1] & 0x07;
+	int second = (b3 >> 14) & 1;
+	int gsi = (b3 >> 12) & 0x3;
+	uint32_t free_format = ((uint32_t)(b3 & 0x0FFF) << 16) | rds->blocks[3];
+	int n = rds->tmc_asm.n_groups;
+	const char *refused = NULL;
+	int in_sequence = 1;
+
+	if (n > 0 && ci == rds->tmc_asm.ci && gsi == rds->tmc_asm.last_gsi && second == (n == 1)
+	 && free_format == rds->tmc_asm.free_fmt[n - 1]) {
+		refused = " repeated";
+	} else if (!rds->tmc_asm.pending || ci != rds->tmc_asm.ci) {
+		refused = " not linked to a first group";
+	} else if (second ? n != 0 : (n == 0 || n >= 4 || gsi != rds->tmc_asm.last_gsi - 1)) {
+		refused = " out of sequence";
+		in_sequence = 0;
+	}
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG,
+		     "RDS 8A TMC multi-follow: CI=%u SG=%d GSI=%d ff=0x%07X%s\n",
+		     ci, second, gsi, free_format, refused ? refused : "");
+	if (!in_sequence)
+		rds_tmc_message_end(rds, 0);
+	if (refused)
+		return;
+	rds->tmc_asm.free_fmt[n] = free_format;
+	rds->tmc_asm.n_groups = n + 1;
+	rds->tmc_asm.last_gsi = (uint8_t)gsi;
+	if (gsi == 0)
+		rds_tmc_message_end(rds, 1);
+}
+
 /* group 8A with T = 0: a traffic message of one group, or one group of a longer message */
 static void rds_tmc_user_message(rds_decoder_t *rds)
 {
 	uint16_t b2 = rds->blocks[1];
 	uint16_t b3 = rds->blocks[2];
-	uint16_t b4 = rds->blocks[3];
 
-	int f     = (b2 >> 3) & 1;   /* 0=multi-group, 1=single */
-	int dp_ci = b2 & 0x07;
-
-	/* Short/long duration descriptions (ISO 14819-1 p.12) */
-	static const char * const dp_short[8] = {
-		"no duration", "15 min", "30 min", "1 hour",
-		"2 hours",     "3 hours", "4 hours", "rest of day"
-	};
-	static const char * const dp_long[8] = {
-		"no duration", "next few hours", "rest of day",
-		"until tomorrow evening", "rest of week",
-		"end of next week", "end of month", "long period"
-	};
-
-	if (f || ((b2 & 0x08) == 0 && (b3 & 0x8000))) {
-		/* Single-group or first group of multi-group */
-		if (!f) {
-			/* Start of multi-group: save header */
-			rds->tmc_asm.pending  = 1;
-			rds->tmc_asm.ci       = dp_ci;
-			rds->tmc_asm.c_first  = b3;
-			rds->tmc_asm.d_first  = b4;
-			rds->tmc_asm.n_groups = 0;
-		}
-		{
-			rds_tmc_msg_t msg = {0};
-			msg.t         = 0;
-			msg.f         = f;
-			msg.dp        = dp_ci;
-			msg.diversion = (b3 >> 15) & 1;
-			msg.direction = (b3 >> 14) & 1;
-			msg.extent    = (b3 >> 11) & 7;
-			msg.event     = b3 & 0x07FF;
-			msg.location  = b4;
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG,
-				     "RDS 8A TMC %s: event=%u loc=%u "
-				     "dir=%s ext=%u div=%d DP=%u (%s)\n",
-				     f ? "single" : "multi-first",
-				     msg.event, msg.location,
-				     msg.direction ? "neg" : "pos",
-				     msg.extent + 1, msg.diversion,
-				     dp_ci, dp_short[dp_ci]);
-			if (rds->verbose) {
-			const char *desc = rds_tmc_event_desc(msg.event);
-			const char *loc  = rds_tmc_location_desc(msg.location);
-			LOGP(DRADIO, LOGL_INFO,
-			     "RDS 8A TMC: event=%u%s%s%s loc=%u%s%s%s "
-			     "dir=%s extent=%u%s "
-			     "duration=%s\n",
-			     msg.event,
-			     desc ? " (" : "",
-			     desc ? desc  : "",
-			     desc ? ")" : "",
-			     msg.location,
-			     loc ? " (" : "",
-			     loc ? loc   : "",
-			     loc ? ")" : "",
-			     msg.direction ? "neg" : "pos",
-			     msg.extent + 1,
-			     msg.diversion ? " (diversion)" : "",
-			     msg.direction ? dp_long[dp_ci]
-					   : dp_short[dp_ci]);
-		}
-			if (rds->sink.tmc)
-				rds->sink.tmc(rds->sink.arg, &msg);
-		}
-	} else {
-		/* Follow-on group of multi-group message */
-		uint8_t ci = b2 & 0x07;
-		int sg      = (b3 >> 14) & 1;
-		int gsi     = (b3 >> 12) & 0x3; /* counts down; last = 0 */
-		uint32_t ff = ((uint32_t)(b3 & 0x0FFF) << 16) | b4;
-
-		if (rds->tmc_asm.pending && ci == rds->tmc_asm.ci) {
-			if (sg) rds->tmc_asm.n_groups = gsi;
-			if (gsi < 4) rds->tmc_asm.free_fmt[gsi] = ff;
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG,
-				     "RDS 8A TMC multi-follow: CI=%u SG=%d "
-				     "GSI=%d ff=0x%07X\n",
-				     ci, sg, gsi, ff);
-			if (gsi == 0) {
-				/* All follow-ons received: parse free-format
-				 * labels (ISO 14819-1 S.5.5) and deliver header.
-				 * field_size[label]: {3,3,5,5,5,8,8,8,8,11,16,16,16,16,0,0} */
-				static const uint8_t fsize[16] = {
-					3,3,5,5,5,8,8,8,8,11,16,16,16,16,0,0
-				};
-				/* Walk the free-format words bit by bit */
-				int total_groups = rds->tmc_asm.n_groups;
-				for (int gi = total_groups; gi >= 0; gi--) {
-					if (gi >= 4) continue;
-					uint32_t word = rds->tmc_asm.free_fmt[gi];
-					int bit_pos = (gi == total_groups) ? 24 : 28;
-					while (bit_pos >= 4) {
-						int label = (word >> (bit_pos - 4)) & 0xF;
-						bit_pos -= 4;
-						if (fsize[label] == 0) break;
-						if (bit_pos < fsize[label]) break;
-						int fdata = (word >> (bit_pos - fsize[label]))
-							    & ((1 << fsize[label]) - 1);
-						bit_pos -= fsize[label];
-						if (label == 0 && fdata == 0) break; /* terminator */
-						if (rds->debug) {
-							const char * const lnames[16] = {
-								"Duration","ControlCode",
-								"AffectedLen","SpeedLimit",
-								"Quant5","Quant8","Suppl",
-								"StartTime","StopTime",
-								"AddEvent","DetailedDiv",
-								"Dest","RFU","CrossLink",
-								"Sep","RFU"
-							};
-							LOGP(DRADIO, LOGL_DEBUG,
-							     "RDS 8A TMC free-fmt: "
-							     "%s=%d\n",
-							     lnames[label], fdata);
-						}
-						if (label == 9 && rds->verbose) /* AddEvent */
-							LOGP(DRADIO, LOGL_INFO,
-							     "RDS 8A TMC: additional event=%u\n",
-							     fdata);
-						if (label == 3 && rds->verbose) /* SpeedLimit */
-							LOGP(DRADIO, LOGL_INFO,
-							     "RDS 8A TMC: speed limit=%u km/h\n",
-							     fdata);
-					}
-				}
-				/* Deliver the header message */
-				rds_tmc_msg_t msg = {0};
-				msg.f         = 0;
-				msg.dp        = rds->tmc_asm.ci;
-				msg.diversion = (rds->tmc_asm.c_first >> 15) & 1;
-				msg.direction = (rds->tmc_asm.c_first >> 14) & 1;
-				msg.extent    = (rds->tmc_asm.c_first >> 11) & 7;
-				msg.event     = rds->tmc_asm.c_first & 0x07FF;
-				msg.location  = rds->tmc_asm.d_first;
-				rds->tmc_asm.pending = 0;
-				if (rds->sink.tmc)
-					rds->sink.tmc(rds->sink.arg, &msg);
-			}
-		} else if (rds->debug) {
-			LOGP(DRADIO, LOGL_DEBUG,
-			     "RDS 8A TMC multi-follow: CI mismatch "
-			     "(got %u, expected %u) -- discarded\n",
-			     ci, rds->tmc_asm.ci);
-		}
+	/* blocks 3 and 4 both carry message bits */
+	if ((rds->group_mask & 0x0C) != 0x0C)
+		return;
+	if (rds->tmc_asm.pending
+	 && (uint16_t)(rds->groups_received - rds->tmc_asm.first_count) > TMC_LINK_GROUPS)
+		rds_tmc_message_end(rds, 0);
+	if (b2 & 0x08) {
+		rds_tmc_single_group(rds);
+		return;
 	}
+	/* continuity index 0 marks a group that is no message (ISO 14819-1 7.6.2); index 7 is
+	 * reserved (7.6) and is read like 1 to 6, as transmissions use it for messages */
+	if ((b2 & 0x07) == 0) {
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 8A TMC: X=%u is no message group, C=%04X D=%04X\n",
+			     b2 & 0x1F, b3, rds->blocks[3]);
+		return;
+	}
+	if (b3 & 0x8000)
+		rds_tmc_first_group(rds);
+	else
+		rds_tmc_subsequent_group(rds);
 }
 
 static void rds_decode_group(rds_decoder_t *rds)

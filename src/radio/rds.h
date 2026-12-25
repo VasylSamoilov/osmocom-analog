@@ -854,22 +854,26 @@ static inline const char *rds_paging_rpc_desc(uint8_t rpc, char *buf, int buflen
 #define RDS_ODA_AID_STATION_LOGO 0xFF7F /* RFT: Station logo */
 
 /* ============================================================
- * Group 8A: Traffic Message Channel (TMC / ALERT-C)
- * EN 50067 S.3.1.5.12, Fig 27; ISO 14819.
- * Bit layout: gr-rds parser_impl.cc (GPLv3) + redsea message.cc (MIT).
+ * Group 8A: Traffic Message Channel (TMC / ALERT-C), ISO 14819-1.
  *
- * Block B[4:0]:  b4=T  b3=F  b2:0=DP/CI
- * First/single group Block C: b15=D(diversion), b14=direction,
- *   b13:11=extent, b10:0=event(11-bit); Block D: location(16-bit).
- * Multi-group follow-on Block C: b14=SG, b13:12=GSI, b11:0+D=free_format(28-bit).
+ * Block 2 bits 4-0 (X4-X0): X4 = T, X3 = F, X2-X0 = duration (message
+ * of one group) or continuity index (message of several groups).
+ * Message of one group, block 3: Y15 = diversion, Y14 = direction,
+ *   Y13-Y11 = extent, Y10-Y0 = event; block 4: location (7.4).
+ * First group of several: the same with Y15 = 1 and no diversion (7.6.1).
+ * Subsequent group, block 3: Y14 = second group, Y13-Y12 = group
+ *   sequence identifier, Y11-Y0 and block 4 = optional content (7.6.2).
+ *
+ * The decoder delivers a message of several groups twice: at its first
+ * group, and at its end with the optional content applied.
  * ============================================================ */
 typedef struct {
 	int      t;          /* 0=user message, 1=tuning info */
-	int      f;          /* 0=multi-group, 1=single-group */
-	uint8_t  dp;         /* Duration & Persistence (single) or CI (multi) */
-	int      diversion;  /* D bit: 1=diversion recommended */
-	int      direction;  /* 0=positive/downstream, 1=negative/upstream */
-	uint8_t  extent;     /* segments affected (0-7; add 1 for actual count) */
+	int      f;          /* 0=message of several groups, 1=message of one group */
+	uint8_t  dp;         /* duration code (0-7; 0 also when a message of several groups gives none) */
+	int      diversion;  /* 1=diversion recommended */
+	int      direction;  /* 0=positive, 1=negative */
+	uint8_t  extent;     /* steps to adjacent locations also affected (0-7; up to 31 with control codes) */
 	uint16_t event;      /* 11-bit ISO 14819-2 event code */
 	uint16_t location;   /* 16-bit ISO 14819-3 location code */
 } rds_tmc_msg_t;
@@ -3034,12 +3038,14 @@ typedef struct rds_decoder {
 	int		sig_biphase_err[2];	/* Biphase error counts [frame0, frame1] */
 	
 	struct {
-		int      pending;       /* 1 = multi-group assembly in progress */
-		uint8_t  ci;            /* continuity index of current multi-group message */
-		uint16_t c_first;       /* block C of the first (header) group */
-		uint16_t d_first;       /* block D of the first (header) group */
-		uint32_t free_fmt[4];   /* free-format words [GSI 3..0] */
-		int      n_groups;      /* GSI from the second group (number of follow-ons) */
+		int      pending;       /* 1 = a first group is received, its message is open */
+		uint8_t  ci;            /* continuity index of the open message */
+		uint8_t  last_gsi;      /* group sequence identifier of the last linked group */
+		uint16_t c_first;       /* block 3 of the first group */
+		uint16_t d_first;       /* block 4 of the first group */
+		uint16_t first_count;   /* low 16 bits of groups_received at the first group */
+		uint32_t free_fmt[4];   /* optional content (28 bits) of the linked subsequent groups, in order */
+		int      n_groups;      /* linked subsequent groups */
 	}		tmc_asm;
 
 	/* Group 15A: Long PS name (RBDS / NRSC-4-B S.6.1.5.20, redsea MIT)
