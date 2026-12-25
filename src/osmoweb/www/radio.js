@@ -191,6 +191,12 @@ function trafficText(tp, ta) {
 	return ta ? 'none here, another station has them' : 'no traffic announcements';
 }
 
+/* What the AFC takes off; its measurement wavers with the audio and is among all values as afc_error */
+function afcText(correction, freq) {
+	if (typeof correction !== 'number') return '\u2013';
+	return correction.toFixed(0) + ' Hz' + (freq ? ' (' + (correction / freq * 1e6).toFixed(1) + ' ppm)' : '') + ', corrected';
+}
+
 /* One received station: what the receiver measures, RDS, the audio, the settings */
 function receivedStation(name, path) {
 	const v = n => { const p = App.programs[name]; return p ? p.values[path + '/' + n] : undefined; };
@@ -205,7 +211,7 @@ function receivedStation(name, path) {
 		['Carrier to noise', () => num('receiver.cnr', 'dB')],
 		['Stereo pilot', () => yes('receiver.pilot', 'locked, ' + num('receiver.pilot_level', '%'), 'none')],
 		['Stereo now', () => v('receiver.blend_low') == null ? '\u2013' : num('receiver.blend_low', '%', 0) + ' (above 3 kHz ' + num('receiver.blend_high', '%', 0) + ')'],
-		['Frequency error (AFC)', () => v('receiver.afc') === false ? 'AFC is off' : num('receiver.afc_error', 'Hz', 0), el('span', {}, afc, ' ', afcAnswer)],
+		['Frequency error (AFC)', () => v('receiver.afc') === false ? 'AFC is off' : afcText(v('receiver.afc_correction'), v('receiver.freq')), el('span', {}, afc, ' ', afcAnswer)],
 	]);
 	const rds = factTable([
 		['RDS', () => yes('rds.sync', 'in step', 'no signal')],
