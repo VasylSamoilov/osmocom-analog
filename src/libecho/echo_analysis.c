@@ -1162,10 +1162,87 @@ int echo_analysis_is_complete(echo_analysis_state_t *state)
     return 0;
 }
 
+/* The rows of the chart from the highest level down, each with its level and its attenuation below the top */
+static void print_chart_rows(echo_analysis_state_t *state, double *rx_levels, double min_level_dbm, double max_level_dbm, double level_step)
+{
+    int i;
+
+    /* Print rows */
+    for (double level = max_level_dbm; level >= min_level_dbm; level -= level_step) {
+        /* Left Y-axis label (Level) */
+        printf(" %3.0f  ", level);
+        
+        /* Bar chart */
+        /* Start with dot, then X, then x at top? 
+         * User example:
+         * -18  . . x x ...
+         * -34  x X X ...
+         * -44  X=X=...
+         * 
+         * Interpretation: 
+         * If RX Level >= current_row_level, print char.
+         * The 'height' of the bar represents RX level.
+         */
+        
+        printf("."); /* Left margin dot in user example? No, looks like just space or dot grid */
+        
+        for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) {
+            /* Check if this frequency has signal at this level */
+            if (state->freq_results[i].num_measurements > 0 && rx_levels[i] >= level) {
+                if (level <= min_level_dbm + 0.001) {
+                     /* Bottom row (noise floor): Alternate X and = */
+                     printf("%c", (i % 2 == 0) ? 'X' : '=');
+                } else if (rx_levels[i] < level + level_step) {
+                     /* Top-most row for this frequency: x */
+                     printf("x");
+                } else {
+                     /* Body: X */
+                     printf("X");
+                }
+            } else {
+                printf(".");
+            }
+            printf(" "); /* Spacing */
+        }
+        
+        /* Right Y-axis label (Attenuation: 0, 2, 4...) matching levels -18, -20... */
+        /* Ref level -18 corresponds to Attn 0 */
+        double attn_label = -(level - max_level_dbm);
+        printf("  %2.0f\n", attn_label);
+    }
+}
+
+/* The frequencies below the chart, written downwards: one digit a row */
+static void print_chart_frequency_labels(void)
+{
+    int i, row;
+
+    /* Print Frequency Labels (Vertical) */
+    /* Rows: thousands, hundreds, tens, units */
+    int digits[4][ECHO_ANALYSIS_NUM_FREQS];
+    for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) {
+        int freq = echo_analysis_freqs[i];
+        digits[0][i] = (freq / 1000) % 10;
+        digits[1][i] = (freq / 100) % 10;
+        digits[2][i] = (freq / 10) % 10;
+        digits[3][i] = freq % 10;
+    }
+    
+    for (row = 0; row < 4; row++) {
+        printf("      "); /* Indent to match chart */
+        printf(" ");    /* Extra space for dot column */
+        for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) {
+            printf("%d ", digits[row][i]);
+        }
+        printf("\n");
+    }
+    printf("\n");
+}
+
 /* Print ASCII frequency response chart */
 static void print_frequency_response_chart(echo_analysis_state_t *state)
 {
-    int i, row;
+    int i;
     double rx_levels[ECHO_ANALYSIS_NUM_FREQS];
     double max_level_dbm = -100.0;
     double min_level_dbm = 100.0;
@@ -1213,70 +1290,9 @@ static void print_frequency_response_chart(echo_analysis_state_t *state)
     for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) printf("-");
     printf(" Attn\n");
     
-    /* Print rows */
-    for (double level = max_level_dbm; level >= min_level_dbm; level -= level_step) {
-        /* Left Y-axis label (Level) */
-        printf(" %3.0f  ", level);
-        
-        /* Bar chart */
-        /* Start with dot, then X, then x at top? 
-         * User example:
-         * -18  . . x x ...
-         * -34  x X X ...
-         * -44  X=X=...
-         * 
-         * Interpretation: 
-         * If RX Level >= current_row_level, print char.
-         * The 'height' of the bar represents RX level.
-         */
-        
-        printf("."); /* Left margin dot in user example? No, looks like just space or dot grid */
-        
-        for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) {
-            /* Check if this frequency has signal at this level */
-            if (state->freq_results[i].num_measurements > 0 && rx_levels[i] >= level) {
-                if (level <= min_level_dbm + 0.001) {
-                     /* Bottom row (noise floor): Alternate X and = */
-                     printf("%c", (i % 2 == 0) ? 'X' : '=');
-                } else if (rx_levels[i] < level + level_step) {
-                     /* Top-most row for this frequency: x */
-                     printf("x");
-                } else {
-                     /* Body: X */
-                     printf("X");
-                }
-            } else {
-                printf(".");
-            }
-            printf(" "); /* Spacing */
-        }
-        
-        /* Right Y-axis label (Attenuation: 0, 2, 4...) matching levels -18, -20... */
-        /* Ref level -18 corresponds to Attn 0 */
-        double attn_label = -(level - max_level_dbm);
-        printf("  %2.0f\n", attn_label);
-    }
+    print_chart_rows(state, rx_levels, min_level_dbm, max_level_dbm, level_step);
     
-    /* Print Frequency Labels (Vertical) */
-    /* Rows: thousands, hundreds, tens, units */
-    int digits[4][ECHO_ANALYSIS_NUM_FREQS];
-    for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) {
-        int freq = echo_analysis_freqs[i];
-        digits[0][i] = (freq / 1000) % 10;
-        digits[1][i] = (freq / 100) % 10;
-        digits[2][i] = (freq / 10) % 10;
-        digits[3][i] = freq % 10;
-    }
-    
-    for (row = 0; row < 4; row++) {
-        printf("      "); /* Indent to match chart */
-        printf(" ");    /* Extra space for dot column */
-        for (i = 0; i < ECHO_ANALYSIS_NUM_FREQS; i++) {
-            printf("%d ", digits[row][i]);
-        }
-        printf("\n");
-    }
-    printf("\n");
+    print_chart_frequency_labels();
 }
 
 /* Generate and print final report */
