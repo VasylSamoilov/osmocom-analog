@@ -2194,12 +2194,215 @@ void amps_rx_sat_mismatch(amps_t *amps, enum sat_state expected, enum sat_state 
 }
 
 
+/* the called address of a mobile in the conversation, its reply to Send Called-Address */
+static void recc_called_address(amps_t *amps, const char *dialing)
+{
+	transaction_t *trans = amps->trans_list;
+
+	if (flash_test.on)
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST called address '%s' (%.3f s after the last flash end)\n", dialing ? dialing : "", flash_test_since());
+	if (trans && trans_task_state(trans) == TRANS_CALL) {
+		/* the reply to Send Called-Address: the 5 s timer of the reply ends (with SAT
+		 * the timeout only logs, the call goes on) */
+		if (trans->state == TRANS_CALL && trans->o8_end != 0.0)
+			osmo_timer_del(&trans->timer);
+		called_address_rx(amps, trans, dialing);
+		return;
+	}
+	LOGP_CHAN(DAMPS, LOGL_NOTICE, "Called address '%s' not acted on: the phone is not in the conversation (%s)\n",
+		dialing ? dialing : "", trans ? trans_short_state_name(trans->state) : "no transaction");
+}
+
+/* Act on the mobile's SDCC echo (TIA/EIA-553-A 3.6.3.1, p.80):
+ * the mobile retransmits the DCC/SDCC1/SDCC2 it received. A non-zero
+ * SDCC1/SDCC2 combination means the mobile supports SDCC; a zero
+ * combination means SDCC unused or unsupported. If this base is
+ * broadcasting a non-zero SDCC but the mobile echoes a DIFFERENT
+ * combination, the mobile is locked to a different base transmitter
+ * (color-code mismatch): it is logged. */
+static void recc_log_sdcc(amps_t *amps, uint8_t sdcc1, uint8_t sdcc2)
+{
+	int base_sdcc = (amps->si.filler.sdcc1 << 2) | amps->si.filler.sdcc2;
+	int ms_sdcc = (sdcc1 << 2) | sdcc2;
+	int ms_supports_sdcc = (ms_sdcc != 0);
+
+	if (base_sdcc != 0 || ms_sdcc != 0) {
+		LOGP_CHAN(DAMPS, LOGL_INFO, "SDCC: mobile echo SDCC1=%d SDCC2=%d -> %s; base broadcasts SDCC1=%d SDCC2=%d\n",
+			sdcc1, sdcc2, ms_supports_sdcc ? "SDCC-capable" : "no SDCC",
+			amps->si.filler.sdcc1, amps->si.filler.sdcc2);
+		if (base_sdcc != 0 && ms_sdcc != 0 && ms_sdcc != base_sdcc)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "SDCC mismatch: mobile echoed a different color-code combination than this base transmits -- the mobile may be reading another base station.\n");
+	}
+}
+
+/* a registration or a power down: it is acknowledged and the subscriber noted */
+static void recc_register(amps_t *amps, const char *callerid, uint8_t scm, uint8_t mpci, uint32_t esn, uint32_t min1, uint16_t min2, uint8_t msg_type, uint8_t ordq, uint8_t order)
+{
+	const char *carrier = NULL, *country = NULL, *national_number = NULL;
+	transaction_t *trans;
+	char ids[64];
+
+	if (amps_mpci_is_dualmode(mpci))
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, " -> Dual-mode (digital-capable) mobile; this base is analog-only, serving on analog.\n");
+	numbering(callerid, &carrier, &country, &national_number);
+	if (carrier)
+		LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home carrier: %s\n", carrier);
+	if (country)
+		LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home country: %s\n", country);
+	if (national_number)
+		LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home number: %s\n", national_number);
+	trans = create_transaction(amps, TRANS_REGISTER_ACK, min1, min2, esn, msg_type, ordq, order, 0);
+	if (!trans) {
+		LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
+		return;
+	}
+	console_inscription(callerid);
+	snprintf(ids, sizeof(ids), "esn=%s scm=%d mpci=%d", esn_to_string(esn), scm, mpci);
+	subscriber_heard(callerid, msg_type ? SUBSCRIBER_DEREGISTERED : SUBSCRIBER_REGISTERED,
+		msg_type ? "power down" : (ordq & 2) ? "autonomous" : "ordered", ids, amps->sender.kanal);
+}
+
+/* debug log: the transaction found for a mobile, or all of the channel if none */
+static void recc_log_search(amps_t *amps, transaction_t *trans)
+{
+	transaction_t *t_iter = amps->trans_list;
+	int count = 0;
+
+	/* DEBUG: Log search result */
+	if (trans) {
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Found transaction, state=%d MIN1=%u MIN2=%u\n",
+			trans->state, trans->min1, trans->min2);
+	} else {
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Transaction NOT found! Listing all transactions on this channel:\n");
+		while (t_iter) {
+			LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG:   Trans #%d: state=%d MIN1=%u MIN2=%u\n",
+				count++, t_iter->state, t_iter->min1, t_iter->min2);
+			t_iter = t_iter->next;
+		}
+		if (count == 0) {
+			LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG:   (no transactions on this channel)\n");
+		}
+	}
+}
+
+/* the access is refused with a release: of the mobile's transaction, or of a new one */
+static void recc_reject(amps_t *amps, transaction_t *trans, uint32_t min1, uint16_t min2, uint32_t esn)
+{
+	if (!trans) {
+		trans = create_transaction(amps, TRANS_CALL_REJECT, min1, min2, esn, 0, 0, 3, 0);
+		if (!trans) {
+			LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
+			return;
+		}
+	} else {
+		trans_new_state(trans, TRANS_CALL_REJECT);
+		trans->chan = 0;
+		trans->msg_type = 0;
+		trans->ordq = 0;
+		trans->order = 3;
+	}
+}
+
+/* an origination (with dialled digits) or the reply to a page */
+static void recc_access(amps_t *amps, const char *callerid, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t esn, uint32_t min1, uint16_t min2, const char *dialing)
+{
+	transaction_t *trans;
+	char esn_text[16];
+	amps_t *vc;
+
+	/* Check T field to distinguish Origination vs Paging Reply */
+	if (t == 1 && dialing) {
+		/* Mobile Origination (MO call) - T=1 with dialed digits */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Call %s -> %s (ESN = %s, %s, %s)\n", callerid, dialing, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
+	} else if (t == 0) {
+		/* Paging Reply (MT call) - T=0 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Paging reply %s (ESN = %s, %s, %s)\n", callerid, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
+	} else {
+		/* Unexpected: T=1 but no dialing digits */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "ORDER=0 with T=%d %s (ESN = %s, %s, %s)\n", t, dialing ? "with digits" : "without digits", esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
+	}
+	if (amps_mpci_is_dualmode(mpci))
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, " -> Dual-mode (digital-capable) mobile; this base is analog-only, serving on analog.\n");
+
+	/* DEBUG: Log transaction search details */
+	LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Searching for transaction with MIN1=%u MIN2=%u\n", min1, min2);
+
+	trans = search_transaction_number(amps, min1, min2);
+
+	recc_log_search(amps, trans);
+
+	/* For paging replies (T=0), transaction must exist */
+	if (t == 0 && !trans && !dialing) {
+		LOGP(DAMPS, LOGL_NOTICE, "Paging reply, but call is already gone, rejecting call\n");
+		recc_reject(amps, trans, min1, min2, esn);
+		return;
+	}
+	if (trans && dialing)
+		LOGP(DAMPS, LOGL_NOTICE, "There is already a transaction for this phone. Cloning?\n");
+
+	/* For MO calls (new transaction), use delayed channel assignment */
+	if (!trans && dialing) {
+		/* Delayed channel assignment - wait for network PROCEEDING before assigning voice channel.
+		 * This allows us to send Reorder/Intercept on FOCC if call fails early.
+		 */
+		LOGP_CHAN(DAMPS, LOGL_INFO, "MO call to '%s' - waiting for network PROCEEDING\n", dialing);
+		trans = create_transaction(amps, TRANS_CALL_MO_WAIT_PROCEED, min1, min2, esn, 0, 0, 0, 0);
+		if (!trans) {
+			LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
+			return;
+		}
+		strncpy(trans->dialing, dialing, sizeof(trans->dialing) - 1);
+
+		/* Setup call to network immediately */
+		sprintf(esn_text, "%u", esn);
+		LOGP(DAMPS, LOGL_INFO, "Setup call to network (waiting for PROCEEDING).\n");
+		trans->callref = call_up_setup(callerid, dialing, OSMO_CC_NETWORK_AMPS_ESN, esn_text);
+
+		/* Start timeout timer (per TIA/EIA-553-A, max 5 seconds) */
+		osmo_timer_schedule(&trans->timer, network_timeout, 0);
+	} else if (!trans) {
+		/* Paging reply or other - need voice channel */
+		vc = search_free_vc();
+		if (!vc) {
+			LOGP(DAMPS, LOGL_NOTICE, "No free channel, rejecting call\n");
+			recc_reject(amps, trans, min1, min2, esn);
+			return;
+		}
+		/* This shouldn't happen - paging reply without transaction */
+		LOGP(DAMPS, LOGL_ERROR, "Unexpected: no transaction for non-MO call\n");
+		return;
+	} else {
+		/* Existing transaction - paging reply or silent page reply */
+		/* Need to find a voice channel for these */
+		vc = search_free_vc();
+		if (!vc) {
+			LOGP(DAMPS, LOGL_NOTICE, "No free channel for paging reply, rejecting\n");
+			recc_reject(amps, trans, min1, min2, esn);
+			return;
+		}
+		/* Check if this is a silent page reply */
+		if (trans->state == TRANS_SILENT_PAGE_REPLY) {
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: page reply received, assigning voice channel\n");
+			trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN);
+			trans->chan = atoi(vc->sender.kanal);
+		} else {
+			trans_new_state(trans, TRANS_CALL_MT_ASSIGN);
+			trans->chan = atoi(vc->sender.kanal);
+		}
+	}
+	/* if we support DTX and also the phone does, we set DTX state of transaction */
+	if (amps->si.word2.dtx) {
+		if ((scm & 4)) {
+			LOGP(DAMPS, LOGL_INFO, " -> Use DTX for this call\n");
+			trans->dtx = 1;
+		} else
+			LOGP(DAMPS, LOGL_INFO, " -> Requested DTX, but not supported by phone\n");
+	}
+}
+
 void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t esn, uint32_t min1, uint16_t min2, uint8_t msg_type, uint8_t ordq, uint8_t order, const char *dialing, uint8_t mspc, uint8_t mscap, uint8_t sdcc1, uint8_t sdcc2)
 {
-	amps_t *vc;
-	transaction_t *trans;
 	const char *callerid = amps_min2number(min1, min2);
-	const char *carrier = NULL, *country = NULL, *national_number = NULL;
 
 	/* Special handling for RVC Called Address response (Order 8 response)
 	 * This is received on voice channel (STATE_BUSY) when we requested digits.
@@ -2208,19 +2411,7 @@ void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t e
 	 * so the response is handled asynchronously here.
 	 */
 	if (amps->state == STATE_BUSY && t == 0) {
-		trans = amps->trans_list;
-		if (flash_test.on)
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "FLASHTEST called address '%s' (%.3f s after the last flash end)\n", dialing ? dialing : "", flash_test_since());
-		if (trans && trans_task_state(trans) == TRANS_CALL) {
-			/* the reply to Send Called-Address: the 5 s timer of the reply ends (with SAT
-			 * the timeout only logs, the call goes on) */
-			if (trans->state == TRANS_CALL && trans->o8_end != 0.0)
-				osmo_timer_del(&trans->timer);
-			called_address_rx(amps, trans, dialing);
-			return;
-		}
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Called address '%s' not acted on: the phone is not in the conversation (%s)\n",
-			dialing ? dialing : "", trans ? trans_short_state_name(trans->state) : "no transaction");
+		recc_called_address(amps, dialing);
 		return;
 	}
 
@@ -2237,26 +2428,7 @@ void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t e
 			mspc, ie_mspc(mspc), mscap, ie_mscap(mscap));
 	}
 
-	/* Act on the mobile's SDCC echo (TIA/EIA-553-A 3.6.3.1, p.80):
-	 * the mobile retransmits the DCC/SDCC1/SDCC2 it received. A non-zero
-	 * SDCC1/SDCC2 combination means the mobile supports SDCC; a zero
-	 * combination means SDCC unused or unsupported. If this base is
-	 * broadcasting a non-zero SDCC but the mobile echoes a DIFFERENT
-	 * combination, the mobile is locked to a different base transmitter
-	 * (color-code mismatch) -- surface it rather than silently proceeding. */
-	{
-		int base_sdcc = (amps->si.filler.sdcc1 << 2) | amps->si.filler.sdcc2;
-		int ms_sdcc = (sdcc1 << 2) | sdcc2;
-		int ms_supports_sdcc = (ms_sdcc != 0);
-
-		if (base_sdcc != 0 || ms_sdcc != 0) {
-			LOGP_CHAN(DAMPS, LOGL_INFO, "SDCC: mobile echo SDCC1=%d SDCC2=%d -> %s; base broadcasts SDCC1=%d SDCC2=%d\n",
-				sdcc1, sdcc2, ms_supports_sdcc ? "SDCC-capable" : "no SDCC",
-				amps->si.filler.sdcc1, amps->si.filler.sdcc2);
-			if (base_sdcc != 0 && ms_sdcc != 0 && ms_sdcc != base_sdcc)
-				LOGP_CHAN(DAMPS, LOGL_NOTICE, "SDCC mismatch: mobile echoed a different color-code combination than this base transmits -- the mobile may be reading another base station.\n");
-		}
-	}
+	recc_log_sdcc(amps, sdcc1, sdcc2);
 
 	/* Authentication (TIA/EIA-553-A 2.3.12) -- SCAFFOLD / DECODE-ONLY.
 	 * We cannot implement authentication properly (no CAVE), so by default
@@ -2298,32 +2470,10 @@ void amps_rx_recc(amps_t *amps, uint8_t t, uint8_t scm, uint8_t mpci, uint32_t e
 		const char *human_readable = (ordq & 2) ? "Phone registering on its own (power-up, timer, location change)" : "Network requested the phone to register";
 		const char *human_reachable = (ordq & 1) ? " Phone wants to receive incoming calls (normal)" : "Phone registers but doesn't want to be reachable (privacy)";
 		reg_type = auto_type;
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Registration (%s, %s, ORDQ=%d) %s (ESN = %s, %s, %s)%s\n", 
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Registration (%s, %s, ORDQ=%d) %s (ESN = %s, %s, %s)%s\n",
 			reg_type, whereabouts, ordq, callerid, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci), (mspc || mscap) ? " +PCI" : "");
 		LOGP_CHAN(DAMPS, LOGL_INFO, " -> %s, %s\n", human_readable, human_reachable);
-_register:
-		if (amps_mpci_is_dualmode(mpci))
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, " -> Dual-mode (digital-capable) mobile; this base is analog-only, serving on analog.\n");
-		numbering(callerid, &carrier, &country, &national_number);
-		if (carrier)
-			LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home carrier: %s\n", carrier);
-		if (country)
-			LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home country: %s\n", country);
-		if (national_number)
-			LOGP_CHAN(DAMPS, LOGL_INFO, " -> Home number: %s\n", national_number);
-		trans = create_transaction(amps, TRANS_REGISTER_ACK, min1, min2, esn, msg_type, ordq, order, 0);
-		if (!trans) {
-			LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
-			return;
-		}
-		console_inscription(callerid);
-		{
-			char ids[64];
-
-			snprintf(ids, sizeof(ids), "esn=%s scm=%d mpci=%d", esn_to_string(esn), scm, mpci);
-			subscriber_heard(callerid, msg_type ? SUBSCRIBER_DEREGISTERED : SUBSCRIBER_REGISTERED,
-				msg_type ? "power down" : (ordq & 2) ? "autonomous" : "ordered", ids, amps->sender.kanal);
-		}
+		recc_register(amps, callerid, scm, mpci, esn, min1, min2, msg_type, ordq, order);
 	} else
 	if (order == 13 && ordq == 3 && msg_type == 1) {
 		/* Per TIA/EIA-553-A Table 3.7.1-1:
@@ -2333,130 +2483,10 @@ _register:
 		 */
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Registration (Power-Down, Autonomous, ORDQ=3, MSG_TYPE=1) %s (ESN = %s, %s, %s)\n", callerid, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
 		LOGP_CHAN(DAMPS, LOGL_INFO, " -> phone shutting down, no longer reachable\n");
-		goto _register;
+		recc_register(amps, callerid, scm, mpci, esn, min1, min2, msg_type, ordq, order);
 	} else
 	if (order == 0 && ordq == 0 && msg_type == 0) {
-		/* Check T field to distinguish Origination vs Paging Reply */
-		if (t == 1 && dialing) {
-			/* Mobile Origination (MO call) - T=1 with dialed digits */
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Call %s -> %s (ESN = %s, %s, %s)\n", callerid, dialing, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
-		} else if (t == 0) {
-			/* Paging Reply (MT call) - T=0 */
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Paging reply %s (ESN = %s, %s, %s)\n", callerid, esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
-		} else {
-			/* Unexpected: T=1 but no dialing digits */
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "ORDER=0 with T=%d %s (ESN = %s, %s, %s)\n", t, dialing ? "with digits" : "without digits", esn_to_string(esn), amps_scm(scm), amps_mpci(mpci));
-		}
-		if (amps_mpci_is_dualmode(mpci))
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, " -> Dual-mode (digital-capable) mobile; this base is analog-only, serving on analog.\n");
-		
-		/* DEBUG: Log transaction search details */
-		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Searching for transaction with MIN1=%u MIN2=%u\n", min1, min2);
-		
-		trans = search_transaction_number(amps, min1, min2);
-		
-		/* DEBUG: Log search result */
-		if (trans) {
-			LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Found transaction, state=%d MIN1=%u MIN2=%u\n", 
-				trans->state, trans->min1, trans->min2);
-		} else {
-			LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Transaction NOT found! Listing all transactions on this channel:\n");
-			transaction_t *t_iter = amps->trans_list;
-			int count = 0;
-			while (t_iter) {
-				LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG:   Trans #%d: state=%d MIN1=%u MIN2=%u\n", 
-					count++, t_iter->state, t_iter->min1, t_iter->min2);
-				t_iter = t_iter->next;
-			}
-			if (count == 0) {
-				LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG:   (no transactions on this channel)\n");
-			}
-		}
-		
-		/* For paging replies (T=0), transaction must exist */
-		if (t == 0 && !trans && !dialing) {
-			LOGP(DAMPS, LOGL_NOTICE, "Paging reply, but call is already gone, rejecting call\n");
-			goto reject;
-		}
-		if (trans && dialing)
-			LOGP(DAMPS, LOGL_NOTICE, "There is already a transaction for this phone. Cloning?\n");
-		
-		/* For MO calls (new transaction), use delayed channel assignment */
-		if (!trans && dialing) {
-			/* Delayed channel assignment - wait for network PROCEEDING before assigning voice channel.
-			 * This allows us to send Reorder/Intercept on FOCC if call fails early.
-			 */
-			LOGP_CHAN(DAMPS, LOGL_INFO, "MO call to '%s' - waiting for network PROCEEDING\n", dialing);
-			trans = create_transaction(amps, TRANS_CALL_MO_WAIT_PROCEED, min1, min2, esn, 0, 0, 0, 0);
-			if (!trans) {
-				LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
-				return;
-			}
-			strncpy(trans->dialing, dialing, sizeof(trans->dialing) - 1);
-			
-			/* Setup call to network immediately */
-			char esn_text[16];
-			sprintf(esn_text, "%u", esn);
-			LOGP(DAMPS, LOGL_INFO, "Setup call to network (waiting for PROCEEDING).\n");
-			trans->callref = call_up_setup(callerid, dialing, OSMO_CC_NETWORK_AMPS_ESN, esn_text);
-			
-			/* Start timeout timer (per TIA/EIA-553-A, max 5 seconds) */
-			osmo_timer_schedule(&trans->timer, network_timeout, 0);
-		} else if (!trans) {
-			/* Paging reply or other - need voice channel */
-			vc = search_free_vc();
-			if (!vc) {
-				LOGP(DAMPS, LOGL_NOTICE, "No free channel, rejecting call\n");
-reject:
-				if (!trans) {
-					trans = create_transaction(amps, TRANS_CALL_REJECT, min1, min2, esn, 0, 0, 3, 0);
-					if (!trans) {
-						LOGP(DAMPS, LOGL_ERROR, "Failed to create transaction\n");
-						return;
-					}
-				} else {
-					trans_new_state(trans, TRANS_CALL_REJECT);
-					trans->chan = 0;
-					trans->msg_type = 0;
-					trans->ordq = 0;
-					trans->order = 3;
-				}
-				return;
-			}
-			/* This shouldn't happen - paging reply without transaction */
-			LOGP(DAMPS, LOGL_ERROR, "Unexpected: no transaction for non-MO call\n");
-			return;
-		} else {
-			/* Existing transaction - paging reply or silent page reply */
-			/* Need to find a voice channel for these */
-			vc = search_free_vc();
-			if (!vc) {
-				LOGP(DAMPS, LOGL_NOTICE, "No free channel for paging reply, rejecting\n");
-				trans_new_state(trans, TRANS_CALL_REJECT);
-				trans->chan = 0;
-				trans->msg_type = 0;
-				trans->ordq = 0;
-				trans->order = 3;
-				return;
-			}
-			/* Check if this is a silent page reply */
-			if (trans->state == TRANS_SILENT_PAGE_REPLY) {
-				LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: page reply received, assigning voice channel\n");
-				trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN);
-				trans->chan = atoi(vc->sender.kanal);
-			} else {
-				trans_new_state(trans, TRANS_CALL_MT_ASSIGN);
-				trans->chan = atoi(vc->sender.kanal);
-			}
-		}
-		/* if we support DTX and also the phone does, we set DTX state of transaction */
-		if (amps->si.word2.dtx) {
-			if ((scm & 4)) {
-				LOGP(DAMPS, LOGL_INFO, " -> Use DTX for this call\n");
-				trans->dtx = 1;
-			} else
-				LOGP(DAMPS, LOGL_INFO, " -> Requested DTX, but not supported by phone\n");
-		}
+		recc_access(amps, callerid, t, scm, mpci, esn, min1, min2, dialing);
 	} else
 	if (order == 7 && ordq == 0 && msg_type == 0) {
 		/* Audit Order Confirmation - mobile confirms it's still present */
