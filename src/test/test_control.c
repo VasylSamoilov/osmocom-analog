@@ -340,6 +340,16 @@ static void test_json(void)
 	json_number(&out, NULL, 0.1);
 	json_number(&out, NULL, NAN);
 	check(!strcmp(out.text, "169625000,0.1,null"), "numbers");
+	{
+		char list[12] = "";
+		int rc[3];
+
+		json_reset(&out);
+		json_string(&out, NULL, "ab");
+		for (i = 0; i < 3; i++)
+			rc[i] = json_list_add(list, sizeof(list), &out);
+		check(!rc[0] && !rc[1] && rc[2] == -ENOSPC && !strcmp(list, "[\"ab\",\"ab\"]"), "a list as text: an item without place is left out whole");
+	}
 	json_free(&out);
 	strcpy(text, "[");
 	for (i = 0; i < 600; i++)

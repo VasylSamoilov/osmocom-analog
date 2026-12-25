@@ -31,7 +31,7 @@ static item_t clients[SDR_ENGINE_MAX_GROUPS], air[SDR_BACKEND_MAX_AIR];
 
 typedef struct client_status {
 	int	dsp_rate, rx_channels, tx_channels;
-	char	rx_freq[SDR_ENGINE_MAX_CHAN * 12], tx_freq[SDR_ENGINE_MAX_CHAN * 12];
+	char	rx_freq[SDR_ENGINE_MAX_CHAN * 12 + 2], tx_freq[SDR_ENGINE_MAX_CHAN * 12 + 2];	/* as JSON */
 	long	rx_dropped, tx_missing;
 } client_status_t;
 
@@ -42,8 +42,8 @@ static const control_field_t client_fields[] = {
 	FIELD(client_status_t, dsp_rate, CONTROL_INT, "S/s", "sample rate of its channels"),
 	FIELD(client_status_t, rx_channels, CONTROL_INT, NULL, NULL),
 	FIELD(client_status_t, tx_channels, CONTROL_INT, NULL, NULL),
-	FIELD(client_status_t, rx_freq, CONTROL_STRING, "Hz", "of each channel"),
-	FIELD(client_status_t, tx_freq, CONTROL_STRING, "Hz", "of each channel"),
+	FIELD(client_status_t, rx_freq, CONTROL_LIST, "Hz", "of each channel"),
+	FIELD(client_status_t, tx_freq, CONTROL_LIST, "Hz", "of each channel"),
 	FIELD(client_status_t, rx_dropped, CONTROL_LONG, NULL, "samples that it did not take in time"),
 	FIELD(client_status_t, tx_missing, CONTROL_LONG, NULL, "samples that it did not give in time"),
 	{ .name = NULL }
@@ -51,11 +51,15 @@ static const control_field_t client_fields[] = {
 
 static void put_frequencies(char *text, size_t size, const double *freq, int n)
 {
-	size_t len = 0;
+	json_out_t item = { 0 };
 	int i;
 
-	for (i = 0; i < n && len < size; i++)
-		len += snprintf(text + len, size - len, "%s%.0f", i ? " " : "", freq[i]);
+	for (i = 0; i < n; i++) {
+		json_reset(&item);
+		json_number(&item, NULL, freq[i]);
+		json_list_add(text, size, &item);
+	}
+	json_free(&item);
 }
 
 static void client_get_status(void *obj, void *status)

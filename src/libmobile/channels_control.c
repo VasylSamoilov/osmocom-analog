@@ -48,7 +48,7 @@ static double window_end;
 
 typedef struct channel_status {
 	char	channel[DISPLAY_STATUS_TEXT], type[DISPLAY_STATUS_TEXT], state[DISPLAY_STATUS_TEXT];
-	char	subscribers[DISPLAY_STATUS_LIST];
+	char	subscribers[DISPLAY_STATUS_LIST * (2 * DISPLAY_STATUS_TEXT + 32)];
 	int	subscriber_count;
 	double	tx_freq, rx_freq;
 } channel_status_t;
@@ -60,8 +60,8 @@ static const control_field_t channel_fields[] = {
 	FIELD(channel, CONTROL_STRING, NULL, "number or name of the channel in the network"),
 	FIELD(type, CONTROL_STRING, NULL, "what the network uses it for, empty: the network has only one type"),
 	FIELD(state, CONTROL_STRING, NULL, NULL),
-	FIELD(subscribers, CONTROL_STRING, NULL, "phones or pagers that are served or wait on it, with their state"),
-	FIELD(subscriber_count, CONTROL_INT, NULL, NULL),
+	FIELD(subscribers, CONTROL_LIST, NULL, "phones or pagers that are served or wait on it, at most 32: number and state (null: the network tells none)"),
+	FIELD(subscriber_count, CONTROL_INT, NULL, "all of them"),
 	FIELD(tx_freq, CONTROL_DOUBLE, "Hz", "of the base station"),
 	FIELD(rx_freq, CONTROL_DOUBLE, "Hz", "of the base station"),
 	{ .name = NULL }
@@ -72,6 +72,8 @@ static void channel_get_status(void *obj, void *status)
 	const channel_t *channel = obj;
 	channel_status_t *s = status;
 	const display_status_t *shown = display_status_get(channel->number);
+	json_out_t item = { 0 };
+	int i;
 
 	snprintf(s->channel, sizeof(s->channel), "%s", channel->sender->kanal);
 	s->tx_freq = (channel->sender->sendefrequenz > 0.0) ? channel->sender->sendefrequenz : NAN;
@@ -81,8 +83,16 @@ static void channel_get_status(void *obj, void *status)
 		return;
 	snprintf(s->type, sizeof(s->type), "%s", shown->type);
 	snprintf(s->state, sizeof(s->state), "%s", shown->state);
-	snprintf(s->subscribers, sizeof(s->subscribers), "%s", shown->subscribers);
 	s->subscriber_count = shown->subscriber_count;
+	for (i = 0; i < shown->subscriber_count && i < DISPLAY_STATUS_LIST; i++) {
+		json_reset(&item);
+		json_open(&item, NULL, '{');
+		json_string(&item, "number", shown->subscribers[i].number);
+		json_string(&item, "state", shown->subscribers[i].state[0] ? shown->subscribers[i].state : NULL);
+		json_close(&item, '}');
+		json_list_add(s->subscribers, sizeof(s->subscribers), &item);
+	}
+	json_free(&item);
 }
 
 /* "Frame Level" and "%.1f %% (last)" give "frame_level" and "%" */

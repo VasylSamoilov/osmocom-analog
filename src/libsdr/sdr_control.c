@@ -127,7 +127,7 @@ typedef struct direction_cfg {
 typedef struct direction_status {
 	const char	*driver;
 	double		centre, band, lo, usable, gain_used, gain_min, gain_max, bandwidth_used;
-	char		antenna_used[64], antennas[256];
+	char		antenna_used[64], antennas[600];	/* antennas: as JSON */
 	int		stream_rate;
 	unsigned long	overflows, underflows, seq_errors, time_errors;
 	long		dropped, missing;
@@ -176,7 +176,7 @@ static const control_option_t tx_options[] = DIRECTION_OPTIONS("tx");
 	FIELD(direction_status_t, gain_max, CONTROL_DOUBLE, "dB", "highest gain of the device"), \
 	FIELD(direction_status_t, bandwidth_used, CONTROL_DOUBLE, "Hz", "analog bandwidth of the device"), \
 	FIELD(direction_status_t, antenna_used, CONTROL_STRING, NULL, "antenna of the device"), \
-	FIELD(direction_status_t, antennas, CONTROL_STRING, NULL, "the device's antennas")
+	FIELD(direction_status_t, antennas, CONTROL_LIST, NULL, "the device's antennas")
 
 static const control_field_t rx_fields[] = {
 	DIRECTION_FIELDS,
@@ -437,6 +437,21 @@ static int client_apply(void *obj, const void *cfg, char *why, size_t len)
 	return sdr_client_set_front(client, &m, CLIENT_SET_MS, why, len);
 }
 
+/* The names that a device gives, separated by spaces */
+static void antenna_list(const char *names, char *list, size_t size)
+{
+	char copy[256], *name, *next;
+	json_out_t item = { 0 };
+
+	snprintf(copy, sizeof(copy), "%s", names);
+	for (name = strtok_r(copy, " ", &next); name; name = strtok_r(NULL, " ", &next)) {
+		json_reset(&item);
+		json_string(&item, NULL, name);
+		json_list_add(list, size, &item);
+	}
+	json_free(&item);
+}
+
 static void direction_get_status(void *obj, void *status)
 {
 	direction_status_t *s = status;
@@ -460,14 +475,14 @@ static void direction_get_status(void *obj, void *status)
 		s->gain_max = m.gain_max;
 		s->bandwidth_used = m.bandwidth_used;
 		snprintf(s->antenna_used, sizeof(s->antenna_used), "%s", m.antenna_used);
-		snprintf(s->antennas, sizeof(s->antennas), "%s", m.antennas);
+		antenna_list(m.antennas, s->antennas, sizeof(s->antennas));
 	} else if (sdr_get_front_end(obj != NULL, &f) == 0) {
 		s->gain_used = f.gain;
 		s->gain_min = f.gain_min;
 		s->gain_max = f.gain_max;
 		s->bandwidth_used = f.bandwidth;
 		snprintf(s->antenna_used, sizeof(s->antenna_used), "%s", f.antenna);
-		snprintf(s->antennas, sizeof(s->antennas), "%s", f.antennas);
+		antenna_list(f.antennas, s->antennas, sizeof(s->antennas));
 		/* the analog filter is centred on the oscillator */
 		if (isfinite(s->usable) && isfinite(f.bandwidth))
 			s->usable = fmin(s->usable, fmax(0.0, f.bandwidth - 2.0 * fabs(d->lo_offset)));
@@ -668,8 +683,10 @@ static const control_component_t calibration[2] = {
 
 typedef struct level_status {
 	double		peak, rms, dc_i, dc_q, clipping, rail, crest, noise, signal;
-	const char	*quality;
+	int		quality;
 } level_status_t;
+
+static const char *const qualities[] = { "none", "weak", "good", "strong", "clipping", "saturated", NULL };
 
 static const control_field_t rx_level_fields[] = {
 	FIELD(level_status_t, peak, CONTROL_DOUBLE, "dBFS", NULL),
@@ -681,7 +698,7 @@ static const control_field_t rx_level_fields[] = {
 	FIELD(level_status_t, dc_q, CONTROL_DOUBLE, NULL, "1 = full scale"),
 	FIELD(level_status_t, noise, CONTROL_DOUBLE, "dBFS", "estimated from the distribution of the amplitudes"),
 	FIELD(level_status_t, signal, CONTROL_DOUBLE, "dBFS", "estimated from the distribution of the amplitudes"),
-	FIELD(level_status_t, quality, CONTROL_TEXT, NULL, "none, weak, good, strong, clipping or saturated"),
+	{ .name = "quality", .type = CONTROL_ENUM, .offset = offsetof(level_status_t, quality), .choices = qualities, .help = "of the level" },
 	{ .name = NULL }
 };
 
@@ -693,12 +710,12 @@ static const control_field_t tx_level_fields[] = {
 
 static void level_get_status(void *obj, void *status)
 {
-	static const char *const qualities[] = { "none", "weak", "good", "strong", "clipping", "saturated" };
 	const sdr_rx_status_t *rx = &sdr_status_get()->rx;
 	const sdr_tx_status_t *tx = &sdr_status_get()->tx;
 	level_status_t *s = status;
 
 	s->peak = s->rms = s->crest = s->clipping = s->rail = s->dc_i = s->dc_q = s->noise = s->signal = NAN;
+	s->quality = -1;
 	if (obj) {
 		if (tx->valid) {
 			s->peak = dbfs(tx->peak);
@@ -717,7 +734,7 @@ static void level_get_status(void *obj, void *status)
 	s->dc_q = rx->dc_offset_q;
 	s->noise = rx->noise_floor_db;
 	s->signal = rx->signal_power_db;
-	s->quality = qualities[rx->quality];
+	s->quality = rx->quality;
 }
 
 /*

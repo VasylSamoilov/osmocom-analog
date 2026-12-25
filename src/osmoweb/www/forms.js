@@ -16,6 +16,7 @@ function showValue(value, meta) {
 
 	if (value == null) return '\u2013';
 	if (meta && meta.type === 'time') return when(value);
+	if (Array.isArray(value) && unit) return value.map(x => showValue(x, meta)).join(', ');
 	if (meta && meta.unit === 'Hz' && typeof value === 'number' && Math.abs(value) >= 1e6) return mhz(value);
 	if (typeof value === 'number' && !Number.isInteger(value)) return String(Math.round(value * 1000) / 1000) + unit;
 	return show(value) + unit;

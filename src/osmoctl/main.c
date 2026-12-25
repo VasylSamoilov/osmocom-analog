@@ -230,7 +230,7 @@ static void print_value(const json_node_t *v)
 				printf("%s=", n->key);
 			print_value(n);
 			if (n->next)
-				printf(" ");
+				printf((n->type == JSON_OBJECT) ? "; " : " ");
 		}
 	} else if (v->type == JSON_NULL) {
 		printf("-");

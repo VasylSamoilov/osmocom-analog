@@ -398,6 +398,12 @@ static void write_field(json_out_t *out, const char *key, const control_field_t 
 	case CONTROL_TEXT:
 		json_string(out, key, *(const char *const *)p);
 		break;
+	case CONTROL_LIST:
+		json_text(out, key, *p ? p : "[]");
+		break;
+	case CONTROL_JSON:
+		json_text(out, key, *p ? p : "null");
+		break;
 	}
 }
 
@@ -413,6 +419,8 @@ static int same_field(const control_field_t *f, const void *a, const void *b)
 	case CONTROL_TIME:
 		return !memcmp(p, q, sizeof(double));
 	case CONTROL_STRING:
+	case CONTROL_LIST:
+	case CONTROL_JSON:
 		return !strcmp(p, q);
 	case CONTROL_TEXT:
 		p = *(const char *const *)p;
@@ -641,7 +649,7 @@ static const char *apply_name(enum setting_apply apply)
 
 static void list_field(json_out_t *out, const control_field_t *f)
 {
-	static const char *const types[] = { "bool", "int", "int", "int", "double", "enum", "string", "string", "time" };
+	static const char *const types[] = { "bool", "int", "int", "int", "double", "enum", "string", "string", "time", "list", "json" };
 	int i;
 
 	json_open(out, NULL, '{');

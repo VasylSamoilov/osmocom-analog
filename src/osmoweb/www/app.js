@@ -46,7 +46,8 @@ function show(value) {
 	if (value == null) return '\u2013';
 	if (value === true) return 'yes';
 	if (value === false) return 'no';
-	if (typeof value === 'object') return JSON.stringify(value);
+	if (Array.isArray(value)) return value.length ? value.map(show).join(typeof value[0] === 'object' ? '; ' : ', ') : '\u2013';
+	if (typeof value === 'object') return Object.keys(value).filter(k => value[k] != null).map(k => k + ' ' + show(value[k])).join(', ');
 	return String(value).replace(/\n/g, '\u240a').replace(/\r/g, '\u240d')
 		.replace(/[\x00-\x1f\x7f]/g, c => '<0x' + c.charCodeAt(0).toString(16).toUpperCase().padStart(2, '0') + '>');
 }

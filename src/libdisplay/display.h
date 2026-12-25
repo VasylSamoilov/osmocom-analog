@@ -90,10 +90,12 @@ void display_status_subscriber(const char *number, const char *state);
 void display_status_end(void);
 /* A channel as it was given last, from 0 on in the order given; NULL: there is none */
 #define DISPLAY_STATUS_TEXT	48
-#define DISPLAY_STATUS_LIST	512
+#define DISPLAY_STATUS_LIST	32
 typedef struct display_status {
 	char	channel[DISPLAY_STATUS_TEXT], type[DISPLAY_STATUS_TEXT], state[DISPLAY_STATUS_TEXT];
-	char	subscribers[DISPLAY_STATUS_LIST];	/* "number (state), number", as many as fit */
+	struct {
+		char	number[DISPLAY_STATUS_TEXT], state[DISPLAY_STATUS_TEXT];	/* state: empty if it was given none */
+	} subscribers[DISPLAY_STATUS_LIST];		/* the first ones */
 	int	subscriber_count;			/* all of them */
 } display_status_t;
 const display_status_t *display_status_get(int index);

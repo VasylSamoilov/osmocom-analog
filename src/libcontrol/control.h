@@ -36,6 +36,8 @@ enum control_type {
 	CONTROL_STRING,		/* char[] */
 	CONTROL_TEXT,		/* const char *, NULL: not known */
 	CONTROL_TIME,		/* double: a moment, seconds since 1970 (UTC), not finite: not known */
+	CONTROL_LIST,		/* char[]: a JSON list as text, written with json_list_add(); empty: a list without items */
+	CONTROL_JSON,		/* char[]: a JSON object as text; empty: not known */
 };
 
 /* A status field: what the program measures or knows, read only */

@@ -134,7 +134,7 @@ int main(void)
 		subscriber_heard("5550004", SUBSCRIBER_REGISTERED, "attach", "esn=1", "25");
 		got = ask("{\"op\":\"hello\"}");
 		check(strstr(got, "{\"event\":\"added\",\"addr\":\"net/subscribers/5550004\",") == got
-		   && strstr(got, "\"values\":{\"number\":\"5550004\",\"state\":\"registered\",\"how\":\"attach\",\"ids\":\"esn=1\",\"channel\":\"25\",")
+		   && strstr(got, "\"values\":{\"number\":\"5550004\",\"state\":\"registered\",\"how\":\"attach\",\"ids\":{\"esn\":\"1\"},\"channel\":\"25\",")
 		   && strstr(got, "\"count\":1,\"heard\":true,\"call\":0}}\n{\"ok\":true"), "a new phone: one added with all its values");
 		subscriber_heard("5550004", SUBSCRIBER_SEEN, "call", NULL, "26");
 		got = ask("{\"op\":\"hello\"}");
@@ -167,7 +167,7 @@ int main(void)
 		check(strstr(text, "\"first\":") && strstr(text, "\"last\":") && !strstr(text, "first_at") && strstr(got, "\"value\":")
 		   && fabs(atof(strstr(got, "\"value\":") + 8) - (double)time(NULL)) < 10.0, "the file has its members as before, the moments are read from it");
 	}
-	check(is("/5550001.state", "\"deregistered\"") && is("/5550001.ids", "\"password=\\\"1\\\\2\\\"\"") && is("/5550001.count", "4") && is("/5550001.heard", "false"), "with all it had");
+	check(is("/5550001.state", "\"deregistered\"") && is("/5550001.ids", "{\"password\":\"\\\"1\\\\2\\\"\"}") && is("/5550001.count", "4") && is("/5550001.heard", "false"), "with all it had");
 	subscriber_heard("5550001", SUBSCRIBER_REGISTERED, "roaming update", NULL, NULL);
 	check(is("/5550001.heard", "true"), "heard again");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"net/subscribers.forget_all\"}"), "\"ok\":true") && is(".known", "0"), "all are forgotten");

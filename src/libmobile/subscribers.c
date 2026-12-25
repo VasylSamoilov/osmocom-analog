@@ -59,29 +59,64 @@ static const char *const states[] = { "registered", "deregistered", "seen", "gon
 #define FIELD(struct_name, member, field_type, field_unit, field_help) \
 	{ .name = #member, .type = field_type, .offset = offsetof(struct_name, member), .unit = field_unit, .help = field_help }
 
+typedef struct subscriber_status {
+	info_t		info;
+	char		ids[3 * sizeof(((info_t *)0)->ids)];	/* as JSON */
+} subscriber_status_t;
+
+#define INFO(member, field_type, field_help) \
+	{ .name = #member, .type = field_type, .offset = offsetof(subscriber_status_t, info.member), .help = field_help }
+
 static const control_field_t subscriber_fields[] = {
-	FIELD(info_t, number, CONTROL_STRING, NULL, NULL),
-	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(info_t, state), .choices = states,
+	INFO(number, CONTROL_STRING, NULL),
+	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(subscriber_status_t, info.state), .choices = states,
 	  .help = "seen: it called or answered, but did not register; gone: it no longer answers when it is checked, or the base station has lost it" },
-	FIELD(info_t, how, CONTROL_STRING, NULL, "what the phone sent last"),
-	FIELD(info_t, ids, CONTROL_STRING, NULL, "identities other than the number"),
-	FIELD(info_t, channel, CONTROL_STRING, NULL, "where it was heard last"),
-	{ .name = "first_at", .type = CONTROL_TIME, .offset = offsetof(info_t, first), .help = "when it was heard first" },
-	{ .name = "last_at", .type = CONTROL_TIME, .offset = offsetof(info_t, last), .help = "when it was heard last" },
-	FIELD(info_t, count, CONTROL_ULONG, NULL, "how often it was heard"),
-	FIELD(info_t, heard, CONTROL_BOOL, NULL, "heard since the program has started; no: known from the file"),
-	FIELD(info_t, call, CONTROL_INT, NULL, "number of its call, 0: none"),
+	INFO(how, CONTROL_STRING, "what the phone sent last"),
+	FIELD(subscriber_status_t, ids, CONTROL_JSON, NULL, "identities other than the number, by name (esn, password, card ...); null: none is known"),
+	INFO(channel, CONTROL_STRING, "where it was heard last"),
+	{ .name = "first_at", .type = CONTROL_TIME, .offset = offsetof(subscriber_status_t, info.first), .help = "when it was heard first" },
+	{ .name = "last_at", .type = CONTROL_TIME, .offset = offsetof(subscriber_status_t, info.last), .help = "when it was heard last" },
+	INFO(count, CONTROL_ULONG, "how often it was heard"),
+	INFO(heard, CONTROL_BOOL, "heard since the program has started; no: known from the file"),
+	INFO(call, CONTROL_INT, "number of its call, 0: none"),
 	{ .name = NULL }
 };
+
+/* "esn=1 scm=2" as {"esn":"1","scm":"2"}; a word without '=' belongs to the value before it */
+static void ids_to_json(const char *ids, char *text, size_t size)
+{
+	char copy[sizeof(((info_t *)0)->ids)], *name, *value, *next, *equal;
+	json_out_t out = { 0 };
+
+	snprintf(copy, sizeof(copy), "%s", ids);
+	json_open(&out, NULL, '{');
+	for (name = copy; name && (value = strchr(name, '=')); name = next) {
+		*value++ = '\0';
+		equal = strchr(value, '=');
+		for (next = equal; next && next > value && *next != ' '; next--)
+			;
+		if (next && *next == ' ')
+			*next++ = '\0';
+		else
+			next = NULL;
+		json_string(&out, name, value);
+	}
+	json_close(&out, '}');
+	if (!out.nomem && out.len > 2 && out.len < size)
+		strcpy(text, out.text);
+	json_free(&out);
+}
 
 static void subscriber_get_status(void *obj, void *status)
 {
 	const subscriber_t *s = obj;
-	info_t *info = status;
+	subscriber_status_t *st = status;
+	info_t *info = &st->info;
 	call_info_t call;
 	int i, callref;
 
 	*info = s->info;
+	ids_to_json(s->info.ids, st->ids, sizeof(st->ids));
 	info->call = 0;
 	for (i = 0; !info->call && (callref = call_get_callref(i)); i++) {
 		if (call_get_info(callref, &call) == 0 && call.state != CALL_INFO_DISCONNECT
@@ -193,7 +228,7 @@ static subscriber_t *add(const char *number)
 			*p = '_';
 	}
 	s->c = (control_component_t){
-		.path = s->path, .help = "a phone", .kind = "subscriber", .obj = s, .status = subscriber_fields, .status_size = sizeof(info_t),
+		.path = s->path, .help = "a phone", .kind = "subscriber", .obj = s, .status = subscriber_fields, .status_size = sizeof(subscriber_status_t),
 		.get_status = subscriber_get_status, .actions = subscriber_actions,
 	};
 	s->offered = (control_add(&s->c) == 0);

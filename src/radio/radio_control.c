@@ -16,7 +16,8 @@
 #include "radio_control.h"
 
 #define COMPONENTS_MAX	(15 + 2 * SCA_MAX)
-#define NETWORKS_TEXT	6000	/* other networks of RDS (bytes) */
+#define NETWORKS_TEXT	(RDS_EON_MAX_ENTRIES * 560)	/* other networks of RDS as JSON (bytes) */
+#define TAGS_TEXT	1800	/* two marked parts of a text as JSON (bytes) */
 
 typedef struct item {
 	control_component_t	c;
@@ -509,59 +510,59 @@ static void rds_get_name(const char *name, char *out, size_t size)
 		out[len - 1] = '\0';
 }
 
-/* The frequencies of another network in the form that the action network takes */
-static void rds_network_af(const rds_eon_entry_t *eon, int region2, char *out, size_t size)
+/* The frequencies of another network, each in the form that the action network takes */
+static void rds_network_af(json_out_t *out, const rds_eon_entry_t *eon, int region2)
 {
-	size_t n = 0;
+	char text[32];
 	int i;
 
-	out[0] = '\0';
-	for (i = 0; i < eon->af_count && n < size; i++) {
+	json_open(out, "af", '[');
+	for (i = 0; i < eon->af_count; i++) {
 		if (eon->af_type[i] == RDS_AF_FREQ_VHF)
-			n += snprintf(out + n, size - n, "%s%.1f", i ? "," : "", eon->af[i] / 10.0);
+			snprintf(text, sizeof(text), "%.1f", eon->af[i] / 10.0);
 		else
-			n += snprintf(out + n, size - n, "%s%s%d", i ? "," : "", (eon->af_type[i] == RDS_AF_FREQ_LF) ? "LF" : "MF", eon->af[i]);
+			snprintf(text, sizeof(text), "%s%d", (eon->af_type[i] == RDS_AF_FREQ_LF) ? "LF" : "MF", eon->af[i]);
+		json_string(out, NULL, text);
 	}
-	for (i = 0; !eon->af_count && i < eon->mapped_af_count && n < size; i++) {
+	for (i = 0; !eon->af_count && i < eon->mapped_af_count; i++) {
 		const rds_mapped_af_t *pair = &eon->mapped_af[i];
+		double tuned = 87.5 + pair->tuned_af / 10.0;
 
-		n += snprintf(out + n, size - n, "%s%.1f>", i ? "," : "", 87.5 + pair->tuned_af / 10.0);
-		if (n >= size)
-			break;
 		if (pair->kind == RDS_MAPPED_LF_MF)
-			n += snprintf(out + n, size - n, "%s%d", (pair->on_af <= 15) ? "LF" : "MF", rds_lf_mf_code_to_freq(pair->on_af, region2));
+			snprintf(text, sizeof(text), "%.1f>%s%d", tuned, (pair->on_af <= 15) ? "LF" : "MF", rds_lf_mf_code_to_freq(pair->on_af, region2));
 		else
-			n += snprintf(out + n, size - n, "%.1f", ((pair->kind == RDS_MAPPED_OTHER_FM) ? 64.0 : 87.5) + pair->on_af / 10.0);
+			snprintf(text, sizeof(text), "%.1f>%.1f", tuned, ((pair->kind == RDS_MAPPED_OTHER_FM) ? 64.0 : 87.5) + pair->on_af / 10.0);
+		json_string(out, NULL, text);
 	}
+	json_close(out, ']');
 }
 
 /* Received networks have only what has arrived of them; one that a single group
  * named may be a wrongly corrected PI */
 static void rds_get_networks(const rds_eon_entry_t *eon, int count, int received, int region2, char *out, size_t size)
 {
-	char name[33], af[400], type[16], one[600];
-	size_t n = 0, len;
+	char name[33], pi[8];
+	json_out_t item = { 0 };
 	int i;
 
 	out[0] = '\0';
 	for (i = 0; i < count; i++, eon++) {
 		if (received && eon->groups < 2)
 			continue;
-		name[0] = type[0] = '\0';
-		if (!received || eon->ps_segments == 0xf)
-			rds_get_name(eon->ps, name, sizeof(name));
-		if (!received || (eon->enable_flags & RDS_EON_FLAG_PTY))
-			snprintf(type, sizeof(type), ", type %d", eon->pty);
-		rds_network_af(eon, region2, af, sizeof(af));
-		len = snprintf(one, sizeof(one), "%s%04X%s%s%s%s%s%s%s", n ? "; " : "", eon->pi, name[0] ? " " : "", name, type,
-			      eon->tp ? ", traffic programme" : "", eon->ta ? ", announcement now" : "", af[0] ? ", " : "", af);
-		if (n + len + sizeof("; ...") > size) {
-			strcpy(out + n, "; ...");
-			break;
-		}
-		strcpy(out + n, one);
-		n += len;
+		snprintf(pi, sizeof(pi), "%04X", eon->pi);
+		rds_get_name(eon->ps, name, sizeof(name));
+		json_reset(&item);
+		json_open(&item, NULL, '{');
+		json_string(&item, "pi", pi);
+		json_string(&item, "name", (!received || eon->ps_segments == 0xf) ? name : NULL);
+		json_number(&item, "pty", (!received || (eon->enable_flags & RDS_EON_FLAG_PTY)) ? eon->pty : NAN);
+		json_bool(&item, "tp", eon->tp);
+		json_bool(&item, "ta", eon->ta);
+		rds_network_af(&item, eon, region2);
+		json_close(&item, '}');
+		json_list_add(out, size, &item);
 	}
+	json_free(&item);
 }
 
 /*
@@ -570,7 +571,7 @@ static void rds_get_networks(const rds_eon_entry_t *eon, int count, int received
 
 typedef struct rds_status {
 	int	sync;
-	char	pi[8], ps[64], text[512], tags[600], ert[RDS_ERT_LENGTH * 3 + 1], ert_tags[600], ptyn[33], ecc[8], item[16];
+	char	pi[8], ps[64], text[512], tags[TAGS_TEXT], ert[RDS_ERT_LENGTH * 3 + 1], ert_tags[TAGS_TEXT], ptyn[33], ecc[8], item[16];
 	double	clock, clock_offset;
 	int	pty, tp, ta, music, stereo, artificial_head, compressed, dynamic_pty, language;
 	double	errors;
@@ -584,9 +585,9 @@ static const control_field_t rds_fields[] = {
 	FIELD(rds_status_t, pi, CONTROL_STRING, NULL, "programme identification, hexadecimal"),
 	FIELD(rds_status_t, ps, CONTROL_STRING, NULL, "programme service name"),
 	FIELD(rds_status_t, text, CONTROL_STRING, NULL, "radio text"),
-	FIELD(rds_status_t, tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the text that are marked"),
+	FIELD(rds_status_t, tags, CONTROL_LIST, NULL, "RadioText Plus: the parts of the text that are marked, each with type and text"),
 	FIELD(rds_status_t, ert, CONTROL_STRING, NULL, "enhanced radio text, once it is complete"),
-	FIELD(rds_status_t, ert_tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the enhanced text that are marked"),
+	FIELD(rds_status_t, ert_tags, CONTROL_LIST, NULL, "RadioText Plus: the parts of the enhanced text that are marked, each with type and text"),
 	FIELD(rds_status_t, pty, CONTROL_INT, NULL, "programme type"),
 	FIELD(rds_status_t, ptyn, CONTROL_STRING, NULL, "name of the programme type"),
 	FIELD(rds_status_t, item, CONTROL_STRING, NULL, "programme item number, the planned start: day hour:minute"),
@@ -605,7 +606,7 @@ static const control_field_t rds_fields[] = {
 	FIELD(rds_status_t, groups, CONTROL_INT, NULL, "received"),
 	FIELD(rds_status_t, blocks_ok, CONTROL_LONG, NULL, NULL),
 	FIELD(rds_status_t, blocks_bad, CONTROL_LONG, NULL, NULL),
-	FIELD(rds_status_t, networks, CONTROL_STRING, NULL, "other networks the station tells of (EON), what has arrived of them"),
+	FIELD(rds_status_t, networks, CONTROL_LIST, NULL, "other networks the station tells of (EON): pi, name, pty, tp, ta, af; null: has not arrived"),
 	{ .name = NULL }
 };
 
@@ -626,11 +627,11 @@ static int rds_utf8_position(const uint8_t *text, int len, int character)
 static void rds_get_tags(const rds_rtplus_tag_t *tags, int count, const uint8_t *text, const uint8_t *received, int len, int enhanced, char *out, size_t size)
 {
 	char part[RDS_ERT_LENGTH * 3 + 1];
-	size_t n = 0;
+	json_out_t item = { 0 };
 	int i, from, to;
 
 	out[0] = '\0';
-	for (i = 0; i < count && n < size; i++) {
+	for (i = 0; i < count; i++) {
 		from = tags[i].start;
 		to = from + tags[i].length;
 		if (enhanced) {
@@ -645,8 +646,14 @@ static void rds_get_tags(const rds_rtplus_tag_t *tags, int count, const uint8_t 
 			snprintf(part, sizeof(part), "%.*s", to - from, (const char *)text + from);
 		else
 			rds_text_to_display(text + from, to - from, part, sizeof(part));
-		n += snprintf(out + n, size - n, "%s%s=%s", n ? "; " : "", rds_get_rtplus_content_type(tags[i].content_type), part);
+		json_reset(&item);
+		json_open(&item, NULL, '{');
+		json_string(&item, "type", rds_get_rtplus_content_type(tags[i].content_type));
+		json_string(&item, "text", part);
+		json_close(&item, '}');
+		json_list_add(out, size, &item);
 	}
+	json_free(&item);
 }
 
 /* The enhanced text as UTF-8 */
@@ -1115,7 +1122,7 @@ typedef struct rds_tx_cfg {
 } rds_tx_cfg_t;
 
 typedef struct rds_tx_status {
-	char	ps_now[33], tags[600], ert_tags[600];
+	char	ps_now[33], tags[TAGS_TEXT], ert_tags[TAGS_TEXT];
 	int	dynamic_ps, text_flag, item_running, item_toggle, ert_item_running, ert_item_toggle;
 	char	networks[NETWORKS_TEXT];
 	double	networks_round;
@@ -1164,13 +1171,13 @@ static const control_field_t rds_tx_fields[] = {
 	FIELD(rds_tx_status_t, ps_now, CONTROL_STRING, NULL, "the service name that is sent now"),
 	FIELD(rds_tx_status_t, dynamic_ps, CONTROL_BOOL, NULL, "a longer text runs through the service name; setting ps ends it"),
 	FIELD(rds_tx_status_t, text_flag, CONTROL_INT, NULL, "text A/B flag, it changes with each new text"),
-	FIELD(rds_tx_status_t, tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the text that are marked"),
+	FIELD(rds_tx_status_t, tags, CONTROL_LIST, NULL, "RadioText Plus: the parts of the text that are marked, each with type and text"),
 	FIELD(rds_tx_status_t, item_running, CONTROL_BOOL, NULL, "RadioText Plus: a title is played now"),
 	FIELD(rds_tx_status_t, item_toggle, CONTROL_INT, NULL, "RadioText Plus: changes with each new title"),
-	FIELD(rds_tx_status_t, ert_tags, CONTROL_STRING, NULL, "RadioText Plus: the parts of the enhanced text that are marked"),
+	FIELD(rds_tx_status_t, ert_tags, CONTROL_LIST, NULL, "RadioText Plus: the parts of the enhanced text that are marked, each with type and text"),
 	FIELD(rds_tx_status_t, ert_item_running, CONTROL_BOOL, NULL, "the same of the enhanced text"),
 	FIELD(rds_tx_status_t, ert_item_toggle, CONTROL_INT, NULL, "the same of the enhanced text"),
-	FIELD(rds_tx_status_t, networks, CONTROL_STRING, NULL, "other networks told of (EON)"),
+	FIELD(rds_tx_status_t, networks, CONTROL_LIST, NULL, "other networks told of (EON): pi, name, pty, tp, ta, af"),
 	FIELD(rds_tx_status_t, networks_round, CONTROL_DOUBLE, "s", "until all is told of all of them once"),
 	{ .name = NULL }
 };

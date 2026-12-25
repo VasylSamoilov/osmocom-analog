@@ -124,7 +124,7 @@ only its stations. `osmo-sdr-backend` also has:
 | component | what |
 |---|---|
 | `client` | `now`: the number of programs on it; `socket`: what a program names with `--sdr-backend` to come to it |
-| `client/<name>/<n>` | a program on it: rate, channels and their frequencies, samples lost between the two |
+| `client/<name>/<n>` | a program on it: rate, channels and the lists of their frequencies in Hz (`rx_freq`, `tx_freq`), samples lost between the two |
 | `airtime/<Hz>` | a frequency that programs share: who has the air time, who waits and sends, seconds without a grant; `force_release` takes the air time from its holder |
 
 `osmoradio` puts each station below its channel; the first station is `ch0`:
@@ -136,7 +136,7 @@ only its stations. `osmo-sdr-backend` also has:
 | `sdr/rx/ch<n>/squelch` | the noise squelch (mono FM) or carrier squelch (AM) |
 | `sdr/rx/ch<n>/subaudible`, `sdr/tx/ch<n>/subaudible` | CTCSS tone or DCS code: what opens the receiver, what it hears, what is sent |
 | `sdr/rx/ch<n>/record` | a recording of each received message |
-| `sdr/rx/ch<n>/rds` | RDS received: PI, name, text, enhanced text (`ert`), the marked parts of both (`tags`, `ert_tags`: title, artist ...), programme type and its name, flags, country, language, programme item, `clock`, the moment last received, and `clock_offset`, the hours of the station's local time against UTC, errors, and in `networks` the other networks the station tells of (EON): PI, name, type, traffic flags, frequencies, as far as they have arrived |
+| `sdr/rx/ch<n>/rds` | RDS received: PI, name, text, enhanced text (`ert`), the marked parts of both (`tags`, `ert_tags`: lists with `type`, as `item.title` or `item.artist`, and `text`), programme type and its name, flags, country, language, programme item, `clock`, the moment last received, and `clock_offset`, the hours of the station's local time against UTC, errors, and in `networks` the list of other networks the station tells of (EON), each with `pi`, `name`, `pty`, `tp`, `ta` and the list `af` of its frequencies as the action `network` takes them; `name` and `pty` are `null` until they have arrived |
 | `sdr/rx/ch<n>/sca<k>`, `sdr/tx/ch<n>/sca<k>` | a subcarrier; its settings are the same ones on both sides |
 | `sdr/tx/ch<n>/rds` | RDS sent: PI, name, text, programme type, flags, country, clock, enhanced radio text (`ert`; sent instead of `text`, which goes on when `ert` is empty), alternative frequencies (`af`), programme item (`item`), and a longer text that runs through the name (`run_text`, `run_mode`, `run_repeat`; `ps_now` is what is sent); `marked_text` sends a radio text and marks title, artist or other parts of it (RadioText Plus), with `enhanced` in the enhanced radio text, a new `text` or `ert` has no marks; other networks (EON): `network` tells of one with name, type, frequencies and linkage, `network_ta` starts and ends its traffic announcement, `network_remove`; `networks` lists them, more than can be told in two minutes (`networks_round`) are refused, as is an `ert` that leaves them no time; the text is UTF-8, characters that RDS does not have are refused |
 | `sdr/tx/ch<n>/modulation` | what limits the modulation: samples held down by the limiter, its least gain, samples cut by the clipper and in the multiplex; stream `mpx` (FM): what the modulator gets, in Hz |
@@ -160,7 +160,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `sdr/rx/ch<n>/receiver.mpx`, `sdr/rx/ch<n>/receiver.audio` | streams of `osmoradio`: what the discriminator gives in Hz (FM), and the received audio with one or two channels, 1 is full scale |
 | `<network>/ch<n>.wave` | a stream (see Protocol): the received signal as the decoder of the channel gets it, demodulated, after gain and de-emphasis; 1 is the deviation of speech level |
 | `<network>/ch<n>.sent` | a stream: what modulates the transmitter of the channel, in Hz with FM, also while the carrier is off |
-| `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies. A subscriber is told a new state and new phones at once, not at its `every`; `ermes`, `golay` and `mobitex` show no state |
+| `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it (`subscribers`, a list of the first 32, each with `number` and `state`; `subscriber_count`: all of them), frequencies. A subscriber is told a new state and new phones at once, not at its `every`; `ermes`, `golay` and `mobitex` show no state |
 | `config` | the config file and how many settings were changed since the start and not saved; `save` |
 | `program` | every program: `root`, the path of its own components (`nmt`, empty for a tool); `kind`: `network`, `pager`, `radio`, `backend` or `tool`; `started_at`, seconds since 1970. Event `exit` with the exit `code` when the program ends, before the connections are closed |
 | `sdr.tx_broken` | an event: the device takes no more samples to send, the program ends with the exit `code` that follows in `program.exit` |
@@ -184,7 +184,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `dcf77/time` | with the receiver on: the last time received and its age, minutes received and with errors; event `received` once a minute |
 | `dcf77/signal` | with the receiver on: level of the input and of the carrier, quality, the second that is received; stream `wave`: what the decoder gets |
 | `<network>/subscribers` | networks whose phones tell their number (AMPS and TACS, B-Netz, C-Netz, IMTS, MPT 1327, NMT, Radiocom 2000): how many are known and registered, the file; `forget_all` |
-| `<network>/subscribers/<number>` | a phone that was heard: `registered`, `deregistered` (switched off), `seen` (it only called or answered), `gone` (C-Netz: no longer answers); other identities, channel, the moments `first_at` and `last_at` it was heard, its call; `forget`. A subscriber gets `added` for a phone that is heard for the first time and what has changed each time it is heard again, at once |
+| `<network>/subscribers/<number>` | a phone that was heard: `registered`, `deregistered` (switched off), `seen` (it only called or answered), `gone` (C-Netz: no longer answers); other identities by name (`ids`: `{"esn":"...","scm":"..."}`), channel, the moments `first_at` and `last_at` it was heard, its call; `forget`. A subscriber gets `added` for a phone that is heard for the first time and what has changed each time it is heard again, at once |
 
     osmo-ctl nmt watch nmt
     osmo-ctl pocsag do pocsag.page to=1234567B text="Call the office" repeat=1 interval=60
@@ -339,6 +339,10 @@ connection, and the time `t` when the line was written: seconds since 1970 (UTC)
 ms. `osmo-ctl watch` shows it as local date and time, with `-j` as it came:
 
     {"event":"changed","addr":"sdr/rx.overflows","seq":80,"t":1798078203.12,"value":1}
+
+A status of the type `list` is a JSON list, of numbers, of strings or of objects with the same
+members each; one of the type `json` is an object with the members that are known. A member without a
+value is `null`.
 
 A moment is a value of the type `time`: seconds since 1970 (UTC) as a number, with a fraction where
 the program knows it, `null` when it is not known. A value that counts time, the position in a file

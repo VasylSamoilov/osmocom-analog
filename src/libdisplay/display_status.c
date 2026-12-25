@@ -131,14 +131,11 @@ void display_status_subscriber(const char *number, const char *state)
 
 	if (channels_n) {
 		display_status_t *c = &channels[channels_n - 1];
-		size_t len = strlen(c->subscribers);
 
-		if (state)
-			snprintf(line, sizeof(line), "%s%s (%s)", len ? ", " : "", number, state);
-		else
-			snprintf(line, sizeof(line), "%s%s", len ? ", " : "", number);
-		if (len + strlen(line) < sizeof(c->subscribers))
-			strcpy(c->subscribers + len, line);
+		if (c->subscriber_count < DISPLAY_STATUS_LIST) {
+			snprintf(c->subscribers[c->subscriber_count].number, DISPLAY_STATUS_TEXT, "%s", number);
+			snprintf(c->subscribers[c->subscriber_count].state, DISPLAY_STATUS_TEXT, "%s", state ? state : "");
+		}
 		c->subscriber_count++;
 	}
 

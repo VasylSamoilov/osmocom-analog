@@ -114,7 +114,10 @@ static const char *get(const char *addr)
 	p = strstr(answer, "\"value\":");
 	if (!p)
 		return "";
-	len = (p[8] == '"') ? strcspn(p + 9, "\"\n") + 2 : strcspn(p + 8, ",}\n");
+	if (p[8] == '[' || p[8] == '{')
+		len = strcspn(p + 8, "\n") - 1;	/* up to the end of the answer */
+	else
+		len = (p[8] == '"') ? strcspn(p + 9, "\"\n") + 2 : strcspn(p + 8, ",}\n");
 	snprintf(value, sizeof(value), "%.*s", (int)len, p + 8);
 	return value;
 }
@@ -420,14 +423,14 @@ static void test_broadcast(void)
 	rds_enc_rtplus_set_tags(&tx.rds_enc, 0, 0, 0, 0, 0, 0);
 	flag = atoi(get("tx/ch0/rds.item_toggle"));
 	check(ok(run("tx/ch0/rds.marked_text", "\"text\":\"Now: Caf\u00e9 by The Band\",\"part1\":\"Caf\u00e9\",\"part2\":\"The Band\""))
-	   && !strcmp(get("tx/ch0/rds.tags"), "\"item.title=Caf\303\251; item.artist=The Band\"") && atoi(get("tx/ch0/rds.item_toggle")) != flag, "a text with title and artist");
+	   && !strcmp(get("tx/ch0/rds.tags"), "[{\"type\":\"item.title\",\"text\":\"Caf\303\251\"},{\"type\":\"item.artist\",\"text\":\"The Band\"}]") && atoi(get("tx/ch0/rds.item_toggle")) != flag, "a text with title and artist");
 	on_air(12.0, 0.0);
 	{
 		const rds_rtplus_decoder_t *d = &rx.rds_dec.rtplus;
 
 		check(d->registered && d->tag_count == 2 && d->tags[0].content_type == 1 && d->tags[0].start == 5 && d->tags[0].length == 4
 		   && d->tags[1].content_type == 4 && d->tags[1].start == 13 && d->tags[1].length == 8 && d->item_running && d->toggle != flag, "the marks arrive");
-		check(!strcmp(get("rx/ch0/rds.tags"), "\"item.title=Caf\303\251; item.artist=The Band\""), "and are in the receiver's status");
+		check(!strcmp(get("rx/ch0/rds.tags"), "[{\"type\":\"item.title\",\"text\":\"Caf\303\251\"},{\"type\":\"item.artist\",\"text\":\"The Band\"}]"), "and are in the receiver's status");
 	}
 	{
 		int i, wrong = 0, arrived = 0;
@@ -437,9 +440,9 @@ static void test_broadcast(void)
 		for (i = 0; i < 160; i++) {
 			on_air(0.05, 0.0);
 			t = get("rx/ch0/rds.tags");
-			arrived = !strcmp(t, "\"item.title=Second Tune; item.artist=Beta\"");
-			wrong += !arrived && strcmp(t, "\"\"") && strcmp(t, "\"item.title=Second Tune\"") && strcmp(t, "\"item.artist=Beta\"")
-			      && strcmp(t, "\"item.title=Caf\303\251; item.artist=The Band\"");
+			arrived = !strcmp(t, "[{\"type\":\"item.title\",\"text\":\"Second Tune\"},{\"type\":\"item.artist\",\"text\":\"Beta\"}]");
+			wrong += !arrived && strcmp(t, "[]") && strcmp(t, "[{\"type\":\"item.title\",\"text\":\"Second Tune\"}]") && strcmp(t, "[{\"type\":\"item.artist\",\"text\":\"Beta\"}]")
+			      && strcmp(t, "[{\"type\":\"item.title\",\"text\":\"Caf\303\251\"},{\"type\":\"item.artist\",\"text\":\"The Band\"}]");
 		}
 		check(arrived && !wrong, "a part of one text is never shown with the marks of another");
 		check(ok(run("tx/ch0/rds.marked_text", "\"text\":\"Now: Caf\u00e9 by The Band\",\"part1\":\"Caf\u00e9\",\"part2\":\"The Band\"")), "and back");
@@ -449,7 +452,7 @@ static void test_broadcast(void)
 	check(refused(run("tx/ch0/rds.marked_text", "\"text\":\"Now: a song\",\"part1\":\"other\""), "EINVAL")
 	   && refused(run("tx/ch0/rds.marked_text", "\"text\":\"one\",\"part1\":\"one\",\"part2\":\"one\""), "EINVAL")
 	   && !strcmp(get("tx/ch0/rds.text"), "\"Now: Caf\303\251 by The Band\""), "a part that is not there or marked twice is refused");
-	check(ok(set("tx/ch0/rds.text", "\"News\"")) && !strcmp(get("tx/ch0/rds.tags"), "\"\"") && !strcmp(get("tx/ch0/rds.item_running"), "true"), "another text has no marks");
+	check(ok(set("tx/ch0/rds.text", "\"News\"")) && !strcmp(get("tx/ch0/rds.tags"), "[]") && !strcmp(get("tx/ch0/rds.item_running"), "true"), "another text has no marks");
 	on_air(12.0, 0.0);
 	check(rx.rds_dec.rtplus.item_running && rx.rds_dec.rtplus.toggle != flag, "the title still runs, without marks");
 	check(ok(run("tx/ch0/rds.marked_text", "\"text\":\"abc 0123456789 0123456789 0123456789 xyz\",\"part1\":\"abc\",\"part2\":\"0123456789 0123456789 0123456789 x\",\"new_item\":false"))
@@ -473,7 +476,7 @@ static void test_broadcast(void)
 	/* marks in the enhanced text, counted in characters */
 	flag = atoi(get("tx/ch0/rds.ert_item_toggle"));
 	check(ok(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"\u041f\u0456\u0441\u043d\u044f: \u20ac7 \u0413\u0443\u0440\u0442\",\"part1\":\"\u20ac7\",\"part2\":\"\u0413\u0443\u0440\u0442\""))
-	   && !strcmp(get("tx/ch0/rds.ert_tags"), "\"item.title=\342\202\2547; item.artist=\320\223\321\203\321\200\321\202\"") && atoi(get("tx/ch0/rds.ert_item_toggle")) != flag, "enhanced text with title and artist");
+	   && !strcmp(get("tx/ch0/rds.ert_tags"), "[{\"type\":\"item.title\",\"text\":\"\342\202\2547\"},{\"type\":\"item.artist\",\"text\":\"\320\223\321\203\321\200\321\202\"}]") && atoi(get("tx/ch0/rds.ert_item_toggle")) != flag, "enhanced text with title and artist");
 	on_air(20.0, 0.0);
 	{
 		const rds_rtplus_decoder_t *d = &rx.rds_dec.ert_plus;
@@ -481,7 +484,7 @@ static void test_broadcast(void)
 		check(d->registered && d->tag_count == 2 && d->tags[0].content_type == 1 && d->tags[0].start == 7 && d->tags[0].length == 2
 		   && d->tags[1].content_type == 4 && d->tags[1].start == 10 && d->tags[1].length == 4 && d->item_running && d->toggle != flag, "its marks arrive");
 		check(!strcmp(get("rx/ch0/rds.ert"), "\"\320\237\321\226\321\201\320\275\321\217: \342\202\2547 \320\223\321\203\321\200\321\202\"")
-		   && !strcmp(get("rx/ch0/rds.ert_tags"), "\"item.title=\342\202\2547; item.artist=\320\223\321\203\321\200\321\202\""), "and are in the receiver's status");
+		   && !strcmp(get("rx/ch0/rds.ert_tags"), "[{\"type\":\"item.title\",\"text\":\"\342\202\2547\"},{\"type\":\"item.artist\",\"text\":\"\320\223\321\203\321\200\321\202\"}]"), "and are in the receiver's status");
 		check(!memcmp(rx.rds_dec.ert_dec.ert, "\320\237\321\226\321\201\320\275\321\217: \342\202\2547 \320\223", 18), "with the text");
 	}
 	check(refused(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"0123456789012345678901234567890123456789012345678901234567890123x\",\"part1\":\"x\""), "EINVAL")
@@ -503,10 +506,10 @@ static void test_broadcast(void)
 		rds_enc_paging_set_enabled(&tx.rds_enc, 0);
 		check(ok(run("tx/ch0/rds.marked_text", "\"enhanced\":true,\"text\":\"abc\",\"part1\":\"a\"")), "free again");
 	}
-	check(ok(set("tx/ch0/rds.ert", "\"0123456789abc\"")) && !strcmp(get("tx/ch0/rds.ert_tags"), "\"\""), "a new enhanced text has no marks");
+	check(ok(set("tx/ch0/rds.ert", "\"0123456789abc\"")) && !strcmp(get("tx/ch0/rds.ert_tags"), "[]"), "a new enhanced text has no marks");
 	on_air(20.0, 0.0);
 	check(!memcmp(rx.rds_dec.ert_dec.ert, "0123456789abc\r", 14) && !rx.rds_dec.ert_plus.tags[0].content_type && !rx.rds_dec.ert_plus.tags[1].content_type, "the receiver is told so");
-	check(!strcmp(get("rx/ch0/rds.ert"), "\"0123456789abc\"") && !strcmp(get("rx/ch0/rds.ert_tags"), "\"\""), "its status has the new text without marks");
+	check(!strcmp(get("rx/ch0/rds.ert"), "\"0123456789abc\"") && !strcmp(get("rx/ch0/rds.ert_tags"), "[]"), "its status has the new text without marks");
 	check(refused(set("tx/ch0/rds.ert", "\"a\\tb\""), "EINVAL") && !strcmp(get("tx/ch0/rds.ert"), "\"0123456789abc\""), "a control character is refused");
 	check(ok(set("tx/ch0/rds.ert", "\"\"")) && !strcmp(get("tx/ch0/rds.ert"), "\"\"") && tx.rds_enc.ert.length == 1, "an empty text clears it at the receivers");
 
@@ -514,7 +517,8 @@ static void test_broadcast(void)
 	check(ok(run("tx/ch0/rds.network_remove", "\"pi\":\"6B01\"")) && ok(run("tx/ch0/rds.network_remove", "\"pi\":\"6C02\"")), "no other network");
 	check(ok(run("tx/ch0/rds.network", "\"pi\":\"5678\",\"name\":\"N\u00e4chst\",\"pty\":3,\"tp\":true,\"af\":\"98.5,LF225,101.2\",\"link\":291"))
 	   && ok(run("tx/ch0/rds.network", "\"pi\":\"5679\",\"name\":\"TWO\",\"af\":\"99.5>100.0,99.5>101.0,99.5>76.4,99.5>MF1008\"")), "two other networks");
-	check(!strcmp(get("tx/ch0/rds.networks"), "\"5678 N\303\244chst, type 3, traffic programme, 98.5,LF225,101.2; 5679 TWO, type 0, 99.5>100.0,99.5>101.0,99.5>76.4,99.5>MF1008\""), "told in the status");
+	check(!strcmp(get("tx/ch0/rds.networks"), "[{\"pi\":\"5678\",\"name\":\"N\303\244chst\",\"pty\":3,\"tp\":true,\"ta\":false,\"af\":[\"98.5\",\"LF225\",\"101.2\"]},"
+		"{\"pi\":\"5679\",\"name\":\"TWO\",\"pty\":0,\"tp\":false,\"ta\":false,\"af\":[\"99.5>100.0\",\"99.5>101.0\",\"99.5>76.4\",\"99.5>MF1008\"]}]"), "told in the status");
 	on_air(30.0, 0.0);
 	{
 		const rds_eon_entry_t *eon = rds_dec_get_eon_by_pi(&rx.rds_dec, 0x5678), *two = rds_dec_get_eon_by_pi(&rx.rds_dec, 0x5679);
@@ -523,10 +527,11 @@ static void test_broadcast(void)
 		   && eon->linkage_lsn == 291 && !memcmp(eon->ps, "N\x91" "chst  ", 8), "the first one arrives");
 		check(two && two->mapped_af_count == 4 && !two->af_count, "and the second");
 		printf("      %s\n", get("rx/ch0/rds.networks"));
-		check(strstr(get("rx/ch0/rds.networks"), "5678 N\303\244chst, type 3, traffic programme, 98.5,101.2,LF225") && strstr(get("rx/ch0/rds.networks"), "5679 TWO, type 0, 99.5>"), "both in the receiver's status");
+		check(strstr(get("rx/ch0/rds.networks"), "{\"pi\":\"5678\",\"name\":\"N\303\244chst\",\"pty\":3,\"tp\":true,\"ta\":false,\"af\":[\"98.5\",\"101.2\",\"LF225\"]}")
+		   && strstr(get("rx/ch0/rds.networks"), "{\"pi\":\"5679\",\"name\":\"TWO\",\"pty\":0,\"tp\":false,\"ta\":false,\"af\":[\"99.5>"), "both in the receiver's status");
 		check(ok(run("tx/ch0/rds.network_ta", "\"pi\":\"5678\"")), "an announcement");
 		on_air(1.5, 0.0);
-		check(eon && eon->ta && strstr(get("rx/ch0/rds.networks"), "traffic programme, announcement now"), "arrives at once");
+		check(eon && eon->ta && strstr(get("rx/ch0/rds.networks"), "\"tp\":true,\"ta\":true"), "arrives at once");
 		check(ok(run("tx/ch0/rds.network_ta", "\"pi\":\"5678\",\"ta\":false")), "its end");
 		on_air(3.0, 0.0);
 		check(eon && !eon->ta, "arrives too");
@@ -554,7 +559,7 @@ static void test_broadcast(void)
 			run("tx/ch0/rds.network_remove", args);
 		}
 	}
-	check(ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5678\"")) && ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5679\"")) && !strcmp(get("tx/ch0/rds.networks"), "\"\""), "none any more");
+	check(ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5678\"")) && ok(run("tx/ch0/rds.network_remove", "\"pi\":\"5679\"")) && !strcmp(get("tx/ch0/rds.networks"), "[]"), "none any more");
 	check(ok(set("tx/ch0/rds.ert", "\"abc\"")) && ok(set("tx/ch0/rds.ert", "\"\"")), "now it is taken");
 
 	/* another station on the same frequency */
@@ -581,7 +586,7 @@ static void test_broadcast(void)
 		}
 		check(!wrong && name, "the new PI is never shown with the old name or a mixed one, nor the old networks, text and clock");
 		on_air(15.0, 0.0);
-		check(!strncmp(get("rx/ch0/rds.networks"), "\"5678 NEW ONE", 13) && !strstr(get("rx/ch0/rds.networks"), ";"), "only its own network");
+		check(!strncmp(get("rx/ch0/rds.networks"), "[{\"pi\":\"5678\",\"name\":\"NEW ONE\"", 30) && !strstr(get("rx/ch0/rds.networks"), "},{"), "only its own network");
 		run("tx/ch0/rds.network_remove", "\"pi\":\"5678\"");
 		check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"pi\":\"D3C2\",\"ps\":\"R\u00e4dio 7\"}}")), "and back");
 		on_air(4.0, 0.0);

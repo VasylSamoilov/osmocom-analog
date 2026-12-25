@@ -434,6 +434,27 @@ void json_bool(json_out_t *out, const char *key, int value)
 	put(out, value ? "true" : "false", value ? 4 : 5);
 }
 
+void json_text(json_out_t *out, const char *key, const char *value)
+{
+	begin(out, key);
+	put(out, value, strlen(value));
+}
+
+int json_list_add(char *list, size_t size, const json_out_t *item)
+{
+	size_t len = strlen(list);
+
+	if (item->nomem || !item->len || (len ? len : 1) + item->len + 2 > size)
+		return -ENOSPC;
+	if (len)
+		list[len - 1] = ',';
+	else
+		list[len++] = '[';
+	memcpy(list + len, item->text, item->len);
+	strcpy(list + len + item->len, "]");
+	return 0;
+}
+
 void json_copy(json_out_t *out, const char *key, const json_node_t *node)
 {
 	const json_node_t *n;
@@ -450,8 +471,7 @@ void json_copy(json_out_t *out, const char *key, const json_node_t *node)
 		json_close(out, (node->type == JSON_OBJECT) ? '}' : ']');
 		break;
 	default:
-		begin(out, key);
-		put(out, node->text, strlen(node->text));
+		json_text(out, key, node->text);
 	}
 }
 

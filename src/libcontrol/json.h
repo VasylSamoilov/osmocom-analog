@@ -49,6 +49,11 @@ void json_string(json_out_t *out, const char *key, const char *text);
 void json_number(json_out_t *out, const char *key, double value);	/* null if not finite */
 void json_integer(json_out_t *out, const char *key, long long value);
 void json_bool(json_out_t *out, const char *key, int value);
+/* A value that is JSON already */
+void json_text(json_out_t *out, const char *key, const char *value);
+/* Put a value at the end of a list that is kept as text ("" at first, then "[...]").
+ * 0, or -ENOSPC: there is no place for it, the list stays as it was */
+int json_list_add(char *list, size_t size, const json_out_t *item);
 /* A value that was read, written again */
 void json_copy(json_out_t *out, const char *key, const json_node_t *node);
 /* The end of a line */

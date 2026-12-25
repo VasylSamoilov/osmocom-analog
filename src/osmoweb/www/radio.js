@@ -74,6 +74,12 @@ function audioPlayer() {
 	};
 }
 
+/* Another network of rds.networks (EON) */
+function networkText(n) {
+	return [n.pi + (n.name ? ' ' + n.name : ''), n.pty != null ? 'type ' + n.pty : '', n.tp ? 'traffic programme' : '', n.ta ? 'announcement now' : '', n.af.join(', ')]
+		.filter(x => x).join(', ');
+}
+
 /* One received station: what the receiver measures, RDS, the audio, the settings */
 function receivedStation(name, path) {
 	const v = n => { const p = App.programs[name]; return p ? p.values[path + '/' + n] : undefined; };
@@ -94,12 +100,12 @@ function receivedStation(name, path) {
 		['Programme identification (PI)', () => show(v('rds.pi')) + (v('rds.ecc') ? ', country code ' + v('rds.ecc') : '')],
 		['Radio text', () => show(v('rds.text'))],
 		['Enhanced radio text', () => show(v('rds.ert'))],
-		['Text tags', () => show(v('rds.tags') || v('rds.ert_tags'))],
+		['Text tags', () => show([].concat(v('rds.tags') || [], v('rds.ert_tags') || []).map(t => t.type + ': ' + t.text))],
 		['Programme type', () => show(v('rds.pty')) + (v('rds.ptyn') ? ' ' + v('rds.ptyn') : '') + ', ' + yes('rds.music', 'music', 'speech')],
 		['Clock', () => v('rds.clock') == null ? '\u2013' : when(v('rds.clock')) + (typeof v('rds.clock_offset') === 'number' ? ', station time UTC' + (v('rds.clock_offset') < 0 ? '' : '+') + v('rds.clock_offset') + ' h' : '')],
 		['Traffic', () => yes('rds.tp', 'traffic programme', 'no traffic programme') + ', ' + yes('rds.ta', 'announcement now', 'no announcement')],
 		['Programme item', () => show(v('rds.item'))],
-		['Other networks', () => show(v('rds.networks'))],
+		['Other networks', () => (v('rds.networks') || []).map(networkText).join('; ') || '\u2013'],
 		['Blocks', () => show(v('rds.blocks_ok')) + ' good, ' + show(v('rds.blocks_bad')) + ' bad, ' + num('rds.errors', '%') + ' errors, ' + show(v('rds.groups')) + ' groups'],
 	]);
 	const player = audioPlayer();
