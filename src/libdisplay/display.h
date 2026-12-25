@@ -97,6 +97,8 @@ typedef struct display_status {
 	int	subscriber_count;			/* all of them */
 } display_status_t;
 const display_status_t *display_status_get(int index);
+/* A function that is called after each update of the status display, NULL: none */
+void display_status_on_update(void (*updated)(void));
 
 void display_measurements_init(dispmeas_t *disp, int samplerate, const char *kanal);
 void display_measurements_exit(dispmeas_t *disp);

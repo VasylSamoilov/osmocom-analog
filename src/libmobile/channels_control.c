@@ -149,6 +149,15 @@ static int signal_add(channel_t *channel, const char *program)
 	return control_add(&channel->signal);
 }
 
+/* The program has shown its channels anew: their subscribers are told now */
+static void channels_shown(void)
+{
+	int i;
+
+	for (i = 0; i < channels_n; i++)
+		control_changed(&channels[i].c);
+}
+
 void channels_control_poll(double now)
 {
 	int i;
@@ -222,11 +231,14 @@ int channels_control_add(const char *program, int tx, int rx)
 	}
 	if (rc < 0)
 		channels_control_remove();
+	else
+		display_status_on_update(channels_shown);
 	return rc;
 }
 
 void channels_control_remove(void)
 {
+	display_status_on_update(NULL);
 	while (channels_n) {
 		channels_n--;
 		channels[channels_n].sender->wave_stream = NULL;

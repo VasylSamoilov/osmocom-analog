@@ -139,6 +139,14 @@ int main(void)
 	check(strstr(got, "changed") && strstr(got, "\"IDLE\""), "a change comes as an event");
 	show("BUSY", 500);
 	check(is("ch1.subscriber_count", "500"), "more phones than fit into the text are counted");
+	ask("{\"op\":\"subscribe\",\"addr\":\"net/ch1\",\"every\":1000}");
+	show("ALERT", 1);
+	got = ask("{\"op\":\"hello\"}");
+	check(strstr(got, "{\"event\":\"changed\",\"addr\":\"net/ch1.state\",") == got && strstr(got, "\"value\":\"ALERT\"}")
+	   && strstr(got, "\"addr\":\"net/ch1.subscriber_count\",") && !strstr(got, "\"addr\":\"net/ch0"), "a new state is told at once, not at the interval");
+	show("ALERT", 1);
+	check(!strstr(ask("{\"op\":\"hello\"}"), "\"event\""), "shown again without a change: nothing");
+	ask("{\"op\":\"unsubscribe\",\"addr\":\"net/ch1\"}");
 
 	test_measurements();
 	channels_control_remove();

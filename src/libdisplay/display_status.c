@@ -32,6 +32,7 @@ static int lines_total = 0;
 static char screen[MAX_HEIGHT_STATUS][MAX_DISPLAY_WIDTH];
 static display_status_t channels[MAX_HEIGHT_STATUS];
 static int channels_n;
+static void (*on_update)(void);
 
 static void print_status(int on)
 {
@@ -157,6 +158,11 @@ const display_status_t *display_status_get(int index)
 	return (index >= 0 && index < channels_n) ? &channels[index] : NULL;
 }
 
+void display_status_on_update(void (*updated)(void))
+{
+	on_update = updated;
+}
+
 void display_status_end(void)
 {
 	if (line_count < MAX_HEIGHT_STATUS) {
@@ -172,6 +178,8 @@ void display_status_end(void)
 	lines_total = line_count;
 	if (status_on)
 		logging_limit_scroll_top(lines_total);
+	if (on_update)
+		on_update();
 }
 
 
