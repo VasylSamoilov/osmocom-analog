@@ -13377,6 +13377,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 			else if (version == 0 && (rds->group_mask & (1<<1)))
 				rds_tmc_user_message(rds);
 			break;
+		default:
 			/* ODA registered but no specific decoder -- log the raw data */
 			if (rds->verbose)
 				LOGP(DRADIO, LOGL_INFO, "RDS %d%c: ODA data for AID=0x%04X (no decoder), "
