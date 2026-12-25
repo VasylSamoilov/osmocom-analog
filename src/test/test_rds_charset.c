@@ -51,6 +51,8 @@ int main(void)
 	check(!strcmp(shown("\304\232\305\207", &bad), "\304\233\305\210") && !bad, "capitals that the set does not have as small letters");
 	bad = 0;
 	check(!strcmp(shown("a~b", &bad), "a?b") && bad, "a character that the set does not have");
+	bad = 0;
+	check(rds_encode_text("ab\303\0cd", back, sizeof(back), &bad) == 3 && back[2] == '?', "a text that ends inside a character ends there");
 	printf("\n%s\n", fails ? "FAILED" : "all passed");
 	return fails ? 1 : 0;
 }

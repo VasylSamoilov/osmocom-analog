@@ -1369,29 +1369,39 @@ static const struct {
 	{0x0176, 0xE4},  /* Y with circumflex: the small letter */
 };
 
-/* Decode UTF-8 sequence, return codepoint and advance pointer */
+/* Decode UTF-8 sequence, return codepoint and advance pointer. A sequence
+ * that is cut short gives '?' and ends before the byte that does not belong to it */
 static uint32_t utf8_decode(const char **p)
 {
 	const uint8_t *s = (const uint8_t *)*p;
 	uint32_t cp;
-	
+	int more, i;
+
 	if ((s[0] & 0x80) == 0) {
-		cp = s[0];
 		*p += 1;
-	} else if ((s[0] & 0xE0) == 0xC0) {
-		cp = ((s[0] & 0x1F) << 6) | (s[1] & 0x3F);
-		*p += 2;
-	} else if ((s[0] & 0xF0) == 0xE0) {
-		cp = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
-		*p += 3;
-	} else if ((s[0] & 0xF8) == 0xF0) {
-		cp = ((s[0] & 0x07) << 18) | ((s[1] & 0x3F) << 12) | 
-		     ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
-		*p += 4;
-	} else {
-		cp = '?';
-		*p += 1;
+		return s[0];
 	}
+	if ((s[0] & 0xE0) == 0xC0) {
+		cp = s[0] & 0x1F;
+		more = 1;
+	} else if ((s[0] & 0xF0) == 0xE0) {
+		cp = s[0] & 0x0F;
+		more = 2;
+	} else if ((s[0] & 0xF8) == 0xF0) {
+		cp = s[0] & 0x07;
+		more = 3;
+	} else {
+		*p += 1;
+		return '?';
+	}
+	for (i = 1; i <= more; i++) {
+		if ((s[i] & 0xC0) != 0x80) {
+			*p += i;
+			return '?';
+		}
+		cp = (cp << 6) | (s[i] & 0x3F);
+	}
+	*p += more + 1;
 	return cp;
 }
 
