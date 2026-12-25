@@ -40,8 +40,9 @@ typedef struct page_args {
 } page_args_t;
 
 static const char *const type_choices[] = { "auto", "tone", "numeric", "alpha", "transparent", "numeric2", "alpha2", "lastnum", "remote", NULL };
-/* in the order of ERMES_PRIORITY_* */
-static const char *const priority_choices[] = { "default", "high", "normal", "low", NULL };
+/* ERMES_PRIORITY_* of enum page_priority, 0: not given */
+static const int priority_values[] = { 0, ERMES_PRIORITY_LOW, ERMES_PRIORITY_NORMAL, ERMES_PRIORITY_HIGH };
+static const char *charset_choices[64];
 
 #define ARG(member)	.name = #member, .offset = offsetof(page_args_t, member)
 
@@ -49,8 +50,8 @@ static const setting_t page_args[] = {
 	{ ARG(to), .type = SETTING_STRING, .max = 512, .help = "local address (decimal or 0x hex), nec-<label code>, or tempgroup:<address> <address> ..." },
 	{ ARG(type), .type = SETTING_ENUM, .choices = type_choices, .help = "auto: the default type, or alpha when that is tone and there is a text; numeric2, alpha2: of edition 2; lastnum: the latest message number again; remote: remote programming" },
 	{ ARG(text), .type = SETTING_STRING, .max = 4096, .help = "UTF-8, a code also as <0xNN>; empty: the default text" },
-	{ ARG(charset), .type = SETTING_STRING, .max = 64, .help = "codepage of the text (--charset list), empty: that of the program" },
-	{ ARG(priority), .type = SETTING_ENUM, .choices = priority_choices, .help = "default: the receiver's in the book" },
+	{ ARG(charset), .type = SETTING_STRING, .max = 64, .choices = charset_choices, .help = "codepage of the text (--charset list), empty: that of the program" },
+	{ ARG(priority), .type = SETTING_ENUM, .choices = page_priority_names, .help = "default: the receiver's in the book" },
 	{ ARG(repeat), .type = SETTING_INT, .min = 0, .max = ERMES_RETRANSMIT_MAX, .range = SETTING_REFUSE, .help = "transmissions after the first one, with its number" },
 	{ ARG(interval), .type = SETTING_DOUBLE, .min = 0, .max = ERMES_RETRANSMIT_WINDOW_MAX_S, .range = SETTING_REFUSE, .unit = "s", .help = "between transmissions, 0: spread over 300 s" },
 	{ ARG(delay), .type = SETTING_DOUBLE, .min = 0, .max = 86400 * 7, .range = SETTING_REFUSE, .unit = "s", .help = "before the first one" },
@@ -106,7 +107,7 @@ static int run_page(void __attribute__((unused)) *obj, const void *args, json_ou
 	if (a->delay > 0.0)
 		opts.at = network_time() + a->delay;
 	if (a->priority) {
-		opts.priority = a->priority;
+		opts.priority = priority_values[a->priority];
 		opts.priority_given = 1;
 	}
 	if (a->alert >= 0) {
@@ -180,9 +181,16 @@ static int cancel_page(void *obj, char *why, size_t len)
 	return 0;
 }
 
+static const control_required_t page_required[] = { { "to", NULL }, { NULL, NULL } };
+
 static const control_action_t page_actions[] = {
-	{ .name = "page", .help = "send a message; the result is its number in the queue", .args = page_args, .args_size = sizeof(page_args_t), .run = run_page },
+	{ .name = "page", .help = "send a message", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = page_result, .run = run_page },
 	{ .name = NULL }
 };
 
-const pages_ops_t ermes_pages = { .actions = page_actions, .get = get_page, .cancel = cancel_page, .counts_due = 1 };
+static void complete_choices(void)
+{
+	pager_charset_names("ermes", charset_choices, sizeof(charset_choices) / sizeof(charset_choices[0]));
+}
+
+const pages_ops_t ermes_pages = { .actions = page_actions, .open = complete_choices, .get = get_page, .cancel = cancel_page, .counts_due = 1 };

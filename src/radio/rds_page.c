@@ -63,7 +63,7 @@ static int paging_decode_hex_escapes(char *msg, int len)
 /* Parse space-separated key=value options for paging FIFO.
  * Supported: repeat=N interval=N tonetype=N ni=0|1 cc=NNN opc=N */
 static void paging_parse_options(const char *opts, int opts_len,
-				 int *repeat, int *interval,
+				 int *repeat, double *interval,
 				 uint8_t *tonetype, uint8_t *ni,
 				 uint16_t *country_code, uint8_t *opc)
 {
@@ -196,7 +196,7 @@ void rds_page_line(rds_tx_app_t *app, char *line)
 		     line_types[type].name, page.address / 10000, page.address % 10000, why);
 		return;
 	}
-	LOGP(DRADIO, LOGL_NOTICE, "RDS Paging FIFO: %s addr=%02u-%04u len=%d repeat=%d interval=%d tonetype=%d ni=%d cc=%d opc=%d msg=\"%s\"\n",
+	LOGP(DRADIO, LOGL_NOTICE, "RDS Paging FIFO: %s addr=%02u-%04u len=%d repeat=%d interval=%.0f tonetype=%d ni=%d cc=%d opc=%d msg=\"%s\"\n",
 	     line_types[type].name, page.address / 10000, page.address % 10000, msg_len, page.sends, page.interval,
 	     page.tonetype, page.ni, page.country_code, page.opc, msg);
 }
@@ -221,7 +221,7 @@ const setting_t rds_page_args[] = {
 	{ ARG(text), .type = SETTING_STRING, .max = sizeof(((rds_page_args_t *)0)->text), .range = SETTING_REFUSE, .help = "UTF-8, a code of the pager as <0xNN>" },
 	{ ARG(charset), .type = SETTING_ENUM, .choices = page_charsets, .help = "of an alpha text: standard: table E.1 of EN 50067; pager: the table read from the display of a pager, only the characters it shows, $ is code 0x24" },
 	{ ARG_INT(repeat, 0, RDS_PAGING_COUNTER_MAX - 1), .help = "transmissions after the first one" },
-	{ ARG_INT(interval, 1, 86400), .def = RDS_PAGING_DEFAULT_INTERVAL, .unit = "s", .help = "between transmissions" },
+	{ ARG(interval), .type = SETTING_DOUBLE, .min = 1, .max = 86400, .range = SETTING_REFUSE, .def = RDS_PAGING_DEFAULT_INTERVAL, .unit = "s", .help = "between transmissions" },
 	{ ARG_INT(tonetype, 0, 7), .help = "of a tone" },
 	{ ARG_INT(ni, 0, 1), .help = "1: an international message" },
 	{ ARG_INT(cc, 0, 999), .help = "mobile country code of an international message, 0: --rds-paging-cc with ni=1" },
@@ -284,10 +284,6 @@ int rds_page_run(rds_tx_app_t *app, const void *args, json_out_t *result, char *
 	};
 	int rc;
 
-	if (!a->to[0] || strspn(a->to, "0123456789") != strlen(a->to)) {
-		snprintf(why, len, "to is the address of the pager, 0-999999");
-		return -EINVAL;
-	}
 	page.address = atoi(a->to);
 	if (!strcmp(page_types[a->type], "auto") && a->text[0]) {
 		if (!a->ni && strlen(a->text) <= RDS_PAGING_NUM18_DIGITS && strspn(a->text, "0123456789 ") == strlen(a->text))

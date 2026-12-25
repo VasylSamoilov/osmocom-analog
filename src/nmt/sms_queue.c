@@ -304,8 +304,10 @@ static int run_send(void __attribute__((unused)) *obj, const void *args, json_ou
 	return 0;
 }
 
+static const control_required_t send_required[] = { { "to", "[0-9]{7}" }, { NULL, NULL } };
+
 static const control_action_t sms_actions[] = {
-	{ .name = "send", .help = "a message to a phone; the result is its number in the queue", .args = send_args, .args_size = sizeof(send_args_t), .run = run_send },
+	{ .name = "send", .help = "a message to a phone", .args = send_args, .args_size = sizeof(send_args_t), .required = send_required, .result = page_result, .run = run_send },
 	{ .name = NULL }
 };
 

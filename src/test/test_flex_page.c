@@ -128,6 +128,10 @@ int main(void)
 	n = page("\"to\":\"1234567\",\"type\":\"numeric\",\"text\":\"12\",\"polarity\":\"inverted\",\"speed\":\"3200-4fsk\",\"phase\":\"c\",\"priority\":\"high\"");
 	check(n && flex.msg_list->polarity == -1.0 && flex.msg_list->speed == 3200 && flex.msg_list->modulation_type == FLEX_MOD_4FSK && flex.msg_list->phase == 2 && flex.msg_list->priority == 1, "options");
 	check(strstr(cancel(n), "\"ok\":true") && !flex.msg_list && is(0, "cancelled", "1"), "cancelled");
+	n = page("\"to\":\"1234567\",\"text\":\"x\",\"priority\":\"low\"");
+	check(n && flex.msg_list->priority == 0 && strstr(cancel(n), "\"ok\":true"), "a low priority is a normal one");
+	check(strstr(action("page", "\"text\":\"x\""), "to is missing") != NULL, "a pager is required");
+	check(strstr(ask("{\"op\":\"list\",\"addr\":\"flex\"}"), "\"generic-generic-kanji\"]") && strstr(ask("{\"op\":\"list\",\"addr\":\"flex\"}"), "\"result\":[{\"name\":\"idle_frames\","), "list tells the codepages and the results");
 
 	n = page("\"to\":\"1234567\",\"text\":\"x\",\"repeat\":2,\"interval\":18.75,\"delay\":7.5");
 	check(n && is(n, "due", "7.5") && is(n, "repeat", "2"), "to be sent later");

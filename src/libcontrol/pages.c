@@ -81,6 +81,15 @@ static const control_field_t queue_fields[] = {
 	{ .name = NULL }
 };
 
+/* in the order of enum page_priority */
+const char *const page_priority_names[] = { "default", "low", "normal", "high", NULL };
+
+/* the number is no member of a struct, run() writes it */
+const control_field_t page_result[] = {
+	{ .name = "msg", .type = CONTROL_INT, .help = "its number in the queue" },
+	{ .name = NULL }
+};
+
 typedef struct page_sent {
 	int		msg;
 	page_info_t	info;
@@ -202,6 +211,8 @@ int pages_open(const char *name, const pages_ops_t *ops)
 	pages_close();
 	snprintf(network, sizeof(network), "%s", name);
 	control_program(name, "pager");
+	if (ops->open)
+		ops->open();
 	network_component.actions = ops->actions;
 	for (i = 0; i < EVENTS_MAX && ops->events && ops->events[i].name; i++)
 		network_events[1 + i] = ops->events[i];

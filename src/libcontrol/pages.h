@@ -17,6 +17,18 @@ enum page_state {
 	PAGE_NO_CARRIER,	/* the transmitter is off and the message does not turn it on */
 };
 
+/* The argument "priority" of the action "page", the same words in every system */
+enum page_priority {
+	PAGE_PRIORITY_DEFAULT,
+	PAGE_PRIORITY_LOW,
+	PAGE_PRIORITY_NORMAL,
+	PAGE_PRIORITY_HIGH,
+};
+extern const char *const page_priority_names[];
+
+/* The result of an action that puts a message into the queue */
+extern const control_field_t page_result[];
+
 typedef struct page_info {
 	char	address[40], type[16];
 	int	state;			/* enum page_state */
@@ -40,6 +52,7 @@ typedef struct page {
 
 typedef struct pages_ops {
 	const control_action_t	*actions;	/* of the program: "page" ... */
+	void	(*open)(void);			/* pages_open() calls it first, to complete the tables; NULL: nothing to do */
 	void	(*get)(const void *msg, page_info_t *info);
 	/* take the message out of the queue, which calls pages_remove(); 0 or -errno with the reason in why */
 	int	(*cancel)(void *msg, char *why, size_t len);

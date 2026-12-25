@@ -108,6 +108,7 @@ int main(void)
 	check(m && m->page.local_address == 100 && m->page.category == ERMES_CAT_ALPHA && !strcmp(m->text, "Hello"), "one with a text is alphanumeric");
 	check(strstr(page("\"to\":\"200\",\"type\":\"numeric\",\"text\":\"12\",\"priority\":\"high\",\"repeat\":2,\"interval\":30,\"alert\":3,\"urgent\":true"), "\"msg\":2") != NULL, "one with everything");
 	m = m->next;
+	check(strstr(ask("{\"op\":\"list\",\"addr\":\"ermes\"}"), "\"choices\":[\"default\",\"low\",\"normal\",\"high\"]") != NULL, "the words of the priority");
 	check(m && m->page.category == ERMES_CAT_NUMERIC && m->priority == ERMES_PRIORITY_HIGH && m->retransmit == 2 && m->retransmit_window == 60 && m->page.alert == 3 && m->page.urgent, "as it was given");
 	check(strstr(page("\"to\":\"tempgroup:101 202\",\"text\":\"group\""), "\"msg\":3") && is("/3.to", "\"tempgroup of 2\""), "a group call");
 	check(strstr(page("\"to\":\"300\",\"delay\":600"), "\"msg\":4") && is("/4.type", "\"tone\"") && is("/4.due", "600"), "a tone for later");
@@ -134,6 +135,21 @@ int main(void)
 	page("\"to\":\"100\",\"delay\":600");
 	ermes_queue_flush(&ermes_queue);
 	check(is(".waiting", "0") && is(".sent_count", "6"), "the queue is emptied");
+
+	{
+		static const int priorities[] = { ERMES_PRIORITY_LOW, ERMES_PRIORITY_NORMAL };
+		static const char *const names[] = { "low", "normal" };
+		char args[80];
+		int i;
+
+		for (i = 0; i < 2; i++) {
+			snprintf(args, sizeof(args), "\"to\":\"100\",\"text\":\"x\",\"priority\":\"%s\"", names[i]);
+			page(args);
+			m = ermes_queue.head;
+			check(m && m->priority == priorities[i], names[i]);
+			ermes_queue_flush(&ermes_queue);
+		}
+	}
 
 	pages_close();
 	control_stop();

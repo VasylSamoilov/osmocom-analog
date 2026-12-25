@@ -186,8 +186,16 @@ static void get_status(void __attribute__((unused)) *obj, void *status)
 	s->changed = control_changed_settings(NULL, NULL);
 }
 
+static const control_field_t save_result[] = {
+	{ .name = "file", .type = CONTROL_TEXT, .help = "the config file" },
+	{ .name = "saved", .type = CONTROL_LIST, .help = "of each setting: setting (its address), option, key (in an option with a list of values), value (not with an option that has none), "
+	  "command_line_wins (the option is on the command line too, which is read after the file)" },
+	{ .name = "not_saved", .type = CONTROL_LIST, .help = "setting, why" },
+	{ .name = NULL }
+};
+
 static const control_action_t actions[] = {
-	{ .name = "save", .help = "write the settings changed since the start into the config file", .run = run_save },
+	{ .name = "save", .help = "write the settings changed since the start into the config file", .result = save_result, .run = run_save },
 	{ .name = NULL }
 };
 

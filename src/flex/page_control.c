@@ -48,7 +48,7 @@ typedef struct page_args {
 
 /* in the order of enum flex_msg_type */
 static const char *const type_choices[] = { "auto", "tone", "numeric", "alpha", "hex", "instruction", "short", "secure", "special_num", "numbered_num", "numbered_special", NULL };
-static const char *const priority_choices[] = { "normal", "high", NULL };
+static const char *charset_choices[64];
 static const char *const polarity_choices[] = { "default", "normal", "inverted", NULL };
 static const char *const speed_choices[] = { "default", "1600", "3200", "3200-4fsk", "6400", NULL };
 static const char *const phase_choices[] = { "default", "a", "b", "c", "d", NULL };
@@ -64,8 +64,8 @@ static const setting_t page_args[] = {
 	{ ARG(to), .type = SETTING_STRING, .max = 512, .help = "capcode, a number or as printed on the pager (3E007005031); several with spaces between them: a temporary group" },
 	{ ARG(type), .type = SETTING_ENUM, .choices = type_choices, .help = "auto: by the text, tone without one" },
 	{ ARG(text), .type = SETTING_STRING, .max = 4096, .help = "UTF-8, a control character also by its name as <LF>; hex digits for the types hex and secure binary" },
-	{ ARG(charset), .type = SETTING_STRING, .max = 64, .help = "codepage of the text (--charset list), empty: that of the program" },
-	{ ARG(priority), .type = SETTING_ENUM, .choices = priority_choices, .help = "high: a priority address, before the others" },
+	{ ARG(charset), .type = SETTING_STRING, .max = 64, .choices = charset_choices, .help = "codepage of the text (--charset list), empty: that of the program" },
+	{ ARG(priority), .type = SETTING_ENUM, .choices = page_priority_names, .help = "high: a priority address, before the others; FLEX has no other: default and low are normal" },
 	{ ARG(repeat), .type = SETTING_INT, .def = -1, .min = -1, .max = 15, .range = SETTING_REFUSE, .help = "transmissions after the first one, with its number; -1: as the program (--retransmit)" },
 	{ ARG(interval), .type = SETTING_DOUBLE, .min = 0, .max = FRAMES_MAX * FRAME_DURATION, .range = SETTING_REFUSE, .unit = "s", .help = "between transmissions, 0: as the program" },
 	{ ARG(delay), .type = SETTING_DOUBLE, .def = -1, .min = -1, .max = FRAMES_MAX * FRAME_DURATION, .range = SETTING_REFUSE, .unit = "s", .help = "before the first one, -1: as the program" },
@@ -118,7 +118,7 @@ static int run_page(void __attribute__((unused)) *obj, const void *args, json_ou
 		snprintf(why, len, "repeat, interval and delay only with --network");
 		return -ENOTSUP;
 	}
-	opts.priority = a->priority;
+	opts.priority = (a->priority == PAGE_PRIORITY_HIGH);
 	if (a->repeat >= 0)
 		opts.retransmit = a->repeat;
 	if (a->interval > 0.0)
@@ -353,11 +353,28 @@ static int cancel_page(void *obj, char *why, size_t len)
 	return 0;
 }
 
+static void complete_choices(void)
+{
+	int n;
+
+	pager_charset_names("flex", charset_choices, sizeof(charset_choices) / sizeof(charset_choices[0]) - 1);
+	for (n = 0; charset_choices[n] && !flex_kanji_key(charset_choices[n]); n++)
+		;
+	charset_choices[n] = "generic-generic-kanji";
+}
+
+static const control_required_t page_required[] = { { "to", NULL }, { NULL, NULL } };
+
+static const control_field_t network_change_result[] = {
+	{ .name = "idle_frames", .type = CONTROL_INT, .help = "frames without messages before the new values are sent" },
+	{ .name = NULL }
+};
+
 static const control_action_t page_actions[] = {
-	{ .name = "page", .help = "send a message; the result is its number in the queue", .args = page_args, .args_size = sizeof(page_args_t), .run = run_page },
-	{ .name = "sysmsg", .help = "send a system message to all pagers of a kind", .args = sysmsg_args, .args_size = sizeof(sysmsg_args_t), .run = run_sysmsg },
+	{ .name = "page", .help = "send a message", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = page_result, .run = run_page },
+	{ .name = "sysmsg", .help = "send a system message to all pagers of a kind", .args = sysmsg_args, .args_size = sizeof(sysmsg_args_t), .result = page_result, .run = run_sysmsg },
 	{ .name = "ers", .help = "send the pattern on which pagers synchronize again", .run = run_ers },
-	{ .name = "network_change", .help = "other parameters of the network (--network): the messages under way are completed, then frames without messages follow for one repeat unit, then the new values are sent; messages wait meanwhile; the result is the number of those frames", .args = network_args, .args_size = sizeof(network_args_t), .run = run_network_change },
+	{ .name = "network_change", .help = "other parameters of the network (--network): the messages under way are completed, then frames without messages follow for one repeat unit, then the new values are sent; messages wait meanwhile", .args = network_args, .args_size = sizeof(network_args_t), .result = network_change_result, .run = run_network_change },
 	{ .name = NULL }
 };
 
@@ -389,7 +406,7 @@ static int queue_apply(void __attribute__((unused)) *obj, const void *cfg, char 
 }
 
 const pages_ops_t flex_pages = {
-	.actions = page_actions, .get = get_page, .cancel = cancel_page, .counts_due = 1,
+	.actions = page_actions, .open = complete_choices, .get = get_page, .cancel = cancel_page, .counts_due = 1,
 	.settings = queue_settings, .cfg_size = sizeof(queue_cfg_t), .get_cfg = queue_get_cfg, .apply = queue_apply, .options = queue_options,
 	.events = network_events,
 };

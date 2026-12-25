@@ -1064,10 +1064,6 @@ static int keying_play(void *obj, const void *args, json_out_t __attribute__((un
 {
 	const play_args_t *a = args;
 
-	if (!a->file[0]) {
-		snprintf(why, len, "file is missing");
-		return -EINVAL;
-	}
 	return radio_tx_play(radio_of(obj), a->file, why, len);
 }
 
@@ -1093,11 +1089,14 @@ static int keying_reset_counters(void *obj, const void __attribute__((unused)) *
 	return 0;
 }
 
+static const control_required_t play_required[] = { { "file", NULL }, { NULL, NULL } };
+static const control_required_t schedule_required[] = { { "when", NULL }, { NULL, NULL } };
+
 static const control_action_t keying_actions[] = {
 	{ .name = "key", .help = "send live audio for one batch from now", .run = keying_key },
 	{ .name = "unkey", .help = "end the batch now, also always=on", .run = keying_unkey },
-	{ .name = "play", .help = "send a file once", .args = play_settings, .args_size = sizeof(play_args_t), .run = keying_play },
-	{ .name = "schedule", .help = "send live audio or a file at a time", .args = schedule_settings, .args_size = sizeof(play_args_t), .run = keying_schedule },
+	{ .name = "play", .help = "send a file once", .args = play_settings, .args_size = sizeof(play_args_t), .required = play_required, .run = keying_play },
+	{ .name = "schedule", .help = "send live audio or a file at a time", .args = schedule_settings, .args_size = sizeof(play_args_t), .required = schedule_required, .run = keying_schedule },
 	{ .name = "clear", .help = "forget what waits; what is being sent goes on", .run = keying_clear },
 	RESET_COUNTERS(keying_reset_counters),
 	{ .name = NULL }
@@ -1657,10 +1656,6 @@ static int rds_tx_marked_text(void *obj, const void *args, json_out_t *result, c
 		if (enc->oda[i].aid == (a->enhanced ? RDS_ODA_AID_ERT_PLUS : RDS_ODA_AID_RT_PLUS))
 			message = enc->oda[i].message;
 	}
-	if (!a->text[0]) {
-		snprintf(why, len, "text: missing");
-		return -EINVAL;
-	}
 	rc = a->enhanced ? rds_check_ert(a->text, why, len) : rds_check_text("text", a->text, text_max, why, len);
 	if (rc < 0)
 		return rc;
@@ -1912,17 +1907,21 @@ static int rds_tx_page(void *obj, const void *args, json_out_t *result, char *wh
 	return rds_page_run(&radio_of(obj)->rds_tx_app, args, result, why, len);
 }
 
+static const control_required_t rds_page_required[] = { { "to", "[0-9]+" }, { NULL, NULL } };
+static const control_required_t rds_marked_required[] = { { "text", NULL }, { NULL, NULL } };
+static const control_required_t rds_network_required[] = { { "pi", "[0-9A-Fa-f]{4}" }, { NULL, NULL } };
+
 static const control_action_t rds_tx_actions[] = {
-	{ .name = "page", .help = "send a paging call, needs --rds-paging; the result is its number in the queue",
-	  .args = rds_page_args, .args_size = sizeof(rds_page_args_t), .run = rds_tx_page },
+	{ .name = "page", .help = "send a paging call, needs --rds-paging",
+	  .args = rds_page_args, .args_size = sizeof(rds_page_args_t), .required = rds_page_required, .result = page_result, .run = rds_tx_page },
 	{ .name = "marked_text", .help = "send a radio text and tell receivers which parts are title, artist ... (RadioText Plus)",
-	  .args = rds_marked_args, .args_size = sizeof(rds_marked_args_t), .run = rds_tx_marked_text },
+	  .args = rds_marked_args, .args_size = sizeof(rds_marked_args_t), .required = rds_marked_required, .run = rds_tx_marked_text },
 	{ .name = "network", .help = "tell receivers of another network (EON), or all of a known one anew",
-	  .args = rds_network_args, .args_size = sizeof(rds_network_args_t), .run = rds_tx_network },
+	  .args = rds_network_args, .args_size = sizeof(rds_network_args_t), .required = rds_network_required, .run = rds_tx_network },
 	{ .name = "network_ta", .help = "a traffic announcement of another network starts or ends: receivers may switch to it",
-	  .args = rds_network_ta_args, .args_size = sizeof(rds_network_args_t), .run = rds_tx_network_ta },
+	  .args = rds_network_ta_args, .args_size = sizeof(rds_network_args_t), .required = rds_network_required, .run = rds_tx_network_ta },
 	{ .name = "network_remove", .help = "tell no more of another network",
-	  .args = rds_network_pi_args, .args_size = sizeof(rds_network_args_t), .run = rds_tx_network_remove },
+	  .args = rds_network_pi_args, .args_size = sizeof(rds_network_args_t), .required = rds_network_required, .run = rds_tx_network_remove },
 	{ .name = NULL }
 };
 

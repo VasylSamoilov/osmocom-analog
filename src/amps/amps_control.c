@@ -216,14 +216,6 @@ static const setting_t burst_args[] = {
 	{ .name = NULL }
 };
 
-static int check_number(const char *number, char *why, size_t len)
-{
-	if (strlen(number) == 10 && strspn(number, "0123456789") == 10)
-		return 0;
-	snprintf(why, len, "to is the number of a phone, 10 digits");
-	return -EINVAL;
-}
-
 /* The answer for a result of the functions in amps.c; when: the state in which a phone takes the order */
 static int order_result(int rc, const char *when, char *why, size_t len)
 {
@@ -250,8 +242,6 @@ static int run_name(void UNUSED *obj, const void *args, json_out_t UNUSED *resul
 { \
 	const order_args_t *a = args; \
 \
-	if (check_number(a->to, why, len) < 0) \
-		return -EINVAL; \
 	return order_result(call, when, why, len); \
 }
 
@@ -279,8 +269,6 @@ static int run_flash(void UNUSED *obj, const void *args, json_out_t UNUSED *resu
 	const order_args_t *a = args;
 	const char *s;
 
-	if (check_number(a->to, why, len) < 0)
-		return -EINVAL;
 	for (s = a->text; *s >= ' ' && *s <= '~'; s++)
 		;
 	if (*s || s == a->text) {
@@ -295,8 +283,6 @@ static int run_handoff(void UNUSED *obj, const void *args, json_out_t UNUSED *re
 	const order_args_t *a = args;
 	int rc;
 
-	if (check_number(a->to, why, len) < 0)
-		return -EINVAL;
 	rc = amps_handoff(a->to, a->channel);
 	if (rc == -CAUSE_INVALNUMBER) {
 		snprintf(why, len, "the call is on channel %d", a->channel);
@@ -317,8 +303,6 @@ static int run_retry(void UNUSED *obj, const void *args, json_out_t UNUSED *resu
 	char *end;
 	long v;
 
-	if (check_number(a->to, why, len) < 0)
-		return -EINVAL;
 	do {
 		v = strtol(s, &end, 10);
 		if (end == s || (*end && *end != ',') || v < 1 || v > 127 || n == 6) {
@@ -338,8 +322,6 @@ static int run_charge(int (*order)(const char *number, const char *digits), int 
 	size_t n;
 	int i;
 
-	if (check_number(a->to, why, len) < 0)
-		return -EINVAL;
 	for (i = 1; ; i++) {
 		n = strspn(s, "0123456789");
 		s += n;
@@ -378,16 +360,24 @@ static int run_burst(void UNUSED *obj, const void *args, json_out_t UNUSED *resu
 {
 	const order_args_t *a = args;
 
-	if (check_number(a->to, why, len) < 0)
-		return -EINVAL;
 	if (amps_flash_test_burst(a->to, a->seconds) == 0)
 		return 0;
 	snprintf(why, len, "only in a call, and with the flash test on (--flash-test or flash_test)");
 	return -EBUSY;
 }
 
+/* what the actions cannot do without */
+#define PHONE	{ "to", "[0-9]{10}" }
+static const control_required_t phone_required[] = { PHONE, { NULL, NULL } };
+static const control_required_t text_required[] = { PHONE, { "text", NULL }, { NULL, NULL } };
+static const control_required_t positions_required[] = { PHONE, { "positions", "[0-9]{1,3}(,[0-9]{1,3}){0,5}" }, { NULL, NULL } };
+static const control_required_t digits_required[] = { PHONE, { "digits", "[0-9]{1,4}(,[0-9]{1,4}){0,7}" }, { NULL, NULL } };
+static const control_required_t delays_required[] = { { "delays", NULL }, { NULL, NULL } };
+
 #define ACTION(action_name, table, function, action_help) \
-	{ .name = action_name, .args = table, .args_size = sizeof(order_args_t), .run = function, .help = action_help }
+	ACTION_OF(action_name, table, phone_required, function, action_help)
+#define ACTION_OF(action_name, table, required_args, function, action_help) \
+	{ .name = action_name, .args = table, .args_size = sizeof(order_args_t), .required = required_args, .run = function, .help = action_help }
 
 static const control_action_t order_actions[] = {
 	ACTION("alert", phone_args, run_alert, "a phone in a call rings"),
@@ -399,9 +389,9 @@ static const control_action_t order_actions[] = {
 	ACTION("audit", phone_args, run_audit, "ask whether a phone is there"),
 	ACTION("power", power_args, run_power, "output power of a phone"),
 	ACTION("handoff", handoff_args, run_handoff, "the call of a phone goes on on another voice channel"),
-	ACTION("retry", retry_args, run_retry, "a phone that makes a call tries it on other control channels"),
+	ACTION_OF("retry", retry_args, positions_required, run_retry, "a phone that makes a call tries it on other control channels"),
 	ACTION("rescan", phone_args, run_rescan, "the same, with the control channels of this network"),
-	ACTION("flash", flash_args, run_flash, "a text to a phone (flash with info)"),
+	ACTION_OF("flash", flash_args, text_required, run_flash, "a text to a phone (flash with info)"),
 	ACTION("called_address", phone_args, run_called_address, "a phone sends the digits dialled in its call; it answers within 10 s of a flash"),
 	ACTION("maintenance", phone_args, run_maintenance, "a phone in a call waits for its user's answer, without ringing"),
 	ACTION("silent_page", phone_args, run_silent_page, "try a voice channel with an idle phone: page, maintenance, release"),
@@ -419,11 +409,11 @@ static const control_action_t mwi_actions[] = {
 
 static const control_action_t test_actions[] = {
 	ACTION("disable_dtmf", phone_args, run_disable_dtmf, "a phone in a call sends no tones for its keys; part of authentication, which this network does not have"),
-	ACTION("flash_rate", digits_args, run_flash_rate, "charging rate with a flash; how phones show it is not known"),
-	ACTION("flash_total", digits_args, run_flash_total, "total charge with a flash"),
-	ACTION("alert_rate", digits_args, run_alert_rate, "charging rate with an alert, the phone rings"),
-	ACTION("alert_total", digits_args, run_alert_total, "total charge with an alert, the phone rings"),
-	ACTION("flash_test", flash_test_args, run_flash_test, "when the dialled digits are asked for after a flash"),
+	ACTION_OF("flash_rate", digits_args, digits_required, run_flash_rate, "charging rate with a flash; how phones show it is not known"),
+	ACTION_OF("flash_total", digits_args, digits_required, run_flash_total, "total charge with a flash"),
+	ACTION_OF("alert_rate", digits_args, digits_required, run_alert_rate, "charging rate with an alert, the phone rings"),
+	ACTION_OF("alert_total", digits_args, digits_required, run_alert_total, "total charge with an alert, the phone rings"),
+	ACTION_OF("flash_test", flash_test_args, delays_required, run_flash_test, "when the dialled digits are asked for after a flash"),
 	ACTION("order_burst", burst_args, run_burst, "audit orders without a gap"),
 	{ .name = NULL }
 };

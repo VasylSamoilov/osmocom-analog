@@ -242,6 +242,18 @@ void pager_charset_list_protocol(const char *protocol)
 	}
 }
 
+void pager_charset_names(const char *protocol, const char **names, int size)
+{
+	const struct pager_charset *cs;
+	char key[256];
+	int i;
+
+	for (i = 0; !names[i] && i < size - 1 && (cs = pager_charset_protocol_entry(protocol, i)); i++) {
+		snprintf(key, sizeof(key), "%s-%s-%s", cs->vendor, cs->model, cs->charset);
+		names[i] = strdup(key);
+	}
+}
+
 const struct pager_charset *pager_charset_protocol_entry(const char *protocol, int n)
 {
 	int i;

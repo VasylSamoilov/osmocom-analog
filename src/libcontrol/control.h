@@ -50,11 +50,19 @@ typedef struct control_field {
 	int			ticks;		/* it counts time: read with get and in snapshots, not told as a change */
 } control_field_t;
 
+/* A SETTING_STRING among the arguments that an action cannot do without */
+typedef struct control_required {
+	const char		*arg;
+	const char		*pattern;	/* extended regular expression for the whole text, NULL: any text but an empty one */
+} control_required_t;
+
 /* Something a program does once */
 typedef struct control_action {
 	const char		*name, *help;
 	const setting_t		*args;		/* NULL: none; one that is not given has its default */
 	size_t			args_size;	/* of the struct the table describes */
+	const control_required_t *required;	/* the action is refused without them, the table ends with .arg NULL; NULL: none */
+	const control_field_t	*result;	/* the members that run() writes to the result, only for list; NULL: none */
 	/* 0 or -errno with the reason in why; members of the result may be written to result */
 	int			(*run)(void *obj, const void *args, json_out_t *result, char *why, size_t len);
 } control_action_t;

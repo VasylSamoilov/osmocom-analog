@@ -52,7 +52,7 @@ typedef struct setting {
 	enum setting_type type;
 	size_t		offset;		/* in the config struct */
 	double		def, min, max;	/* min == max: no range */
-	const char *const *choices;	/* SETTING_ENUM: the names, NULL terminated */
+	const char *const *choices;	/* SETTING_ENUM: the names, NULL terminated; SETTING_STRING: NULL or what it can be, beside empty */
 	int		(*valid)(double v);	/* optional: also in range (e.g. a list of values) */
 	enum setting_range range;
 	enum setting_apply apply;

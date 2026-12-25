@@ -891,6 +891,7 @@ typedef struct page_args {
 } page_args_t;
 
 static const char *const polarity_choices[] = { "default", "normal", "inverted", NULL };
+static const char *charset_choices[64];
 static const char *const speed_choices[] = { "default", "512", "1200", "2400", NULL };
 
 #define ARG(member)	.name = #member, .offset = offsetof(page_args_t, member)
@@ -899,7 +900,7 @@ static const setting_t page_args[] = {
 	{ ARG(to), .type = SETTING_STRING, .max = 16, .help = "RIC and an optional function, 1234567B" },
 	{ ARG(type), .type = SETTING_ENUM, .choices = pocsag_msg_type_names, .help = "auto: from the text" },
 	{ ARG(text), .type = SETTING_STRING, .max = 4096, .help = "UTF-8, control characters also as <LF>" },
-	{ ARG(charset), .type = SETTING_STRING, .max = 64, .help = "codepage of the text (--charset list), empty: that of the program" },
+	{ ARG(charset), .type = SETTING_STRING, .max = 64, .choices = charset_choices, .help = "codepage of the text (--charset list), empty: that of the program" },
 	{ ARG(repeat), .type = SETTING_INT, .min = 0, .max = 10, .range = SETTING_REFUSE, .help = "transmissions after the first one" },
 	{ ARG(interval), .type = SETTING_DOUBLE, .def = 10, .min = 0.1, .max = 86400, .range = SETTING_REFUSE, .unit = "s", .help = "between transmissions" },
 	{ ARG(delay), .type = SETTING_DOUBLE, .min = 0, .max = 86400 * 7, .range = SETTING_REFUSE, .unit = "s", .help = "before the first one" },
@@ -966,12 +967,19 @@ static int cancel_page(void *obj, char *why, size_t len)
 	return 0;
 }
 
+static const control_required_t page_required[] = { { "to", "[0-9]+[A-Da-d]?" }, { NULL, NULL } };
+
 static const control_action_t page_actions[] = {
-	{ .name = "page", .help = "send a message; the result is its number in the queue", .args = page_args, .args_size = sizeof(page_args_t), .run = run_page },
+	{ .name = "page", .help = "send a message", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = page_result, .run = run_page },
 	{ .name = NULL }
 };
 
-const pages_ops_t pocsag_pages = { .actions = page_actions, .get = get_page, .cancel = cancel_page };
+static void complete_choices(void)
+{
+	pager_charset_names("pocsag", charset_choices, sizeof(charset_choices) / sizeof(charset_choices[0]));
+}
+
+const pages_ops_t pocsag_pages = { .actions = page_actions, .open = complete_choices, .get = get_page, .cancel = cancel_page };
 
 void call_down_clock(void)
 {

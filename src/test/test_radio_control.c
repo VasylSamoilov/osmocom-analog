@@ -688,7 +688,7 @@ static void test_paging(void)
 	station_arg = rx.rds_app.paging_callback_arg;
 	rds_rx_app_set_paging_callback(&rx.rds_app, received, NULL);
 	on_air(2.0, 0.0);
-	check(strstr(page("\"to\":\"200078\",\"text\":\"R\303\244dio $1 <0x41>\",\"repeat\":1,\"interval\":2"), "\"result\":{\"msg\":1}") != NULL, "a text is taken");
+	check(strstr(page("\"to\":\"200078\",\"text\":\"R\303\244dio $1 <0x41>\",\"repeat\":1,\"interval\":2.5"), "\"result\":{\"msg\":1}") != NULL, "a text is taken");
 	check(!strcmp(get("tx/ch0/rds/queue/1.to"), "\"200078\"") && !strcmp(get("tx/ch0/rds/queue/1.type"), "\"ALPHA\"")
 	   && !strcmp(get("tx/ch0/rds/queue/1.state"), "\"sending\"") && !strcmp(get("tx/ch0/rds/queue/1.repeat"), "1"), "and is sent at once");
 	check(refused(run("tx/ch0/rds/queue/1.cancel", ""), "EBUSY"), "while it is sent it cannot be cancelled");

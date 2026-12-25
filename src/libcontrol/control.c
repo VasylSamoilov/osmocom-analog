@@ -5,6 +5,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <regex.h>
 #include <limits.h>
 #include <math.h>
 #include <time.h>
@@ -610,12 +611,24 @@ static const char *apply_name(enum setting_apply apply)
 	return names[apply];
 }
 
-/* c: the component of the setting, NULL: it is an argument of an action */
-static void list_setting(json_out_t *out, const control_component_t *c, const setting_t *s)
+static const control_required_t *required_arg(const control_action_t *a, const char *name)
+{
+	const control_required_t *r;
+
+	for (r = a->required; r && r->arg; r++) {
+		if (!strcmp(r->arg, name))
+			return r;
+	}
+	return NULL;
+}
+
+/* A setting of c, or an argument of a, the other one is NULL */
+static void list_setting(json_out_t *out, const control_component_t *c, const control_action_t *a, const setting_t *s)
 {
 	static const char *const types[] = { "bool", "int", "octal", "double", "enum", "string" };
 	static const char *const ranges[] = { "refuse", "clamp", "warn" };
 	control_limits_t device = { .min = NAN, .max = NAN };
+	const control_required_t *required = a ? required_arg(a, s->name) : NULL;
 	double min = s->min, max = s->max;
 	int i;
 
@@ -631,17 +644,16 @@ static void list_setting(json_out_t *out, const control_component_t *c, const se
 	json_string(out, "type", types[s->type]);
 	if (s->unit)
 		json_string(out, "unit", s->unit + strspn(s->unit, " "));
+	if (required) {
+		json_bool(out, "required", 1);
+		if (required->pattern)
+			json_string(out, "pattern", required->pattern);
+	}
 	if (s->type == SETTING_STRING) {
 		json_string(out, "default", s->def_text ? s->def_text : "");
 		json_integer(out, "length", (long long)s->max - 1);
-		if (device.choices[0])
-			json_text(out, "choices", device.choices);
 	} else if (s->type == SETTING_ENUM) {
 		json_string(out, "default", choice(s->choices, (int)s->def));
-		json_open(out, "choices", '[');
-		for (i = 0; s->choices[i]; i++)
-			json_string(out, NULL, s->choices[i]);
-		json_close(out, ']');
 	} else if (s->type == SETTING_BOOL) {
 		json_bool(out, "default", s->def != 0.0);
 	} else {
@@ -651,6 +663,14 @@ static void list_setting(json_out_t *out, const control_component_t *c, const se
 			json_number(out, "max", max);
 			json_string(out, "range", ranges[s->range]);
 		}
+	}
+	if (device.choices[0]) {
+		json_text(out, "choices", device.choices);
+	} else if (s->choices && s->choices[0]) {
+		json_open(out, "choices", '[');
+		for (i = 0; s->choices[i]; i++)
+			json_string(out, NULL, s->choices[i]);
+		json_close(out, ']');
 	}
 	if (c)
 		json_string(out, "apply", apply_name(apply_class(c, s)));
@@ -701,7 +721,7 @@ static void list_component(json_out_t *out, const control_component_t *c)
 	if (c->settings) {
 		json_open(out, "settings", '[');
 		for (s = c->settings; s->name; s++)
-			list_setting(out, c, s);
+			list_setting(out, c, NULL, s);
 		json_close(out, ']');
 	}
 	if (c->status) {
@@ -719,8 +739,14 @@ static void list_component(json_out_t *out, const control_component_t *c)
 				json_string(out, "help", a->help);
 			json_open(out, "args", '[');
 			for (s = a->args; s && s->name; s++)
-				list_setting(out, NULL, s);
+				list_setting(out, NULL, a, s);
 			json_close(out, ']');
+			if (a->result) {
+				json_open(out, "result", '[');
+				for (f = a->result; f->name; f++)
+					list_field(out, f);
+				json_close(out, ']');
+			}
 			json_close(out, '}');
 		}
 		json_close(out, ']');
@@ -952,6 +978,40 @@ static void do_set(json_out_t *out, const json_node_t *request, const char *addr
 	free(new);
 }
 
+/* Whether the arguments in data have what the action needs; 0 or -EINVAL with the reason in why */
+static int check_required(const control_action_t *a, const char *data, char *why, size_t len)
+{
+	const control_required_t *r;
+	const setting_t *s;
+	const char *text;
+	char pattern[128];
+	regex_t regex;
+	int rc;
+
+	for (r = a->required; r && r->arg; r++) {
+		s = setting_find(a->args, r->arg);
+		if (!s || s->type != SETTING_STRING)
+			continue;
+		text = data + s->offset;
+		if (!text[0]) {
+			snprintf(why, len, "%s is missing%s%s", s->name, s->help ? ": " : "", s->help ? s->help : "");
+			return -EINVAL;
+		}
+		if (!r->pattern)
+			continue;
+		snprintf(pattern, sizeof(pattern), "^(%s)$", r->pattern);
+		if (regcomp(&regex, pattern, REG_EXTENDED | REG_NOSUB))
+			continue;
+		rc = regexec(&regex, text, 0, NULL, 0);
+		regfree(&regex);
+		if (rc) {
+			snprintf(why, len, "%s: '%.60s' is not %s", s->name, text, s->help ? s->help : r->pattern);
+			return -EINVAL;
+		}
+	}
+	return 0;
+}
+
 static void do_action(json_out_t *out, const json_node_t *request, const char *addr)
 {
 	const json_node_t *args = json_get(request, "args"), *v;
@@ -994,6 +1054,8 @@ static void do_action(json_out_t *out, const json_node_t *request, const char *a
 		}
 	}
 	json_open(&result, NULL, '{');
+	if (rc == 0)
+		rc = check_required(a, data, why, sizeof(why));
 	if (rc == 0)
 		rc = a->run(c->obj, data, &result, why, sizeof(why));
 	if (rc < 0) {

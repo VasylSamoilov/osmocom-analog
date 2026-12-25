@@ -1658,7 +1658,7 @@ static void test_control_socket(void)
 	CHECK(REFUSED(order(".flash", ",\"text\":\"\""), "EINVAL") && REFUSED(order(".flash", ",\"text\":\"1234567890123456789012345678901234\""), "\"ok\":false")
 	   && REFUSED(order(".power", ",\"level\":8"), "ERANGE") && REFUSED(order(".retry", ",\"positions\":\"1,128\""), "EINVAL")
 	   && REFUSED(order("/test.flash_total", ",\"digits\":\"1,2,3,4,5\""), "EINVAL")
-	   && REFUSED(ask("{\"op\":\"do\",\"addr\":\"amps.alert\",\"args\":{\"to\":\"123\"}}"), "EINVAL") && trans->state == TRANS_CALL,
+	   && REFUSED(ask("{\"op\":\"do\",\"addr\":\"amps.alert\",\"args\":{\"to\":\"123\"}}"), "to: '123' is not the phone, 10 digits") && trans->state == TRANS_CALL,
 		"wrong arguments: refused, nothing sent");
 	CHECK(REFUSED(order(".abbreviated_alert", ""), "when idle") && REFUSED(order(".reorder", ""), "EBUSY")
 	   && REFUSED(order(".handoff", ",\"channel\":356"), "EINVAL") && REFUSED(order(".handoff", ",\"channel\":999"), "EBUSY")

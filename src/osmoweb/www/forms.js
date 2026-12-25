@@ -26,7 +26,7 @@ function showValue(value, meta) {
 function inputFor(meta) {
 	if (meta.type === 'bool') return el('input', { type: 'checkbox' });
 	if (meta.choices) return el('select', {}, (meta.type === 'enum' ? [] : ['']).concat(meta.choices).map(c => el('option', { value: c }, c || 'default')));
-	return el('input', { type: 'text', class: (meta.type === 'string') ? '' : 'narrow', maxlength: meta.length || null });
+	return el('input', { type: 'text', class: (meta.type === 'string') ? '' : 'narrow', maxlength: meta.length || null, required: meta.required || null, pattern: meta.pattern || null });
 }
 
 function inputGet(input, meta) {
@@ -87,7 +87,8 @@ function componentPanel(name, path, names) {
 		const inputs = (meta.args || []).map(a => ({ meta: a, input: inputFor(a) }));
 		const result = el('td', { class: 'answer' });
 		const run = () => {
-			const args = {};
+			const args = {}, wrong = inputs.find(i => i.input.checkValidity && !i.input.checkValidity());
+			if (wrong) { wrong.input.reportValidity(); return; }
 			for (const i of inputs) {
 				const v = inputGet(i.input, i.meta);
 				if (v !== null && v !== '' && v !== i.meta.default) args[i.meta.name] = v;
@@ -96,7 +97,7 @@ function componentPanel(name, path, names) {
 		};
 		for (const i of inputs) inputSet(i.input, i.meta, i.meta.default);
 		return { tr: el('tr', {}, el('td', { class: 'name' }, el('button', { onclick: run, title: meta.help || '' }, meta.name)),
-			el('td', {}, el('div', { class: 'row' }, inputs.map(i => el('label', { title: i.meta.help || '' }, i.meta.name + (i.meta.unit ? ' (' + i.meta.unit + ')' : ''), i.input)))),
+			el('td', {}, el('div', { class: 'row' }, inputs.map(i => el('label', { title: i.meta.help || '' }, i.meta.name + (i.meta.required ? ' *' : '') + (i.meta.unit ? ' (' + i.meta.unit + ')' : ''), i.input)))),
 			el('td', { class: 'help' }, meta.help || ''), result) };
 	}
 

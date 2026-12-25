@@ -113,6 +113,9 @@ int main(void)
 
 	check(strstr(page("\"to\":\"1234567\",\"text\":\"x\""), "ENODEV") != NULL, "refused without a transmitter");
 	pocsag.tx = 1;
+	check(strstr(page("\"text\":\"x\""), "to is missing") && strstr(page("\"to\":\"12-34\",\"text\":\"x\""), "to: '12-34' is not"), "a pager is required");
+	check(strstr(ask("{\"op\":\"list\",\"addr\":\"pocsag\"}"), "{\"name\":\"to\",\"type\":\"string\",\"required\":true,\"pattern\":\"[0-9]+[A-Da-d]?\",") && strstr(answer, "\"generic-generic-latin-german\"")
+	   && strstr(answer, "\"result\":[{\"name\":\"msg\",\"type\":\"int\""), "list tells it, the codepages and the result");
 	check(strstr(page("\"to\":\"1234567B\",\"text\":\"Two\\nlines, \\\"quoted\\\"\",\"repeat\":1,\"interval\":60"), "\"result\":{\"msg\":1}") != NULL, "a message is taken");
 	msg = queued(1234567);
 	check(msg && msg->function == POCSAG_FUNCTION_B && msg->msg_type == POCSAG_MSG_TYPE_ALPHA && msg->speed == 1200 && msg->polarity == -1.0

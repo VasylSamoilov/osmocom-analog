@@ -127,8 +127,15 @@ static int send_page(void *obj, const void *args, json_out_t *result, char *why,
 	return 0;
 }
 
+static const control_required_t call_required[] = { { "text", "[0-9]{3}|0x[0-9a-f]+" }, { NULL, NULL } };
+static const control_field_t call_result[] = {
+	{ .name = "number", .type = CONTROL_INT, .help = "of the call" },
+	{ .name = NULL }
+};
+
 static const control_action_t actions[] = {
 	{ .name = "page", .args = page_args, .args_size = sizeof(page_t), .run = send_page },
+	{ .name = "call", .args = page_args, .args_size = sizeof(page_t), .required = call_required, .result = call_result, .run = send_page },
 	{ .name = NULL }
 };
 
@@ -424,6 +431,14 @@ static void test_operations(int fd)
 	check(last_page.ric == 1234 && !strcmp(last_page.text, "hi"), "the action has its arguments");
 	expect(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.page\"}", "{\"ok\":false,\"error\":\"EINVAL\",\"reason\":\"an empty page\"}");
 	check(last_page.ric == 8, "an argument that is not given has its default");
+	expect(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.call\",\"args\":{\"ric\":9}}", "{\"ok\":false,\"error\":\"EINVAL\",\"reason\":\"text is missing\"}");
+	check(strstr(ask(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.call\",\"args\":{\"text\":\"1234\"}}"), "text: '1234' is not ") && strstr(ask(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.call\",\"args\":{\"text\":\"x123\"}}"), "EINVAL")
+	   && last_page.ric == 8, "a required argument of another form is refused before the action runs");
+	check(strstr(ask(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.call\",\"args\":{\"text\":\"123\"}}"), "\"ok\":true") && !strcmp(last_page.text, "123")
+	   && strstr(ask(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.call\",\"args\":{\"text\":\"0x1f\"}}"), "\"ok\":true"), "each form of the pattern is taken");
+	got = ask(fd, "{\"op\":\"list\",\"addr\":\"sdr/rx\"}");
+	check(strstr(got, "{\"name\":\"text\",\"type\":\"string\",\"required\":true,\"pattern\":\"[0-9]{3}|0x[0-9a-f]+\",") && count(got, "\"required\":true") == 1
+	   && strstr(got, "\"result\":[{\"name\":\"number\",\"type\":\"int\",\"help\":\"of the call\"}]"), "list tells what is required and the members of the result");
 	expect(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.page\",\"args\":{\"x\":1}}", "{\"ok\":false,\"error\":\"EINVAL\",\"reason\":\"'x': no such argument\"}");
 	expect(fd, "{\"op\":\"do\",\"addr\":\"sdr/rx.gain\"}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"nothing at 'sdr/rx.gain'\"}");
 

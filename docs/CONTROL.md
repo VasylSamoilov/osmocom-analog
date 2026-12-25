@@ -196,7 +196,11 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 
 The arguments of `page`: `to` (the pager), `type` and `text` (UTF-8; a character also by its code as
 `<0xNN>`, with POCSAG also by its name as `<LF>`); what else a system has shows
-`osmo-ctl <pager> list <pager>`:
+`osmo-ctl <pager> list <pager>`. An argument that is marked `required` there must be given, in the form of
+its `pattern` (an extended regular expression for the whole text) if it has one; without it an action is
+refused with `EINVAL`. `result` lists the members of an action's result, for a message `msg`, its number in
+the queue. `priority` has the same words in every system: `default`, `low`, `normal` and `high`; FLEX and
+Golay have only messages with and without priority, `default` and `low` are `normal` there:
 - POCSAG: `charset`, `repeat` (transmissions after the first one), `interval` and `delay` in seconds,
   `polarity`, `speed`
 - Golay: `priority`, `polarity`

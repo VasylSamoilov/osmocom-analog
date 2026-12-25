@@ -947,7 +947,7 @@ static uint8_t rds_paging_build_ctrl(const rds_paging_msg_t *msg)
 
 static rds_paging_msg_t *rds_paging_msg_alloc(enum rds_paging_msg_type type,
 					       uint32_t address, const char *data,
-					       int data_len, int repeats, int interval)
+					       int data_len, int repeats, double interval)
 {
 	rds_paging_msg_t *msg = calloc(1, sizeof(*msg));
 	if (!msg)
@@ -1272,7 +1272,7 @@ static int rds_paging_queue_scan(rds_paging_queue_t *q, int on_air)
 		rds_paging_msg_t *m;
 
 		for (m = q->queue_head; m; m = m->next)
-			if (m->next_send_time <= get_time_t() &&
+			if (m->next_send_time <= get_time() &&
 			    q->ops.fits(q->ops.arg, m->address, m->ngroups ? m->ngroups : groups, NULL))
 				eligible++;
 	}
@@ -1434,7 +1434,7 @@ static void rds_paging_sent(rds_encoder_t *rds, int complete)
 static rds_paging_msg_t *rds_paging_queue_take(rds_paging_queue_t *q)
 {
 	rds_paging_msg_t *msg = q->queue_head;
-	time_t now = get_time_t();
+	double now = get_time();
 
 	if (!msg)
 		return NULL;
@@ -1539,7 +1539,7 @@ static void rds_paging_queue_done(rds_paging_queue_t *q, rds_paging_msg_t *msg)
 		/* Re-enqueue for retransmission */
 		msg->repeats_left--;
 		msg->is_repeat = 1;  /* R=1 for subsequent transmissions */
-		msg->next_send_time = get_time_t() + msg->repeat_interval;
+		msg->next_send_time = get_time() + msg->repeat_interval;
 		rds_paging_enqueue(q, msg);
 	} else {
 		rds_paging_msg_free(msg);
@@ -1647,7 +1647,8 @@ int rds_tx_app_page(rds_tx_app_t *app, const rds_page_t *page, char *why, size_t
 {
 	enum rds_paging_msg_type type = page->type;
 	const char *text = (type != RDS_PAGING_TONE && page->text) ? page->text : "";
-	int len = strlen(text), ni = page->ni, sends = page->sends, interval = page->interval;
+	int len = strlen(text), ni = page->ni, sends = page->sends;
+	double interval = page->interval;
 	uint16_t country_code = page->country_code;
 	uint8_t opc = page->opc;
 	rds_paging_queue_t *q = &app->paging_queue;
@@ -1795,7 +1796,7 @@ static void rds_get_page(const void *obj, page_info_t *info)
 		info->state = (msg->app->enc && msg->app->enc->paging.off_air) ? PAGE_NO_CARRIER : PAGE_WAITING;
 	info->sent = msg->sends_total - msg->repeats_left - 1;
 	info->repeat = msg->sends_total - 1;
-	if (msg->next_send_time > get_time_t())
+	if (msg->next_send_time > get_time())
 		info->due_at = msg->next_send_time;
 }
 

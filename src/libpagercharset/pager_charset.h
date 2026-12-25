@@ -105,6 +105,10 @@ const struct pager_charset *pager_charset_lookup(const char *protocol, const cha
 /* Print the "vendor-model-charset" keys of the codepages of a protocol. */
 void pager_charset_list_protocol(const char *protocol);
 
+/* The keys of a protocol's charsets ("vendor-model-charset"), NULL terminated, at most size - 1 of them.
+ * They are allocated once: names that are there already stay. */
+void pager_charset_names(const char *protocol, const char **names, int size);
+
 /* The i-th codepage of a protocol (0, 1, ...), NULL past the last. */
 const struct pager_charset *pager_charset_protocol_entry(const char *protocol, int i);
 

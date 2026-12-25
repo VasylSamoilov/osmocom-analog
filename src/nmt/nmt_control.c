@@ -15,13 +15,7 @@
 #define TO(args_type) \
 	{ .name = "to", .type = SETTING_STRING, .offset = offsetof(args_type, to), .max = 8, .range = SETTING_REFUSE, .help = "the phone, 7 digits" }
 
-static int check_number(const char *number, char *why, size_t len)
-{
-	if (strlen(number) == 7 && strspn(number, "0123456789") == 7)
-		return 0;
-	snprintf(why, len, "to is the number of a phone, 7 digits");
-	return -EINVAL;
-}
+static const control_required_t phone_required[] = { { "to", "[0-9]{7}" }, { NULL, NULL } };
 
 /*
  * nmt: orders
@@ -50,8 +44,6 @@ static int run_move(void UNUSED *obj, const void *args, json_out_t UNUSED *resul
 {
 	const order_args_t *a = args;
 
-	if (check_number(a->to, why, len) < 0)
-		return -EINVAL;
 	return nmt_move(a->to, a->channel, why, len);
 }
 
@@ -59,14 +51,12 @@ static int run_power(void UNUSED *obj, const void *args, json_out_t UNUSED *resu
 {
 	const order_args_t *a = args;
 
-	if (check_number(a->to, why, len) < 0)
-		return -EINVAL;
 	return nmt_power(a->to, a->level, why, len);
 }
 
 static const control_action_t order_actions[] = {
-	{ .name = "move", .help = "the call of a phone goes on on another traffic channel", .args = move_args, .args_size = sizeof(order_args_t), .run = run_move },
-	{ .name = "power", .help = "output power of a phone in a call", .args = power_args, .args_size = sizeof(order_args_t), .run = run_power },
+	{ .name = "move", .help = "the call of a phone goes on on another traffic channel", .args = move_args, .args_size = sizeof(order_args_t), .required = phone_required, .run = run_move },
+	{ .name = "power", .help = "output power of a phone in a call", .args = power_args, .args_size = sizeof(order_args_t), .required = phone_required, .run = run_power },
 	{ .name = NULL }
 };
 
@@ -97,8 +87,6 @@ static int run_mwi_set(void UNUSED *obj, const void *args, json_out_t UNUSED *re
 	const mwi_args_t *a = args;
 	uint8_t flags = a->sms | a->voice << 1 | a->fax << 2 | a->email << 3 | a->data << 4;
 
-	if (check_number(a->to, why, len) < 0)
-		return -EINVAL;
 	if (!flags) {
 		snprintf(why, len, "no indicator is given; the network can only set them, the phone resets them");
 		return -EINVAL;
@@ -107,7 +95,7 @@ static int run_mwi_set(void UNUSED *obj, const void *args, json_out_t UNUSED *re
 }
 
 static const control_action_t mwi_actions[] = {
-	{ .name = "set", .help = "set indicators of a phone, at once or in its call", .args = mwi_args, .args_size = sizeof(mwi_args_t), .run = run_mwi_set },
+	{ .name = "set", .help = "set indicators of a phone, at once or in its call", .args = mwi_args, .args_size = sizeof(mwi_args_t), .required = phone_required, .run = run_mwi_set },
 	{ .name = NULL }
 };
 

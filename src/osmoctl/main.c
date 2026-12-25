@@ -312,7 +312,11 @@ static void print_item(const char *path, const json_node_t *n, int setting)
 		printf(": ");
 		print_value(v);
 	}
-	if (setting && json_get(n, "default"))
+	if (json_get(n, "pattern"))
+		printf(", %s", text_of(n, "pattern"));
+	if (json_get(n, "required"))
+		printf(", required");
+	else if (setting && json_get(n, "default"))
 		printf(", default = %s", text_of(n, "default"));
 	if (json_get(n, "apply") && strcmp(text_of(n, "apply"), "live"))
 		printf(", %s", text_of(n, "apply"));
@@ -355,6 +359,10 @@ static void print_list(const json_node_t *answer)
 			for (a = json_get(n, "args") ? json_get(n, "args")->child : NULL; a; a = a->next) {
 				printf("    ");
 				print_item("", a, 1);
+			}
+			for (a = json_get(n, "result") ? json_get(n, "result")->child : NULL; a; a = a->next) {
+				printf("    result");
+				print_item("", a, 0);
 			}
 		}
 		if ((part = json_get(c, "events")))

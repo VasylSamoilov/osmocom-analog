@@ -192,6 +192,7 @@ static void test_indicators(void)
 
 	printf("Message waiting indicators\n");
 	CHECK(strstr(run("nmt/mwi.set", "\"to\":\"5123456\""), "EINVAL"), "none given: refused, they cannot be reset");
+	CHECK(strstr(run("nmt/mwi.set", "\"voice\":true"), "to is missing") != NULL, "a phone is required");
 	CHECK(strstr(run("nmt/mwi.set", "\"to\":\"512345\",\"voice\":true"), "EINVAL")
 	   && strstr(run("nmt/mwi.set", "\"to\":\"51x3456\",\"voice\":true"), "EINVAL"), "not a number of 7 digits: refused");
 	CHECK(ok(run("nmt/mwi.set", "\"to\":\"5123456\",\"voice\":true,\"data\":true")), "voice mail and data");

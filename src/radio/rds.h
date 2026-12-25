@@ -1563,8 +1563,8 @@ typedef struct rds_paging_msg {
 	int		data_len;	/* Length of message data */
 	int		repeats_left;	/* Remaining retransmissions */
 	int		sends_total;	/* sends of the call, the first one too */
-	int		repeat_interval;/* Seconds between retransmissions */
-	time_t		next_send_time;	/* Earliest time for next transmission */
+	double		repeat_interval;/* Seconds between retransmissions */
+	double		next_send_time;	/* Earliest time for next transmission, s since 1970 */
 	/* Enhanced paging (EN 50067 M.3.5) */
 	uint8_t		tonetype;	/* E2-E0 for tone-only (0-7, default 0) */
 	uint8_t		ni;		/* NI: 0=national (default), 1=international */
@@ -3133,7 +3133,7 @@ typedef struct rds_page {
 	enum rds_paging_msg_type type;	/* NUM10 and NUM18: by the number of digits */
 	const char	*text;		/* digits, or characters in the code of the pager; not used with TONE */
 	int		sends;		/* transmissions, 1-15 */
-	int		interval;	/* s between them */
+	double		interval;	/* s between them */
 	uint8_t		tonetype;	/* 0-7 */
 	uint8_t		ni;		/* 1: international */
 	uint16_t	country_code;	/* E.212 MCC, 0: that of the encoder */

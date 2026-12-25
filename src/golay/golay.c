@@ -3685,7 +3685,6 @@ typedef struct page_args {
 
 /* in the order of enum gsc_msg_type */
 static const char *const type_choices[] = { "auto", "tone", "voice", "alpha", "numeric", NULL };
-static const char *const priority_choices[] = { "normal", "high", NULL };
 static const char *const polarity_choices[] = { "default", "normal", "inverted", NULL };
 
 #define ARG(member)	.name = #member, .offset = offsetof(page_args_t, member)
@@ -3694,7 +3693,7 @@ static const setting_t page_args[] = {
 	{ ARG(to), .type = SETTING_STRING, .max = 16, .help = "6 digits, / and the address number 1-4 (123456/1), or 7, 6 or 5 digits" },
 	{ ARG(type), .type = SETTING_ENUM, .choices = type_choices, .help = "auto: tone without a text, alpha with one" },
 	{ ARG(text), .type = SETTING_STRING, .max = 256, .help = "UTF-8, a code also as <0xNN>; the path of the audio file of a voice message" },
-	{ ARG(priority), .type = SETTING_ENUM, .choices = priority_choices, .help = "high: before the others" },
+	{ ARG(priority), .type = SETTING_ENUM, .choices = page_priority_names, .help = "high: before the others; there is no other: default and low are normal" },
 	{ ARG(polarity), .type = SETTING_ENUM, .choices = polarity_choices, .help = "default: that of the channel" },
 	{ .name = NULL }
 };
@@ -3714,7 +3713,7 @@ static int run_page(void __attribute__((unused)) *obj, const void *args, json_ou
 		snprintf(why, len, "address '%s' is not 123456/1, 7, 6 or 5 digits", a->to);
 		return -EINVAL;
 	}
-	rc = golay_page(address, a->type, a->text, a->priority, (a->polarity == 1) ? 1.0 : (a->polarity == 2) ? -1.0 : 0.0, why, len);
+	rc = golay_page(address, a->type, a->text, a->priority == PAGE_PRIORITY_HIGH, (a->polarity == 1) ? 1.0 : (a->polarity == 2) ? -1.0 : 0.0, why, len);
 	if (rc < 0)
 		return rc;
 	json_integer(result, "msg", rc);
@@ -3748,8 +3747,10 @@ static int cancel_page(void *obj, char __attribute__((unused)) *why, size_t __at
 	return 0;
 }
 
+static const control_required_t page_required[] = { { "to", "[0-9]{5,7}|[0-9]{6}/[1-4]" }, { NULL, NULL } };
+
 static const control_action_t page_actions[] = {
-	{ .name = "page", .help = "send a message; the result is its number in the queue", .args = page_args, .args_size = sizeof(page_args_t), .run = run_page },
+	{ .name = "page", .help = "send a message", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = page_result, .run = run_page },
 	{ .name = NULL }
 };
 
