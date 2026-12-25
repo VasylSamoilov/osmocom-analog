@@ -172,7 +172,7 @@ App.pages.radio = (() => {
 			stations = {};
 			shownFor = null;
 			main.append(
-				el('div', { class: 'row' }, el('label', {}, 'Program', select.node),
+				el('div', { class: 'row' }, labelled('Program', select.node),
 					el('button', { onclick: () => request(select.value(), { op: 'do', addr: 'config.save' }).then(a => showAnswer(saveResult, a)) }, 'Save the settings to the config file'), saveResult),
 				empty, stationsNode);
 		},

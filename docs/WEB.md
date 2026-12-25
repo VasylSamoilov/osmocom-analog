@@ -15,9 +15,9 @@ without it.
 
 | Page | What it is for |
 |---|---|
-| 1 Radios | the devices that are found, and those added by hand (UHD, RTL-SDR, SoapySDR, IQ file); name, sample rate, gains, antennas, ppm and more options of each, as the programs take them. An empty field leaves the choice to the device and the program. "Read the radio's limits" opens the radio for a moment; after it a gain is a number within the radio's range and an antenna one of its list. |
-| 2 Check | starts a receiver that only measures (`osmo-sdr-backend`) on a radio, or looks at the radio of a running program: spectrum, levels, counters, clock, DC; settings and actions of the `sdr` components; clock calibration with `recalibrate`, its result as a table (clock error in ppm, towers used, stored or not, each carrier measured). |
-| 3 Use | what runs on a radio, chosen by task: listen (FM broadcast radio with RDS, pager messages) or run (FM broadcast transmitter with RDS, a pager network). With "from the shared receiver" the program takes its samples from a running `osmo-sdr-backend` (the socket that it tells as `client.socket`, its sample rate) in place of a radio of its own. The command that is started is shown. |
+| 1 Radios | the devices that are found, and those added by hand (UHD, RTL-SDR, SoapySDR, Raspberry Pi GPIO, IQ file), each as a card: name, arguments, sample rate, clock correction, and gain and antenna for each direction, as the programs take them. An empty field leaves the choice to the device and the program. "Read the radio's limits" opens the radio for a moment; after it a gain is a number within the radio's range and an antenna one of its list. See "The settings of a radio". |
+| 2 Check | starts a receiver that only measures (`osmo-sdr-backend`) on a radio, or on two, one for each direction; or looks at the radio of a running program: spectrum, levels, counters, clock, DC; settings and actions of the `sdr` components; clock calibration with `recalibrate`, its result as a table (clock error in ppm, towers used, stored or not, each carrier measured). |
+| 3 Use | what runs, chosen by task: listen (FM broadcast radio with RDS, pager messages) or run (FM broadcast transmitter with RDS, a pager network, an NMT or AMPS telephone network), and the radio it receives with and sends with. With "From the shared receiver instead" the program takes its samples from a running `osmo-sdr-backend` (the socket that it tells as `client.socket`, its sample rate) in place of a radio of its own. The command that is started is shown, and in one line why it cannot be started. When the program answers, its page opens; when it ends with an error, its last lines are shown at the Start button. |
 | FM radio | each station of `osmoradio`: frequency, level, signal to noise, pilot, stereo; RDS as received (name, text, PI, type, clock, traffic flags, errors); the received audio in the browser with a level meter; receiver settings; for a sent station the RDS that is sent, changeable while it runs. |
 | Pager | send a message, the queue, what was sent and received. |
 | Overview | all running programs, their radio, channels and counts; the programs started from the pages with their output. |
@@ -29,6 +29,38 @@ storage).
 
 A time is carried and kept as a number of seconds since 1970 (UTC); only the page turns it into
 local date and time.
+
+### The settings of a radio
+
+A sample rate is typed in S/s, or as `480k` or `1.92M`.
+
+What a radio can do at once is told by `osmo-sdr-list --probe`: full duplex (it receives and sends at
+the same time), half duplex (one of them at a time), receives only, sends only. Without that it is
+taken as full duplex. A task gets only the settings of the directions it uses:
+
+| Radio | Options for a task |
+|---|---|
+| full duplex | "Use for" RX and TX: gain and antenna of the directions of the task. RX only or TX only: `--sdr-rx-only` or `--sdr-tx-only`, and the radio is offered for that direction alone. |
+| half duplex | `--sdr-rx-only` or `--sdr-tx-only` by the task; one program at a time |
+| two radios for a task with both directions | the options of each direction: `--sdr-rx-uhd`, `--sdr-rx-soapy` or `--sdr-rx-rtl` and `--sdr-tx-uhd`, `--sdr-tx-soapy` or `--sdr-tx-rpitx`, with `--sdr-rx-device-args`, `--sdr-rx-samplerate`, `--sdr-rx-gain`, `--sdr-rx-antenna`, `--sdr-rx-ppm` and the same with `tx`. "More options" of both radios are passed; an option for one device only (`--sdr-device-args`, `--sdr-calibration-id`) is refused by the program. |
+
+A pager network that sends with time stamps on a full-duplex radio keeps the receiver open as the
+clock, so the receive antenna stays among its options.
+
+"TX time stamps" (`--sdr-timestamps`) is offered for UHD and SoapySDR radios that have them, the two
+drivers that use the option. They need the receive stream of the same radio: with TX only and with
+two radios the programs send without them, and the choice is not passed.
+
+"Clock correction" is one of:
+
+- none: a measurement in the calibration store is not used (the program only names it in its output);
+- stored measurement: `--sdr-calibration-apply`, the newest one that `recalibrate` has stored for this
+  device. The page does not know whether there is one; the output of the program tells. With two
+  radios the option is for both, so one that is set to none gets a correction of 0.
+- typed ppm: `--sdr-ppm`, with two radios `--sdr-rx-ppm` or `--sdr-tx-ppm`.
+
+An IQ file has no such choice. A Raspberry Pi that sends on its GPIO pin measures its crystal against
+the NTP time of the computer and corrects the carrier by itself; it has no stored measurement.
 
 ## Options
 

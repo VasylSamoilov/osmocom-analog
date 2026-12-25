@@ -13,10 +13,10 @@ App.pages.pager = (() => {
 			empty = el('p', { class: 'help' });
 			formFor = null;
 			node = el('div', {});
-			queue = keyedTable(['Number', 'To', 'Type', 'State', 'Sent', 'Repeats left', 'Given', 'May be sent', '']);
-			sent = keyedTable(['When', 'Number', 'To', 'Type']);
-			received = keyedTable(['When', 'Values']);
-			main.append(el('div', { class: 'row' }, el('label', {}, 'Program', select.node)), empty, node);
+			queue = keyedTable(['Number', 'To', 'Type', 'State', 'Sent', 'Repeats left', 'Given', 'May be sent', ''], { Given: 'time', 'May be sent': 'time' });
+			sent = keyedTable(['When', 'Number', 'To', 'Type'], { When: 'time' });
+			received = keyedTable(['When', 'Values'], { When: 'time', Values: 'wrap' });
+			main.append(el('div', { class: 'row' }, labelled('Program', select.node)), empty, node);
 		},
 		update() {
 			select.update();
@@ -29,8 +29,7 @@ App.pages.pager = (() => {
 			if (formFor !== name + ' ' + system) {
 				formFor = name + ' ' + system;
 				form = componentPanel(name, system, ['page']);
-				node.replaceChildren(el('h2', {}, 'Send a message'), form.node, el('h2', {}, 'Queue'), queue.node,
-					el('h2', {}, 'Sent'), sent.node, el('h2', {}, 'Received'), received.node);
+				node.replaceChildren(card('Send a message', form.node), card('Queue', queue.node), card('Sent', sent.node), card('Received', received.node));
 			}
 			form.update();
 			const rows = componentsOf(prog, new RegExp('^' + system + '/queue/[^/]+$'));

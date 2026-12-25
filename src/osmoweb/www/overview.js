@@ -25,9 +25,10 @@ App.pages.overview = (() => {
 
 	return {
 		show(main) {
-			table = keyedTable(['Program', 'Version', 'Process', 'Started', 'Radio', 'Driver', 'Channels', 'Stations', 'Counts', 'Unsaved settings']);
+			table = keyedTable(['Program', 'Version', 'Process', 'Started', 'Radio', 'Driver', 'Channels', 'Stations', 'Counts', 'Unsaved settings'],
+				{ Started: 'time', Channels: 'wrap', Stations: 'words', Counts: 'words' });
 			children = childrenPanel();
-			main.append(el('h2', {}, 'Running programs'), table.node, el('h2', {}, 'Started from here'), children.node);
+			main.append(card('Running programs', table.node), card('Started from here', children.node));
 		},
 		update() {
 			table.update(App.names.filter(n => App.programs[n]), name => {

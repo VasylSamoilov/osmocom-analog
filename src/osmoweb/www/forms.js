@@ -1,12 +1,18 @@
 /* Parts that several pages use: values with their units, the table of a component, action forms, logs */
 'use strict';
 
+/* The age of a moment given in ms since 1970, empty for one that is still to come */
+function ageText(ms) {
+	const age = Math.round((Date.now() - ms) / 1000);
+
+	return age < 0 ? '' : age < 90 ? age + ' s ago' : age < 5400 ? Math.round(age / 60) + ' min ago' : age < 172800 ? Math.round(age / 3600) + ' h ago' : Math.round(age / 86400) + ' days ago';
+}
+
 /* A moment given as seconds since 1970, or as a text of a date, in local time with its age */
 function when(value) {
 	const ms = typeof value === 'number' ? value * 1000 : Date.parse(value);
 	if (value == null || value === '' || value === 0 || Number.isNaN(ms)) return '\u2013';
-	const age = Math.round((Date.now() - ms) / 1000);
-	const ago = age < 0 ? '' : age < 90 ? age + ' s ago' : age < 5400 ? Math.round(age / 60) + ' min ago' : Math.round(age / 3600) + ' h ago';
+	const ago = ageText(ms);
 	return new Date(ms).toLocaleString() + (ago ? ' (' + ago + ')' : '');
 }
 
@@ -40,6 +46,12 @@ function inputSet(input, meta, value) {
 	else input.value = value == null ? '' : String(value);
 }
 
+/* An input with its label: above it, or to the right of a checkbox. hint is an element below it. */
+function labelled(text, input, hint, cls) {
+	if (input.type === 'checkbox') return el('label', { class: 'check' }, input, el('span', {}, text));
+	return el('label', { class: 'field' + (cls ? ' ' + cls : '') }, el('span', { class: 'caption' }, text), input, hint);
+}
+
 /* What a program has answered to a set or an action, in a few words */
 function answerText(a) {
 	if (!a.ok) return (a.reason || a.error || 'refused');
@@ -59,7 +71,7 @@ function showAnswer(cell, a) {
 /* The table of one component: settings that can be changed, status, actions. names limits it to
  * these items in this order; update() brings in new items and values. */
 function componentPanel(name, path, names) {
-	const table = el('table', {});
+	const table = el('table', { class: 'values' }, el('colgroup', {}, ['name', 'value', 'about', 'answer'].map(c => el('col', { class: c }))));
 	const rows = {};
 	const wanted = n => !names || names.includes(n);
 
@@ -97,8 +109,11 @@ function componentPanel(name, path, names) {
 		};
 		for (const i of inputs) inputSet(i.input, i.meta, i.meta.default);
 		return { tr: el('tr', {}, el('td', { class: 'name' }, el('button', { onclick: run, title: meta.help || '' }, meta.name)),
-			el('td', {}, el('div', { class: 'row' }, inputs.map(i => el('label', { title: i.meta.help || '' }, i.meta.name + (i.meta.required ? ' *' : '') + (i.meta.unit ? ' (' + i.meta.unit + ')' : ''), i.input)))),
-			el('td', { class: 'help' }, meta.help || ''), result) };
+			el('td', { colspan: 2 }, inputs.length ? el('div', { class: 'row' }, inputs.map(i => {
+				const label = labelled(i.meta.name + (i.meta.required ? ' *' : '') + (i.meta.unit ? ' (' + i.meta.unit + ')' : ''), i.input);
+				label.title = i.meta.help || '';
+				return label;
+			})) : null, el('div', { class: 'help' }, meta.help || '')), result) };
 	}
 
 	function update() {
@@ -132,26 +147,37 @@ function componentPanel(name, path, names) {
 /* Named values in a fixed grid: items are [label, function that gives the text] */
 function factTable(items) {
 	const cells = items.map(i => ({ get: i[1], td: el('td', {}) }));
-	const table = el('table', {}, items.map((i, n) => el('tr', {}, el('th', {}, i[0]), cells[n].td)));
+	const table = el('table', { class: 'pairs' }, items.map((i, n) => el('tr', {}, el('th', {}, i[0]), cells[n].td)));
 
 	return { node: table, update: () => { for (const c of cells) setText(c.td, String(c.get())); } };
 }
 
-/* A table whose rows are kept by a key: a row is changed in place and new ones go to the end */
-function keyedTable(headers) {
+/* A table whose rows are kept by a key: a row is changed in place and new ones go to the end.
+ * classes gives the class of a column by its header: 'time', 'num', 'wrap' for a long
+ * text that may break anywhere, or 'words' for one that breaks between words.
+ * A cell is a text, an element, or { text, cls } for a text with a class. */
+function keyedTable(headers, classes) {
+	const classOf = h => (classes || {})[h] || '';
 	const body = el('tbody', {});
-	const table = el('table', {}, el('thead', {}, el('tr', {}, headers.map(h => el('th', {}, h)))), body);
+	const table = el('table', { class: 'keyed' }, el('thead', {}, el('tr', {}, headers.map(h => el('th', { class: classOf(h) }, h)))), body);
 	const rows = {};
 
 	function update(keys, cells) {
 		for (const key of keys) {
 			if (!rows[key]) {
-				rows[key] = el('tr', {}, headers.map(() => el('td', {})));
+				rows[key] = el('tr', {}, headers.map(h => el('td', { class: classOf(h) })));
 				body.append(rows[key]);
 			}
 			cells(key).forEach((c, i) => {
 				const td = rows[key].children[i];
-				if (c instanceof Node) { if (td.firstChild !== c) td.replaceChildren(c); } else setText(td, String(c));
+				if (c instanceof Node) {
+					if (td.firstChild !== c) td.replaceChildren(c);
+				} else if (c !== null && typeof c === 'object') {
+					setText(td, c.text);
+					td.className = c.cls;
+				} else {
+					setText(td, String(c));
+				}
 			});
 		}
 		for (const key of Object.keys(rows)) {
@@ -198,37 +224,65 @@ function programSelect(test, onchange) {
 	};
 }
 
+/* The state of a started program as { text, cls }; a negative code is the signal that has ended it */
+function childState(c) {
+	if (c.state !== 'ended') return { text: c.state, cls: c.state === 'running' ? 'good' : 'dim' };
+	if (c.code === 0) return { text: 'ended (exit code 0)', cls: 'dim' };
+	if (c.code === 127) return { text: 'failed (not installed)', cls: 'bad' };
+	return { text: 'failed (' + (c.code < 0 ? 'signal ' + -c.code : 'exit code ' + c.code) + ')', cls: 'bad' };
+}
+
 /* The programs the bridge has started, with their state, stop and forget, and the output of one */
 function childrenPanel() {
-	const table = keyedTable(['', 'Program', 'State', 'Started', 'Command', '']);
+	const table = keyedTable(['Program', 'State', 'Started', 'Command', 'Output', ''], { State: 'state-cell', Started: 'time', Command: 'wrap mono' });
 	const log = logBox();
+	const logTitle = el('h3', {});
+	const none = el('p', { class: 'help' }, 'Nothing has been started from here.');
+	const some = el('div', {}, table.node, logTitle, log.node);
 	const buttons = {};
 	let shown = null;
 
 	function update() {
 		const keys = App.children.map(c => String(c.child));
+		none.hidden = keys.length > 0;
+		some.hidden = !keys.length;
 		table.update(keys, key => {
 			const c = App.children.find(x => String(x.child) === key);
 			if (!buttons[key]) {
 				buttons[key] = {
-					show: el('button', { onclick: () => { shown = c.child; changed(); } }, 'Output'),
-					act: el('button', { onclick: () => request(BRIDGE, { op: App.children.find(x => String(x.child) === key).state === 'ended' ? 'forget' : 'stop', child: Number(key) }) }),
+					show: el('button', { onclick: () => { shown = c.child; changed(); } }, 'Show'),
+					act: el('button', { class: 'act', onclick: () => request(BRIDGE, { op: App.children.find(x => String(x.child) === key).state === 'ended' ? 'forget' : 'stop', child: Number(key) }) }),
 				};
 			}
 			setText(buttons[key].act, c.state === 'ended' ? 'Forget' : 'Stop');
+			buttons[key].act.classList.toggle('danger', c.state !== 'ended');
 			buttons[key].act.disabled = c.state === 'stopping';
-			return [buttons[key].show, c.program, c.state === 'ended' ? 'ended, ' + (c.code < 0 ? 'signal ' + -c.code : 'exit code ' + c.code) : c.state,
-				when(c.started), c.program + ' ' + c.args.join(' '), buttons[key].act];
+			const state = childState(c);
+			return [c.program, { text: state.text, cls: 'state-cell ' + state.cls },
+				when(c.started), commandText(c.program, c.args), buttons[key].show, buttons[key].act];
 		});
 		for (const key of Object.keys(buttons)) {
 			if (!keys.includes(key)) delete buttons[key];
 		}
 		if (shown != null && !keys.includes(String(shown))) shown = null;
 		if (shown == null && App.children.length) shown = App.children[App.children.length - 1].child;
+		for (const key of keys) buttons[key].show.setAttribute('aria-pressed', String(shown) === key);
+		const c = App.children.find(x => x.child === shown);
+		setText(logTitle, c ? 'Output of ' + c.program + ', started ' + new Date(c.started * 1000).toLocaleTimeString() : '');
 		log.update(shown == null ? '' : (App.outputs[shown] || ''));
 	}
 
-	return { node: el('div', {}, table.node, log.node), update: update };
+	return { node: el('div', {}, none, some), update: update };
+}
+
+/* A command line as it could be typed: an argument with blanks or quotes in quotes */
+function commandText(program, args) {
+	return program + ' ' + args.map(a => /[\s"']/.test(a) ? JSON.stringify(a) : a).join(' ');
+}
+
+/* A titled group of a page */
+function card(title, ...children) {
+	return el('section', { class: 'card' }, title ? el('h2', {}, title) : null, ...children);
 }
 
 /* Start a program through the bridge; the promise gives the answer */

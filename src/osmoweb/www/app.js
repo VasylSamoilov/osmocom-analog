@@ -261,6 +261,7 @@ function connect() {
 		App.names = [];
 		App.streams = {};
 		App.waiting = {};
+		Radios.saving = 0;
 		changed();
 		setTimeout(connect, 2000);
 	};

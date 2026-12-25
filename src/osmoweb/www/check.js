@@ -3,17 +3,20 @@
 
 /* The spectrum of a receiver on a canvas: levels in dBFS over the band */
 function spectrumView() {
-	const canvas = el('canvas', { class: 'spectrum', width: 1024, height: 260 });
+	const canvas = el('canvas', { class: 'spectrum' });
 	const note = el('p', { class: 'help' });
 	let handle = null, held = '', last = null, centre = null, rate = null;
 
 	function draw() {
 		const c = canvas.getContext('2d');
-		const w = canvas.width, h = canvas.height;
+		const w = canvas.clientWidth, h = canvas.clientHeight;
+		const ratio = window.devicePixelRatio || 1;	/* pixels of the screen for one of the page */
 		const style = getComputedStyle(document.documentElement);
 		const top = 0, bottom = -140;
 
-		c.clearRect(0, 0, w, h);
+		canvas.width = Math.round(w * ratio);
+		canvas.height = Math.round(h * ratio);
+		c.scale(ratio, ratio);
 		c.strokeStyle = style.getPropertyValue('--line');
 		c.fillStyle = style.getPropertyValue('--dim');
 		c.font = '11px sans-serif';
@@ -80,7 +83,8 @@ function calibrationResult(text) {
 function calibrationView() {
 	const note = el('p', { class: 'help' });
 	const facts = el('table', { class: 'facts' });
-	const carriers = keyedTable(['System', 'Band', 'Channel', 'Frequency', 'Level (dBFS)', 'Error (ppm)', 'Decoded', 'Agrees']);
+	const carriers = keyedTable(['System', 'Band', 'Channel', 'Frequency', 'Level (dBFS)', 'Error (ppm)', 'Decoded', 'Agrees'],
+		{ Channel: 'num', Frequency: 'num', 'Level (dBFS)': 'num', 'Error (ppm)': 'num' });
 	let shown;
 
 	function row(label, value) {
@@ -120,27 +124,31 @@ function calibrationView() {
 }
 
 App.pages.check = (() => {
-	let select, radio, centre, tx, message, spectrum, panels, panelsNode, children, calRadio, calBand, calView, calButton, shownFor;
+	let select, rxRadio, txRadio, centre, tx, message, calMessage, spectrum, panels, panelsNode, children, calRadio, calBand, calView, calButton, shownFor;
 
 	function measure() {
-		const r = radio.value();
+		const rx = rxRadio.value(), send = txRadio.value();
 		const args = [];
 
-		if (!r) { setText(message, 'Pick a radio on page 1 first.'); return; }
 		if (centre.value.trim()) args.push('--rx', centre.value.trim());
 		if (tx.value.trim()) args.push('--tx', tx.value.trim());
 		if (!args.length) { setText(message, 'Give a centre frequency in MHz.'); return; }
-		startProgram('osmo-sdr-backend', args.concat(radioArgs(r))).then(a => setText(message, a.ok ? '' : (a.reason || a.error)));
+		const needs = (centre.value.trim() ? ['rx'] : []).concat(tx.value.trim() ? ['tx'] : []);
+		const refused = radiosRefuse(needs, rx, send);
+		if (refused) { setText(message, refused); return; }
+		startProgram('osmo-sdr-backend', args.concat(radiosArgs(needs, rx, send))).then(a => setText(message, a.ok ? '' : (a.reason || a.error)));
 	}
 
 	function calibrate() {
 		const r = calRadio.value();
 		const args = ['-j'];
 
-		if (!r) { setText(message, 'Pick a radio on page 1 first.'); return; }
+		const refused = radiosRefuse(['rx'], r);
+		setText(calMessage, refused);
+		if (refused) return;
 		if (calBand.value.trim()) args.push('--band', calBand.value.trim());
-		startProgram('recalibrate', args.concat(radioArgs(r))).then(a => {
-			setText(message, a.ok ? '' : (a.reason || a.error));
+		startProgram('recalibrate', args.concat(radioArgs(r, ['rx']))).then(a => {
+			setText(calMessage, a.ok ? '' : (a.reason || a.error));
 			if (!a.ok) return;
 			Calibration.child = a.started.child;
 			Calibration.result = null;
@@ -182,36 +190,39 @@ App.pages.check = (() => {
 			panels = {};
 			shownFor = null;
 			select = programSelect(p => !!p.components.sdr, () => changed());
-			radio = radioSelect();
-			calRadio = radioSelect();
+			rxRadio = radioSelect('rx');
+			txRadio = radioSelect('tx');
+			calRadio = radioSelect('rx');
 			centre = el('input', { type: 'text', class: 'narrow' });
 			tx = el('input', { type: 'text', class: 'narrow' });
 			calBand = el('input', { type: 'text', class: 'narrow', placeholder: 'all' });
 			calView = calibrationView();
 			calButton = el('button', { onclick: calibrate }, 'Measure against mobile network towers');
-			message = el('span', { class: 'bad' });
+			message = el('span', { class: 'state bad' });
+			calMessage = el('span', { class: 'state bad' });
 			spectrum = spectrumView();
 			panelsNode = el('div', {});
 			children = childrenPanel();
 			main.append(
 				el('p', { class: 'steps' }, 'Look at what a radio receives before a program uses it: levels, counters, the clock, the spectrum.'),
-				el('h2', {}, 'Start a receiver that only measures'),
-				el('div', { class: 'row' }, el('label', {}, 'Radio', radio.node), el('label', {}, 'Receive centre (MHz)', centre), el('label', {}, 'Transmit centre (MHz), empty: none', tx),
-					el('button', { class: 'primary', onclick: measure }, 'Start'), message),
-				el('p', { class: 'help' }, 'This starts the shared receiver (osmo-sdr-backend) on the radio. Stop it below before a program takes the radio for itself.'),
-				el('h2', {}, 'Measured'),
-				el('div', { class: 'row' }, el('label', {}, 'Program', select.node)),
-				spectrum.node, panelsNode,
-				el('h2', {}, 'Calibrate the clock of a receiver'),
-				el('div', { class: 'row' }, el('label', {}, 'Radio', calRadio.node), el('label', {}, 'Bands (900, 1800, lte3 ...)', calBand),
-					calButton),
-				el('p', { class: 'help' }, 'recalibrate needs the radio for itself and takes minutes. Its result goes to the calibration store that every program reads at its start; its output is below.'),
-				calView.node,
-				el('h2', {}, 'Started from here'),
-				children.node);
+				card('Start a receiver that only measures',
+					el('div', { class: 'row' }, labelled('Receive centre (MHz)', centre), labelled('Receive with', rxRadio.node),
+						labelled('Transmit centre (MHz), empty: none', tx), labelled('Send with', txRadio.node),
+						el('button', { class: 'primary', onclick: measure }, 'Start'), message),
+					el('p', { class: 'help' }, 'This starts the shared receiver (osmo-sdr-backend) on the radio, or on two radios, one for each direction. Stop it below before a program takes the radio for itself.')),
+				card('Measured',
+					el('div', { class: 'row' }, labelled('Program', select.node)),
+					spectrum.node, panelsNode),
+				card('Calibrate the clock of a receiver',
+					el('div', { class: 'row' }, labelled('Radio', calRadio.node), labelled('Bands (900, 1800, lte3 ...)', calBand),
+						calButton, calMessage),
+					el('p', { class: 'help' }, 'recalibrate needs the radio for itself and takes minutes. Its result goes to the calibration store; a program uses it when the clock correction of the radio on page 1 is "stored measurement". Its output is below.'),
+					calView.node),
+				card('Started from here', children.node));
 		},
 		update() {
-			radio.update();
+			rxRadio.update(true);
+			txRadio.update(true);
 			calRadio.update();
 			select.update();
 			const cal = Calibration.child && App.children.find(c => c.child === Calibration.child);

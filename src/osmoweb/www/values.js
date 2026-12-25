@@ -19,10 +19,10 @@ App.pages.values = (() => {
 			line = el('input', { type: 'text', class: 'wide', placeholder: '{"op":"get","addr":"sdr/rx.rate"}' });
 			line.addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
 			answer = el('pre', { class: 'log' });
-			events = keyedTable(['When', 'Event', 'Values']);
-			main.append(el('div', { class: 'row' }, el('label', {}, 'Program', select.node)),
-				el('h2', {}, 'Request'), el('div', { class: 'row' }, el('label', { class: 'wide' }, 'One request as JSON, Enter sends it', line)), answer,
-				el('h2', {}, 'Components'), node, el('h2', {}, 'Events'), events.node);
+			events = keyedTable(['When', 'Event', 'Values'], { When: 'time', Values: 'wrap mono' });
+			main.append(el('div', { class: 'row' }, labelled('Program', select.node)),
+				card('Request', labelled('One request as JSON, Enter sends it', line, null, 'wide'), answer),
+				card('Components', node), card('Events', events.node));
 		},
 		update() {
 			select.update();

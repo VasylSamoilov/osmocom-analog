@@ -5,15 +5,32 @@ const DRIVERS = {
 	uhd: 'UHD device',
 	soapy: 'SoapySDR device',
 	rtl: 'RTL-SDR, receive only',
+	rpitx: 'Raspberry Pi GPIO, transmit only',
 	file: 'IQ file',
 };
 
+/* How a device is reached, as osmo-sdr-list names it, in words */
+const CONNECTIONS = { usb: 'by USB', network: 'by network', local: 'on the radio itself' };
+
+/* What to type as the arguments of a device that is added by hand */
+const ARGS_HELP = {
+	uhd: 'serial=... for one by its serial number, addr=<ip> for one in the network; empty: the first device.',
+	soapy: 'driver=hackrf; driver=plutosdr,uri=ip:192.168.2.1 or uri=usb:...; driver=remote,remote=<host> for one at another computer.',
+	rtl: 'serial=... or index=0; empty: the first device.',
+	rpitx: 'No arguments: the program sends on the GPIO pin of the Raspberry Pi it runs on, if it was built with rpitx.',
+	file: 'No arguments: the files to receive from and send to are named on the card of the radio.',
+};
+
 /* The radios the user has picked, kept by the bridge in its file:
- * { id, name, driver, args, rxfile, txfile, rate, rxgain, txgain, rxant, txant, ppm, more,
- *   limits: { at, rx, tx, clock_sources } } with rx and tx as osmo-sdr-list --probe gives them */
+ * { id, name, driver, args, connection, rxfile, txfile, rate, rxgain, txgain, rxant, txant, ppm, correction, use,
+ *   timestamps, more, limits: { at, rx, tx, clock_sources, duplex, time_stamps } } with the limits as
+ * osmo-sdr-list --probe gives them and connection as it lists it ('usb', 'network', 'local' or empty).
+ * use is 'rx' or 'tx' for a radio that is opened in one direction only, timestamps '1' or '0', correction
+ * 'none', 'stored' or 'ppm' (see correctionOf()). */
 const Radios = {
 	list: [],
 	loaded: false,		/* the bridge has told its list */
+	saving: 0,		/* lists sent to the bridge and not answered yet: until then its events tell older ones */
 	version: 0,		/* counts the lists that came from the bridge and differ from this one */
 	found: null,		/* devices of the last search, null: none yet */
 	finding: 0,		/* the child that searches now */
@@ -24,6 +41,7 @@ const Radios = {
 
 /* The list of the bridge, at the start and when another browser has changed it */
 App.bridgeEvents.radios = m => {
+	if (Radios.saving) return;
 	if (Radios.loaded && JSON.stringify(m.radios) === JSON.stringify(Radios.list)) return;
 	Radios.list = m.radios;
 	Radios.loaded = true;
@@ -31,54 +49,200 @@ App.bridgeEvents.radios = m => {
 };
 
 function saveRadios() {
+	Radios.saving++;
 	request(BRIDGE, { op: 'radios_save', radios: Radios.list }).then(a => {
+		Radios.saving--;
 		Radios.message = a.ok ? '' : 'The radios are not kept: ' + (a.reason || a.error);
 	});
 	changed();
 }
 
-/* The options that select a radio and set it up, as every program takes them */
-function radioArgs(r) {
-	const a = [];
-	const opt = (name, value) => { if (value !== undefined && value !== null && String(value).trim() !== '') a.push(name, String(value).trim()); };
-
-	if (r.driver === 'uhd') { a.push('--sdr-uhd'); opt('--sdr-device-args', r.args); }
-	if (r.driver === 'soapy') { a.push('--sdr-soapy'); opt('--sdr-device-args', r.args); }
-	if (r.driver === 'rtl') { a.push('--sdr-rx-rtl'); opt('--sdr-rx-device-args', r.args); }
-	if (r.driver === 'file') { opt('--sdr-rx-file', r.rxfile); opt('--sdr-tx-file', r.txfile); }
-	opt('--sdr-samplerate', r.rate);
-	if (r.driver !== 'file') {
-		opt('--sdr-rx-gain', r.rxgain);
-		opt('--sdr-tx-gain', r.txgain);
-		opt('--sdr-rx-antenna', r.rxant);
-		opt('--sdr-tx-antenna', r.txant);
-		opt('--sdr-ppm', r.ppm);
-	}
-	return a.concat((r.more || '').trim().split(/\s+/).filter(w => w));
+/* What a radio can do at once: 'full' receives and transmits at the same time, 'half' one of them at
+ * a time, 'rx' or 'tx' one direction only, 'none' neither. 'full' while it is not known. */
+function radioDuplex(r) {
+	if (r.driver === 'rtl') return 'rx';
+	if (r.driver === 'rpitx') return 'tx';
+	if (r.driver === 'file') return r.rxfile && r.txfile ? 'full' : r.rxfile ? 'rx' : r.txfile ? 'tx' : 'none';
+	const l = r.limits;
+	if (!l) return 'full';
+	return l.duplex || (l.rx && l.tx ? 'full' : l.rx ? 'rx' : l.tx ? 'tx' : 'none');
 }
 
-/* A select of the picked radios */
-function radioSelect() {
-	const select = el('select', {});
+const DUPLEX_WORDS = {
+	full: 'full duplex: receives and transmits at once',
+	half: 'half duplex: receives or transmits, one at a time',
+	rx: 'receives only',
+	tx: 'transmits only',
+	none: 'neither receives nor transmits',
+};
+
+/* The directions a radio can be used in, as { rx, tx }: what it has, and for a full-duplex one the choice of the user */
+function radioDirections(r) {
+	const duplex = radioDuplex(r);
+	const use = r.driver !== 'file' && duplex === 'full' ? r.use : '';
+
+	return { rx: ['full', 'half', 'rx'].includes(duplex) && use !== 'tx', tx: ['full', 'half', 'tx'].includes(duplex) && use !== 'rx' };
+}
+
+/* Whether the radio is reached through UHD or SoapySDR, whose devices can have both directions */
+function isLive(r) {
+	return r.driver === 'uhd' || r.driver === 'soapy';
+}
+
+/* The one direction in which a program opens a radio that needs only those named, or '' for both */
+function radioOpens(r, needs) {
+	const has = radioDirections(r);
+
+	if (has.rx !== has.tx) return has.rx ? 'rx' : 'tx';
+	return radioDuplex(r) === 'half' && needs.length === 1 ? needs[0] : '';
+}
+
+/* A running program that the pages have started on this radio, for both directions or for one, or undefined */
+function radioUser(r) {
+	const args = (r.args || '').trim();
+	const uses = (list, side) => {
+		const at = list.indexOf('--sdr-' + side + 'device-args');
+		return list.includes('--sdr-' + side + r.driver) && (at < 0 ? '' : list[at + 1]) === args;
+	};
+
+	return App.children.find(c => c.state !== 'ended' && ['', 'rx-', 'tx-'].some(side => uses(c.args, side)));
+}
+
+/* Why a program that needs these directions ('rx', 'tx') cannot be started with rx as the radio that
+ * receives and tx as the one that sends (the same one for both, or undefined), or an empty text */
+function radiosRefuse(needs, rx, tx) {
+	if (needs.includes('rx') && !rx) return 'No picked radio can receive (page 1).';
+	if (needs.includes('tx') && !tx) return 'No picked radio can transmit (page 1).';
+	const used = needs.map(side => side === 'rx' ? rx : tx);
+
+	if (used.length > 1 && rx === tx && radioDuplex(rx) === 'half') return '"' + rx.name + '" is half duplex: pick a second radio for the other direction.';
+	for (const r of used) {
+		const user = radioDuplex(r) === 'half' && radioUser(r);
+		if (user) return '"' + r.name + '" is half duplex and in use by ' + user.program + ': one program at a time.';
+	}
+	return '';
+}
+
+/* How the clock of a radio is corrected: 'none', 'stored' for the measurement in the calibration
+ * store, 'ppm' for a typed number. A radio without the member has a typed number or none. */
+function correctionOf(r) {
+	return r.correction || ((r.ppm || '').trim() ? 'ppm' : 'none');
+}
+
+const CORRECTION_HINTS = {
+	none: 'a stored measurement is not used',
+	stored: 'used if the store has one for this device',
+	ppm: 'positive when the crystal is slow',
+};
+
+/* Whether the choice of TX time stamps is offered: the radio has them, or it is known only while it runs (null) */
+function stampsOffered(r) {
+	const l = r.limits;
+
+	return isLive(r) && !!l && (l.time_stamps === true || l.time_stamps === null) && radioDuplex(r) !== 'rx';
+}
+
+/* Adds an option with its value to a list of arguments, unless the value is empty */
+function addOption(args, name, value) {
+	if (value !== undefined && value !== null && String(value).trim() !== '') args.push(name, String(value).trim());
+}
+
+/* The options that select one radio and set it up. needs names the directions the program uses, both
+ * if it is left out; gain and antenna of another one are not passed. With rxClock the receive antenna
+ * stays for a program that sends with time stamps, which takes its time from the receive stream. */
+function radioArgs(r, needs, rxClock) {
+	const a = [];
+	const wants = needs || ['rx', 'tx'];
+	const has = radioDirections(r);
+	const opens = isLive(r) ? radioOpens(r, wants) : '';
+	const stamps = stampsOffered(r) ? r.timestamps : '';
+	const timed = stamps !== '0' && !(r.limits && r.limits.time_stamps === false);
+	const rx = has.rx && wants.includes('rx'), tx = has.tx && wants.includes('tx') && r.driver !== 'rpitx';
+
+	if (isLive(r)) { a.push('--sdr-' + r.driver); addOption(a, '--sdr-device-args', r.args); }
+	if (r.driver === 'rtl') { a.push('--sdr-rx-rtl'); addOption(a, '--sdr-rx-device-args', r.args); }
+	if (r.driver === 'rpitx') a.push('--sdr-tx-rpitx');
+	if (r.driver === 'file') { addOption(a, '--sdr-rx-file', r.rxfile); addOption(a, '--sdr-tx-file', r.txfile); }
+	if (opens) a.push(opens === 'rx' ? '--sdr-rx-only' : '--sdr-tx-only');
+	else addOption(a, '--sdr-timestamps', stamps);
+	addOption(a, '--sdr-samplerate', r.rate);
+	if (r.driver !== 'file') {
+		if (rx) addOption(a, '--sdr-rx-gain', r.rxgain);
+		if (tx) addOption(a, '--sdr-tx-gain', r.txgain);
+		if (rx || (rxClock && isLive(r) && !opens && has.rx && timed)) addOption(a, '--sdr-rx-antenna', r.rxant);
+		if (tx) addOption(a, '--sdr-tx-antenna', r.txant);
+		if (correctionOf(r) === 'ppm') addOption(a, '--sdr-ppm', r.ppm);
+		if (correctionOf(r) === 'stored') a.push('--sdr-calibration-apply');
+	}
+	return a.concat(words(r.more));
+}
+
+/* The options of two radios, one that receives and one that sends. The stored correction is asked for
+ * by one option for both, so a radio that is not to have it gets a correction of 0. */
+function pairArgs(rx, tx) {
+	const a = [];
+	const stored = [rx, tx].some(r => r.driver !== 'file' && correctionOf(r) === 'stored');
+
+	for (const [side, r] of [['rx', rx], ['tx', tx]]) {
+		const name = '--sdr-' + side + '-';
+		if (r.driver === 'file') {
+			addOption(a, name + 'file', r[side + 'file']);
+			addOption(a, name + 'samplerate', r.rate);
+			continue;
+		}
+		a.push(name + r.driver);
+		addOption(a, name + 'device-args', r.args);
+		addOption(a, name + 'samplerate', r.rate);
+		if (r.driver !== 'rpitx') {
+			addOption(a, name + 'gain', r[side + 'gain']);
+			addOption(a, name + 'antenna', r[side + 'ant']);
+		}
+		if (correctionOf(r) === 'ppm' && r.ppm.trim()) a.push(name + 'ppm', r.ppm.trim());
+		else if (correctionOf(r) !== 'stored' && stored) a.push(name + 'ppm', '0');
+	}
+	if (stored) a.push('--sdr-calibration-apply');
+	return a.concat(words(rx.more), words(tx.more));
+}
+
+/* The options for a program that needs these directions, from the radio or the two radios picked for them */
+function radiosArgs(needs, rx, tx, rxClock) {
+	if (needs.length > 1 && rx && tx && rx !== tx) return pairArgs(rx, tx);
+	const r = needs.includes('rx') ? rx : tx;
+	return r ? radioArgs(r, needs, rxClock) : [];
+}
+
+/* A select of the picked radios that have a direction, 'rx' or 'tx'. Until the user has chosen it
+ * shows the first of them, or with update(true) the first one that has both at once. */
+function radioSelect(side) {
+	const select = el('select', { onchange: () => { chosen = true; changed(); } });
+	const list = () => Radios.list.filter(r => radioDirections(r)[side]);
+
+	let chosen = false;
 
 	return {
 		node: select,
-		value: () => Radios.list.find(r => String(r.id) === select.value),
-		update: () => {
-			const want = Radios.list.map(r => r.id + '\t' + r.name).join('\n');
-			if (select.dataset.shown === want) return;
-			const keep = select.value;
-			select.dataset.shown = want;
-			select.replaceChildren(...Radios.list.map(r => el('option', { value: r.id }, r.name)));
-			if (Radios.list.some(r => String(r.id) === keep)) select.value = keep;
+		value: () => list().find(r => String(r.id) === select.value),
+		update: both => {
+			const all = list();
+			const want = all.map(r => r.id + '\t' + r.name).join('\n');
+			if (select.dataset.shown !== want) {
+				const keep = select.value;
+				select.dataset.shown = want;
+				select.replaceChildren(...all.map(r => el('option', { value: r.id }, r.name)));
+				if (all.some(r => String(r.id) === keep)) select.value = keep;
+				else chosen = false;
+			}
+			if (chosen || !all.length) return;
+			const first = (both && all.find(r => radioDuplex(r) === 'full' && radioDirections(r).rx && radioDirections(r).tx)) || all[0];
+			select.value = String(first.id);
 		},
 	};
 }
 
-function addRadio(driver, args, name) {
+function addRadio(driver, args, name, connection) {
 	const id = Radios.list.reduce((m, r) => Math.max(m, r.id), 0) + 1;
 
-	Radios.list.push({ id: id, name: name || DRIVERS[driver] + ' ' + id, driver: driver, args: args || '', rxfile: '', txfile: '', rate: '', rxgain: '', txgain: '', rxant: '', txant: '', ppm: '' });
+	Radios.list.push({ id: id, name: name || DRIVERS[driver].split(',')[0] + ' ' + id, driver: driver, args: args || '', connection: connection || '', rxfile: '', txfile: '', rate: '', rxgain: '', txgain: '', rxant: '', txant: '', ppm: '', correction: 'none', use: '', timestamps: '' });
 	saveRadios();
 }
 
@@ -119,7 +283,8 @@ function takeProbe(child, id) {
 		const last = plain(a.text || '').trim().split('\n').pop();
 
 		if (r && out) {
-			r.limits = { at: Math.floor(Date.now() / 1000), rx: out.probe.rx, tx: out.probe.tx, clock_sources: out.probe.clock_sources };
+			r.limits = { at: Math.floor(Date.now() / 1000), rx: out.probe.rx, tx: out.probe.tx, clock_sources: out.probe.clock_sources,
+				duplex: out.probe.duplex, time_stamps: out.probe.time_stamps };
 			for (const [side, gain, ant] of [['rx', 'rxgain', 'rxant'], ['tx', 'txgain', 'txant']]) {
 				const l = r.limits[side];
 				if (!l) continue;
@@ -141,19 +306,40 @@ function rateText(rate) {
 	return rate >= 1e6 ? Number((rate / 1e6).toFixed(3)) + ' MS/s' : Number((rate / 1e3).toFixed(2)) + ' kS/s';
 }
 
-/* What is known of one direction of a radio, in words */
-function limitsText(name, l) {
-	if (!l) return name + ': none';
-	const parts = [];
-	if (l.gain_min != null) parts.push('gain ' + l.gain_min + ' to ' + l.gain_max + ' dB');
-	if (l.antennas.length) parts.push('antennas ' + l.antennas.join(', '));
-	if (l.rates.length) parts.push('rate ' + rateText(Math.min(...l.rates.map(r => r[0]))) + ' to ' + rateText(Math.max(...l.rates.map(r => r[1]))));
-	return name + ': ' + (parts.join('; ') || 'nothing told');
+/* A typed sample rate as the text of a number of S/s: 480000, 480k, 1.92M, also with "S/s" behind.
+ * An empty text stays empty, null: the text is no rate. */
+function parseRate(text) {
+	const t = text.trim();
+	const m = /^(\d+(?:\.\d+)?)\s*([kM]?)(?:S\/s)?$/i.exec(t);
+
+	if (!t) return '';
+	const rate = m ? Math.round(Number(m[1]) * { '': 1, k: 1e3, m: 1e6 }[m[2].toLowerCase()]) : 0;
+	return rate > 0 ? String(rate) : null;
+}
+
+/* The rate ranges of the directions that are used, as [['RX', ranges], ['TX', ranges]] */
+function usedRates(r) {
+	const l = r.limits || {}, has = radioDirections(r);
+
+	return [['RX', has.rx && l.rx], ['TX', has.tx && l.tx]].filter(([, side]) => side && side.rates.length).map(([name, side]) => [name, side.rates]);
+}
+
+/* The lowest and highest rate of the device in words, once when both directions have the same */
+function rateRanges(r) {
+	const texts = usedRates(r).map(([name, rates]) => [name, rateText(Math.min(...rates.map(x => x[0]))) + ' to ' + rateText(Math.max(...rates.map(x => x[1])))]);
+
+	if (texts.length === 2 && texts[0][1] === texts[1][1]) return texts[0][1];
+	return texts.map(([name, text]) => name + ' ' + text).join(', ');
+}
+
+/* Whether every direction that is used has a range with this rate in it */
+function rateFits(r, rate) {
+	return usedRates(r).every(([, rates]) => rates.some(([low, high]) => rate >= low && rate <= high));
 }
 
 App.pages.radios = (() => {
-	let found, picked, filter, only, message, findButton, version;
-	let inputs = {};
+	let found, picked, none, filter, only, message, findButton, version;
+	let adds = {}, cards = {};
 
 	function find() {
 		const args = (only.value ? ['--driver', only.value] : []).concat(filter.value.trim() ? ['--args', filter.value.trim()] : []);
@@ -174,116 +360,181 @@ App.pages.radios = (() => {
 		});
 	}
 
-	function field(r, key, cls) {
-		const k = r.id + '.' + key;
-		if (!inputs[k]) {
-			inputs[k] = el('input', { type: 'text', class: cls || 'narrow', onchange: () => { r[key] = inputs[k].value; saveRadios(); } });
-			inputs[k].value = r[key] || '';
-		}
-		return inputs[k];
+	/* A text input that keeps its value in the member key of a radio */
+	function textInput(r, key, attrs) {
+		const input = el('input', Object.assign({ type: 'text', 'data-key': key, onchange: () => { r[key] = input.value.trim(); saveRadios(); } }, attrs));
+
+		input.value = r[key] || '';
+		return input;
 	}
 
-	/* A gain within the limits that were read: a number that stays in its range */
-	function gainField(r, key, side) {
-		const k = r.id + '.' + key;
-		const l = r.limits ? r.limits[side] : undefined;
+	/* A select that keeps its value in the member key of a radio; choices are [value, text] */
+	function choiceInput(r, key, choices) {
+		const select = el('select', { 'data-key': key, onchange: () => { r[key] = select.value; saveRadios(); } },
+			choices.map(([value, text]) => el('option', { value: value }, text)));
 
-		if (l === undefined || (l && l.gain_min == null)) return field(r, key);
-		if (!inputs[k]) {
-			if (!l) {
-				inputs[k] = el('input', { type: 'text', class: 'narrow', disabled: true, placeholder: 'none' });
-				return inputs[k];
+		select.value = r[key] || '';
+		return select;
+	}
+
+	/* The sample rate: typed as 480000, 480k or 1.92M, kept in S/s; a text that is no rate is marked and not kept */
+	function rateInput(r) {
+		const input = el('input', { type: 'text', 'data-key': 'rate', placeholder: 'chosen by the program', onchange: () => {
+			const rate = parseRate(input.value);
+
+			input.classList.toggle('invalid', rate === null);
+			if (rate !== null) {
+				input.value = rate;
+				r.rate = rate;
+				saveRadios();
 			}
-			inputs[k] = el('input', { type: 'number', class: 'narrow', min: l.gain_min, max: l.gain_max, step: l.gain_step || 'any',
-				placeholder: l.gain_min + ' to ' + l.gain_max, title: l.gain_min + ' to ' + l.gain_max + ' dB',
-				onchange: () => {
-					const i = inputs[k];
-					if (i.value !== '') i.value = String(Math.min(l.gain_max, Math.max(l.gain_min, Number(i.value))));
-					r[key] = i.value;
-					saveRadios();
-				} });
-			inputs[k].value = r[key] || '';
-		}
-		return inputs[k];
+			changed();
+		} });
+
+		input.value = r.rate || '';
+		return input;
 	}
 
-	/* An antenna out of those that were read: a list, the first entry leaves the choice to the device */
-	function antennaField(r, key, side) {
-		const k = r.id + '.' + key;
+	/* A gain in dB; when the range of the device is known it is a number that stays in it */
+	function gainInput(r, key, l) {
+		if (!l || l.gain_min == null) return textInput(r, key, { placeholder: 'default' });
+		const input = el('input', { type: 'number', 'data-key': key, min: l.gain_min, max: l.gain_max, step: l.gain_step || 'any', placeholder: 'default', onchange: () => {
+			if (input.value !== '') input.value = String(Math.min(l.gain_max, Math.max(l.gain_min, Number(input.value))));
+			r[key] = input.value;
+			saveRadios();
+		} });
+
+		input.value = r[key] || '';
+		return input;
+	}
+
+	/* An antenna; when those of the device are known, one of them */
+	function antennaInput(r, key, l) {
+		if (!l || !l.antennas.length) return textInput(r, key, { placeholder: 'default' });
+		const names = l.antennas.includes(r[key]) || !r[key] ? l.antennas : l.antennas.concat([r[key]]);
+
+		return choiceInput(r, key, [['', 'default']].concat(names.map(n => [n, l.antennas.includes(n) ? n : n + ' (not on the device)'])));
+	}
+
+	/* A field of a card: the input under its label and two lines of room for a hint */
+	function field(text, input, hint) {
+		return labelled(text, input, hint instanceof Node ? hint : el('span', { class: 'hint' }, hint || ''));
+	}
+
+	/* The group of one direction: the file, or gain and antenna with what the device has */
+	function sideGroup(r, side) {
 		const l = r.limits ? r.limits[side] : undefined;
+		const fields = r.driver === 'file'
+			? [field(side === 'rx' ? 'Receive from file' : 'Send to file', textInput(r, side + 'file'), side === 'rx' ? 'empty: nothing is received' : 'empty: nothing is sent')]
+			: r.driver === 'rpitx' ? [el('p', { class: 'help' }, 'The level is an option of the program: --sdr-rpitx-drive 0 to 7, under More options.')]
+			: [field('Gain (dB)', gainInput(r, side + 'gain', l), !l ? '' : l.gain_min == null ? 'range not told' : l.gain_min + ' to ' + l.gain_max + ' dB' + (l.gain_step ? ', step ' + l.gain_step : '')),
+				field('Antenna', antennaInput(r, side + 'ant', l), l && l.antennas.length ? l.antennas.join(', ') : '')];
 
-		if (l === undefined || (l && !l.antennas.length)) return field(r, key);
-		if (!inputs[k]) {
-			if (!l) {
-				inputs[k] = el('input', { type: 'text', class: 'narrow', disabled: true, placeholder: 'none' });
-				return inputs[k];
+		return el('div', { class: 'group ' + side, 'data-group': side }, el('h3', {}, side === 'rx' ? 'Receive' : 'Transmit'), el('div', { class: 'fields' }, fields));
+	}
+
+	/* The card of one radio */
+	function radioCard(r) {
+		const file = r.driver === 'file';
+		const probed = isLive(r) || r.driver === 'rtl';
+		const duplex = radioDuplex(r);
+		const told = r.driver === 'rtl' || r.driver === 'rpitx' || (r.limits && r.limits.duplex);
+		const correction = choiceInput(r, 'correction', [['none', 'none']].concat(probed ? [['stored', 'stored measurement']] : [], [['ppm', 'typed ppm']]));
+		const ppm = textInput(r, 'ppm', { class: 'ppm', placeholder: 'ppm', 'aria-label': 'Clock correction in ppm' });
+		const correctionHint = el('span', { class: 'hint' });
+		const rateHint = el('span', { class: 'hint' });
+		const useHint = el('span', { class: 'hint' });
+		const stampHint = el('span', { class: 'hint' });
+		const rate = rateInput(r);
+		const stamps = choiceInput(r, 'timestamps', [['', 'default (on)'], ['1', 'on'], ['0', 'off']]);
+		const both = [field('Sample rate (S/s)', rate, rateHint)];
+		const button = el('button', { onclick: () => probe(r) }, 'Read the radio\'s limits');
+		const state = el('span', { class: 'state', 'data-state': 'limits' });
+		const failed = el('p', { class: 'bad', 'data-state': 'failed', hidden: true });
+		const rx = sideGroup(r, 'rx'), tx = sideGroup(r, 'tx');
+		const clocks = r.limits && r.limits.clock_sources.length ? 'Clock sources of this radio (--sdr-clock-source): ' + r.limits.clock_sources.join(', ') : '';
+
+		correction.value = correctionOf(r);
+		if (!file) both.push(el('div', { class: 'field' }, el('span', { class: 'caption' }, 'Clock correction'), el('div', { class: 'pair' }, correction, ppm), correctionHint));
+		if (isLive(r) && duplex === 'full') both.push(field('Use for', choiceInput(r, 'use', [['', 'RX and TX'], ['rx', 'RX only'], ['tx', 'TX only']]), useHint));
+		if (stampsOffered(r)) both.push(field('TX time stamps', stamps, stampHint));
+
+		const node = el('section', { class: 'card radio', 'data-radio': r.id },
+			el('div', { class: 'card-head' },
+				labelled('Name', textInput(r, 'name'), null, 'name'),
+				el('div', { class: 'field' }, el('span', { class: 'caption' }, 'Driver'),
+					el('span', { class: 'fixed' }, DRIVERS[r.driver] + (CONNECTIONS[r.connection] ? ', ' + CONNECTIONS[r.connection] : ''))),
+				!probed ? null : [labelled('Device arguments', textInput(r, 'args', { placeholder: 'the first device' }), null, 'args'), button, state],
+				el('button', { class: 'danger last', onclick: () => { Radios.list = Radios.list.filter(x => x !== r); saveRadios(); } }, 'Remove'),
+				file ? null : el('p', { class: 'duplex', 'data-state': 'duplex' }, (told ? DUPLEX_WORDS[duplex] : '') + (r.driver === 'rpitx' ? '; the program corrects the carrier by the NTP time of the computer' : ''))),
+			failed,
+			el('div', { class: 'groups' },
+				el('div', { class: 'group both', 'data-group': 'both' }, el('h3', {}, file || duplex === 'full' || duplex === 'half' ? 'Both directions' : 'Radio'), el('div', { class: 'fields' }, both)),
+				rx, tx),
+			labelled('More options', textInput(r, 'more', { placeholder: 'as on the command line, for example --sdr-bandwidth 2000000' }), clocks ? el('span', { class: 'hint one' }, clocks) : null, 'wide'));
+
+		function update() {
+			const busy = Object.values(Radios.probing).includes(r.id);
+			const note = Radios.notes[r.id] || '';
+			const ranges = rateRanges(r);
+			const has = radioDirections(r);
+
+			button.disabled = busy || !App.connected;
+			setText(state, busy || note === 'Reading ...' ? 'Reading ...' : note ? 'Not read' : r.limits ? 'Limits read ' + ageText(r.limits.at * 1000) : 'Limits not read');
+			state.title = r.limits ? when(r.limits.at) : '';
+			failed.hidden = !note.startsWith('Not read');
+			setText(failed, note.startsWith('Not read') ? note : '');
+			if (rate.classList.contains('invalid')) {
+				setText(rateHint, 'Not a sample rate: 480000, 480k or 1.92M');
+				rateHint.className = 'hint bad';
+			} else {
+				const outside = r.rate && ranges && !rateFits(r, Number(r.rate));
+				setText(rateHint, (r.rate ? rateText(Number(r.rate)) : '') + (r.rate && ranges ? (outside ? ', outside ' : ', device ') : '') + ranges);
+				rateHint.className = 'hint' + (outside ? ' bad' : '');
 			}
-			const names = l.antennas.includes(r[key]) || !r[key] ? l.antennas : l.antennas.concat([r[key]]);
-			inputs[k] = el('select', { onchange: () => { r[key] = inputs[k].value; saveRadios(); } },
-				el('option', { value: '' }, 'device\'s choice'),
-				names.map(n => el('option', { value: n }, l.antennas.includes(n) ? n : n + ' (not on the device)')));
-			inputs[k].value = r[key] || '';
+			rx.classList.toggle('unused', !file && !has.rx);
+			tx.classList.toggle('unused', !file && !has.tx);
+			ppm.hidden = correction.value !== 'ppm';
+			setText(correctionHint, probed || correction.value === 'ppm' ? CORRECTION_HINTS[correction.value] : '');
+			stamps.disabled = duplex !== 'full' || !!r.use;
+			setText(useHint, r.use === 'rx' ? 'the transmitter stays closed' : r.use === 'tx' ? 'the receiver stays closed' : 'a program opens what it needs');
+			setText(stampHint, !has.tx ? 'only for sending' : stamps.disabled ? 'off: they need the receive stream as clock'
+				: r.limits && r.limits.time_stamps === null ? 'used if the radio gives them' : 'sending timed by the radio\'s clock');
 		}
-		return inputs[k];
-	}
 
-	function limitsCell(r) {
-		const k = r.id + '.limits';
-		if (!inputs[k]) {
-			const button = el('button', { onclick: () => probe(r) }, 'Read the radio\'s limits');
-			const note = el('div', { class: 'help' });
-			inputs[k] = el('div', { class: 'limits' }, button, note);
-			inputs[k].button = button;
-			inputs[k].note = note;
-		}
-		const busy = Object.values(Radios.probing).includes(r.id);
-		const l = r.limits;
-		inputs[k].button.disabled = busy || !App.connected;
-		setText(inputs[k].note, Radios.notes[r.id] || (l
-			? limitsText('RX', l.rx) + '\n' + limitsText('TX', l.tx)
-				+ (l.clock_sources.length ? '\nClock: ' + l.clock_sources.join(', ') : '') + '\nRead ' + when(l.at)
-			: 'Not read yet: gains and antennas are free text.'));
-		return inputs[k];
-	}
-
-	function pickedCells(r) {
-		const k = r.id + '.remove';
-		if (!inputs[k]) inputs[k] = el('button', { onclick: () => { Radios.list = Radios.list.filter(x => x !== r); saveRadios(); } }, 'Remove');
-		if (!inputs[r.id + '.device']) {
-			inputs[r.id + '.device'] = r.driver === 'file'
-				? el('div', { class: 'row' }, el('label', {}, 'receive from', field(r, 'rxfile', '')), el('label', {}, 'send to', field(r, 'txfile', '')))
-				: field(r, 'args', '');
-		}
-		return [field(r, 'name', ''), DRIVERS[r.driver], inputs[r.id + '.device'], field(r, 'rate'),
-			gainField(r, 'rxgain', 'rx'), gainField(r, 'txgain', 'tx'), antennaField(r, 'rxant', 'rx'), antennaField(r, 'txant', 'tx'),
-			field(r, 'ppm'), field(r, 'more', ''), r.driver === 'file' ? '' : limitsCell(r), inputs[k]];
+		return { node: node, update: update };
 	}
 
 	return {
 		show(main) {
-			const driver = el('select', {}, Object.entries(DRIVERS).map(([k, v]) => el('option', { value: k }, v)));
+			const argsHelp = el('p', { class: 'help two' }, ARGS_HELP.uhd);
+			const driver = el('select', { onchange: () => setText(argsHelp, ARGS_HELP[driver.value]) }, Object.entries(DRIVERS).map(([k, v]) => el('option', { value: k }, v)));
 			const args = el('input', { type: 'text', placeholder: 'device arguments, may stay empty' });
 
-			inputs = {};
+			adds = {};
+			cards = {};
 			version = Radios.version;
 			only = el('select', {}, el('option', { value: '' }, 'all drivers'), ['uhd', 'soapy', 'rtl'].map(d => el('option', { value: d }, DRIVERS[d])));
-			filter = el('input', { type: 'text', placeholder: 'all devices' });
+			filter = el('input', { type: 'text', placeholder: 'all devices, or driver=... serial=...' });
 			findButton = el('button', { class: 'primary', onclick: find }, 'Find devices');
 			message = el('span', { class: 'state' });
-			found = keyedTable(['Device', 'Driver', 'Connection', 'Arguments', '']);
-			picked = keyedTable(['Name', 'Driver', 'Device arguments / files', 'Rate, RX and TX (S/s)', 'RX gain (dB)', 'TX gain (dB)', 'RX antenna', 'TX antenna', 'ppm', 'More options', 'Limits', '']);
+			found = keyedTable(['Device', 'Driver', 'Connection', 'Arguments', ''], { Arguments: 'wrap mono' });
+			picked = el('div', { class: 'cards' });
+			none = el('p', { class: 'help' }, 'No radio is picked yet. Find devices above, or add one by hand.');
 			main.append(
 				el('p', { class: 'steps' }, 'Pick the radios here, check them on page 2, then choose on page 3 what runs on them.'),
-				el('h2', {}, 'Devices found'),
-				el('div', { class: 'row' }, el('label', {}, 'Search with', only), el('label', {}, 'Only (the driver\'s arguments, e.g. driver=rtlsdr or serial=...)', filter), findButton, message),
-				el('p', { class: 'help' }, 'The search asks each driver for its list and opens no device. An IQ file, or a device the search does not find, is added by hand below.'),
-				found.node,
-				el('h2', {}, 'Add by hand'),
-				el('div', { class: 'row' }, el('label', {}, 'Driver', driver), el('label', {}, 'Arguments', args),
-					el('button', { onclick: () => { addRadio(driver.value, args.value); args.value = ''; } }, 'Add')),
+				el('div', { class: 'split' },
+					card('Find devices',
+						el('div', { class: 'row' }, labelled('Search with', only), labelled('Only', filter, null, 'grow'), findButton),
+						el('p', { class: 'help' }, 'The search asks each driver for its list and opens no device. ', message),
+						found.node),
+					card('Add by hand',
+						el('div', { class: 'row' }, labelled('Driver', driver), labelled('Arguments', args, null, 'grow'),
+							el('button', { onclick: () => { addRadio(driver.value, args.value.trim()); args.value = ''; } }, 'Add')),
+						argsHelp)),
 				el('h2', {}, 'Radios picked'),
-				el('p', { class: 'help' }, 'An empty field leaves the choice to the device and the program. "Read the radio\'s limits" opens the radio for a moment (no program may use it meanwhile) and then offers its gain range and antennas here. The radios are kept in a file of the bridge.'),
-				picked.node);
+				el('p', { class: 'help' }, 'An empty field leaves the choice to the device and the program. "Read the radio\'s limits" opens the radio for a moment, no program may use it meanwhile; then its gain range, antennas and sample rates are shown here.'),
+				none, picked);
 		},
 		update() {
 			const child = Radios.finding && App.children.find(c => c.child === Radios.finding);
@@ -300,18 +551,30 @@ App.pages.radios = (() => {
 			}
 			if (version !== Radios.version) {
 				version = Radios.version;
-				inputs = {};
+				cards = {};
+				picked.replaceChildren();
 			}
 			findButton.disabled = !!Radios.finding || !App.connected;
 			setText(message, Radios.message);
 			const devices = Radios.found || [];
+			found.node.hidden = !devices.length;
 			found.update(devices.map((d, i) => String(i)), key => {
 				const d = devices[Number(key)];
-				const k = 'found.' + key + d.driver + d.args;
-				if (!inputs[k]) inputs[k] = el('button', { onclick: () => addRadio(d.driver, d.args, d.label) }, 'Add');
-				return [d.label, DRIVERS[d.driver] || d.driver, { usb: 'USB', network: 'network', local: 'on the radio' }[d.connection] || '', d.args, inputs[k]];
+				const k = key + d.driver + d.args;
+				if (!adds[k]) adds[k] = el('button', { onclick: () => addRadio(d.driver, d.args, d.label, d.connection) }, 'Add');
+				return [d.label, DRIVERS[d.driver] || d.driver, CONNECTIONS[d.connection] || '', d.args, adds[k]];
 			});
-			picked.update(Radios.list.map(r => String(r.id)), key => pickedCells(Radios.list.find(r => String(r.id) === key)));
+			none.hidden = Radios.list.length > 0;
+			for (const r of Radios.list) {
+				if (!cards[r.id]) {
+					cards[r.id] = radioCard(r);
+					picked.append(cards[r.id].node);
+				}
+				cards[r.id].update();
+			}
+			for (const id of Object.keys(cards)) {
+				if (!Radios.list.some(r => String(r.id) === id)) { cards[id].node.remove(); delete cards[id]; }
+			}
 		},
 	};
 })();
