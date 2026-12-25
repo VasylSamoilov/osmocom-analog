@@ -3070,6 +3070,303 @@ static void file_sample_clock(void)
 	sample_clock_start();
 }
 
+/* The multiplex file as the input of the one station: checked, opened, its rate taken */
+static int main_mpx_input(void)
+{
+	if (st->tx || !st->rx) {
+		fprintf(stderr, "--mpx-in: RX only (-R), it is what was received\n");
+		return -EINVAL;
+	}
+	if (sdr_config->rx_file || sdr_config->tx_file || sdr_config->backend) {
+		fprintf(stderr, "--mpx-in is the input: no SDR, IQ file or SDR backend with it\n");
+		return -EINVAL;
+	}
+	if (st->use_afc || st->radio_opts.rx_sql.mode != FMSQL_OFF) {
+		fprintf(stderr, "--mpx-in: no AFC and no noise squelch (they need the I/Q)\n");
+		return -EINVAL;
+	}
+	st->radio_opts.mpx_in = 1;
+	/* the CNR's level is the file's (--mpx-scale): soft mute off, the stereo full, unless given */
+	if (!rx_stereo_given)
+		st->radio_opts.rx_stereo_mode = RX_STEREO_FULL;
+	if (!rx_soft_mute_given)
+		st->radio_opts.rx_soft_mute_db = 0.0;
+	sdr_config->rx_file = mpx_in_file;
+	sdr_config->rx_file_real = mpx_channel;
+	if (sdr_file_rx_open() < 0)
+		return -EINVAL;
+	/* fast: the recordings wait for the disk instead of dropping (as the IQ file device) */
+	if (sdr_config->file_fast)
+		wave_set_blocking(1);
+	station_log(st);
+	station_signal();
+	station_log(NULL);
+	st->iq_rate = sdr_file_rx_rate();
+
+	return 0;
+}
+
+/* The directions of all stations, and the SDR limited to the one that is used */
+static void main_directions(int *any_rx, int *any_tx)
+{
+	int si;
+
+	/* a program that only receives leaves the SDR's transmit side off, one that only
+	 * sends its receive side; several stations: the directions of all of them */
+	for (si = 0; si < num_stations; si++) {
+		*any_rx |= stations[si].rx;
+		*any_tx |= stations[si].tx;
+	}
+	if (*any_rx && !*any_tx) {
+		if (sdr_config->tx_only) {
+			fprintf(stderr, "Conflicting options: --rx cannot be combined with --sdr-tx-only\n");
+			exit(EXIT_FAILURE);
+		}
+		sdr_config->rx_only = 1;
+	}
+	if (*any_tx && !*any_rx) {
+		if (sdr_config->rx_only) {
+			fprintf(stderr, "Conflicting options: --tx cannot be combined with --sdr-rx-only\n");
+			exit(EXIT_FAILURE);
+		}
+		sdr_config->tx_only = 1;
+	}
+}
+
+/* The SDR opened and started: a band per station, or the one station's device; none with a multiplex file.
+ * Returns -1 on failure (what was opened stays in *sdr_p) */
+static int main_open_sdr(void **sdr_p, int any_rx, int any_tx)
+{
+	int rc;
+
+	if (num_stations > 1) {
+		/* a band per station; the spectral measurement is one station's */
+		rc = stations_sdr_open(sdr_p, any_rx, any_tx);
+		if (rc < 0) {
+			fprintf(stderr, "The SDR (several stations) could not be opened (see above), exiting.\n");
+			return -1;
+		}
+		file_sample_clock();
+		if (*sdr_p && sdr_start(*sdr_p) < 0) {
+			fprintf(stderr, "The SDR (several stations) did not start (see above), exiting.\n");
+			return -1;
+		}
+	} else if (mpx_in_file) {
+		/* the multiplex file is the input: no SDR (its time: the file's, read fast) */
+		file_sample_clock();
+	} else {
+		double tx_frequencies[1], rx_frequencies[1];
+		int am[1];
+		tx_frequencies[0] = st->frequency;
+		rx_frequencies[0] = st->frequency;
+		am[0] = 0;
+		/* the SDR not opened or started: an error exit, as with several stations */
+		*sdr_p = sdr_open(0, NULL, tx_frequencies, rx_frequencies, am, 0, 0.0, st->iq_rate, st->buffer_size, 1.0, 0.0, 0.0, 0.0);
+		if (!*sdr_p) {
+			fprintf(stderr, "The SDR could not be opened (see above), exiting.\n");
+			return -1;
+		}
+		if (st->radio_opts.rx_band_filtered) {
+			/* flat over the station's band (+-baseband extent, 90 %), stopped from 120 %:
+			 * +-115 / 154 kHz for stereo + RDS (synthetic: separation 58-75 dB) */
+			double half = st->radio.baseband_extent;
+			if (sdr_set_rx_band_filter(*sdr_p, 0.9 * half, 1.2 * half) < 0) {
+				fprintf(stderr, "The SDR's RX band filter could not be set (see above), exiting.\n");
+				return -1;
+			}
+		}
+		file_sample_clock();
+		if (sdr_start(*sdr_p) < 0) {
+			fprintf(stderr, "The SDR did not start (see above), exiting.\n");
+			return -1;
+		}
+
+		/* Configure spectral measurement - center matches SDR tuned frequency */
+		sdr_spectral_configure(sdr_get_samplerate(*sdr_p), st->frequency);
+		if (st->frequency > 0.0)
+			st->spectral_freq_idx = sdr_spectral_register_freq(st->frequency);
+	}
+
+	return 0;
+}
+
+/* The SDR, the stations and the settings on the control socket */
+static void main_control_add(void *sdr)
+{
+	int si;
+
+	if (sdr && sdr_control_add(sdr) < 0)
+		LOGP(DCONTROL, LOGL_ERROR, "The SDR is not on the control socket.\n");
+	radio_control_set_tune(station_tune);
+	for (si = 0; si < num_stations; si++) {
+		station_t *s = &stations[si];
+
+		if (radio_control_add(si, &s->radio, s->meter, s->rx, s->tx) < 0)
+			LOGP(DCONTROL, LOGL_ERROR, "Station %d is not on the control socket.\n", si + 1);
+	}
+	config_control_add();
+	control_start("osmoradio", PACKAGE_VERSION, control_where_asked);
+}
+
+/* Several stations: the SDR's receive status every 10 ms and each band's faults once a second */
+static void main_report_bands(void *sdr, double *server_poll, double *band_report)
+{
+	int si;
+
+	/* the SDR's RX status (raw ring, clipping, overflow: as the backend does) every 10 ms */
+	if (sdr && now_s() - *server_poll >= 0.010) {
+		*server_poll = now_s();
+		sdr_server_poll(sdr);
+	}
+	/* each band's faults, once a second when they change
+	 * (as sdr.c's engine mode does for its channels) */
+	if (now_s() - *band_report >= 1.0) {
+		for (si = 0; si < num_stations; si++) {
+			station_t *s = &stations[si];
+			sdr_view_t *v = bands.band[s->band].port->view;
+
+			if (v->tx_missing != s->band_missing || v->rx_dropped != s->band_dropped)
+				LOGP(DSDR, LOGL_ERROR, "Station %s: TX rows missing %ld, RX rows dropped %ld in the last %.1f s (total %ld / %ld)\n",
+				     s->band_name, (long)(v->tx_missing - s->band_missing), (long)(v->rx_dropped - s->band_dropped),
+				     now_s() - *band_report, (long)v->tx_missing, (long)v->rx_dropped);
+			s->band_missing = v->tx_missing;
+			s->band_dropped = v->rx_dropped;
+		}
+		*band_report = now_s();
+	}
+}
+
+/* A key of the one station. Returns 1 when it was one (the next is read at once) */
+static int main_key(int c)
+{
+	switch (c) {
+	case 3:
+		/* quit */
+//			if (clear_console_text)
+//				clear_console_text();
+		printf("CTRL+c received, quitting!\n");
+		quit = 1;
+		return 1;
+#if 0
+- carrier frequency
+- deviation
+- modulation index
+- stereo pilot
+	case 'm':
+		/* toggle measurements display */
+		display_iq_on(0);
+		display_spectrum_on(0);
+		display_wave_on(0);
+		display_measurements_on(-1);
+		return 1;
+#endif
+	case 'q':
+		/* toggle IQ display */
+		display_measurements_on(0);
+		display_spectrum_on(0);
+		display_wave_on(0);
+		display_iq_on(-1);
+		return 1;
+	case 's':
+		/* toggle spectrum display */
+		display_measurements_on(0);
+		display_iq_on(0);
+		display_wave_on(0);
+		display_spectrum_on(-1);
+		return 1;
+	case 'w':
+		/* toggle wave display */
+		display_measurements_on(0);
+		display_iq_on(0);
+		display_spectrum_on(0);
+		display_wave_on(-1);
+		return 1;
+	case 'b':
+		calibrate_bias();
+		return 1;
+	case 'o':
+		/* FM stereo mode: stereo, blend, highblend, mono, ... */
+		if (st->rx && st->stereo) {
+			static const int order[4] = { RX_STEREO_FULL, RX_STEREO_BLEND, RX_STEREO_AUTO, RX_STEREO_MONO };
+			int k;
+			for (k = 0; k < 4 && order[k] != st->radio.opts.rx_stereo_mode; k++);
+			radio_set_stereo_mode(&st->radio, order[(k + 1) % 4]);
+		}
+		return 1;
+	case 'u':
+		/* FM soft mute on / off */
+		if (st->rx)
+			radio_set_soft_mute(&st->radio, !st->radio.rx_mute_on);
+		return 1;
+	case 'd':
+		/* dump RDS status */
+		if (st->rx && st->rds)
+			rds_decoder_status(&st->radio.rds_dec);
+		return 1;
+	case 'f':
+		/* cycle RDS presets */
+		if (st->tx && st->rds)
+			rds_next_preset(&st->radio);
+		return 1;
+	case '1':
+		/* flip RT A/B flag */
+		if (st->tx && st->rds)
+			rds_flip_rt_ab(&st->radio);
+		return 1;
+	case '2':
+		/* flip RT+ item_running */
+		if (st->tx && st->rds)
+			rds_flip_rtplus_item_running(&st->radio);
+		return 1;
+	case '3':
+		/* flip RT+ item_toggle */
+		if (st->tx && st->rds)
+			rds_flip_rtplus_toggle(&st->radio);
+		return 1;
+	}
+
+	return 0;
+}
+
+/* The end of the program: control socket, SDR, stations, libraries */
+static void main_close(void *sdr, int num_started)
+{
+	int si;
+
+	control_stop();
+	radio_control_remove();
+	sdr_control_remove();
+
+	/* reset real time prio */
+	if (rt_prio > 0) {
+		struct sched_param schedp;
+
+		memset(&schedp, 0, sizeof(schedp));
+		schedp.sched_priority = 0;
+		sched_setscheduler(0, SCHED_OTHER, &schedp);
+	}
+
+	/* the bands before the SDR: the engine frees its groups at exit, and
+	 * a group of stopped device threads would not go */
+	if (num_stations > 1)
+		sdr_bands_close(&bands);
+	if (sdr)
+		sdr_close(sdr);
+	if (mpx_in_file)
+		sdr_file_rx_close();
+	for (si = 0; si < num_started; si++) {
+		station_log(&stations[si]);
+		station_exit(&stations[si]);
+	}
+	station_log(NULL);
+
+	/* global exits */
+	fm_exit();
+	am_exit();
+
+	options_free();
+}
+
 int main(int argc, char *argv[])
 {
 	int rc, argi, si, any_rx = 0, any_tx = 0, num_started = 0, exit_rc = 0;
@@ -3158,35 +3455,9 @@ int main(int argc, char *argv[])
 		st->radio_opts.mpx_out_rate = mpx_rate;
 	}
 	if (mpx_in_file) {
-		if (st->tx || !st->rx) {
-			fprintf(stderr, "--mpx-in: RX only (-R), it is what was received\n");
-			return -EINVAL;
-		}
-		if (sdr_config->rx_file || sdr_config->tx_file || sdr_config->backend) {
-			fprintf(stderr, "--mpx-in is the input: no SDR, IQ file or SDR backend with it\n");
-			return -EINVAL;
-		}
-		if (st->use_afc || st->radio_opts.rx_sql.mode != FMSQL_OFF) {
-			fprintf(stderr, "--mpx-in: no AFC and no noise squelch (they need the I/Q)\n");
-			return -EINVAL;
-		}
-		st->radio_opts.mpx_in = 1;
-		/* the CNR's level is the file's (--mpx-scale): soft mute off, the stereo full, unless given */
-		if (!rx_stereo_given)
-			st->radio_opts.rx_stereo_mode = RX_STEREO_FULL;
-		if (!rx_soft_mute_given)
-			st->radio_opts.rx_soft_mute_db = 0.0;
-		sdr_config->rx_file = mpx_in_file;
-		sdr_config->rx_file_real = mpx_channel;
-		if (sdr_file_rx_open() < 0)
-			return -EINVAL;
-		/* fast: the recordings wait for the disk instead of dropping (as the IQ file device) */
-		if (sdr_config->file_fast)
-			wave_set_blocking(1);
-		station_log(st);
-		station_signal();
-		station_log(NULL);
-		st->iq_rate = sdr_file_rx_rate();
+		rc = main_mpx_input();
+		if (rc < 0)
+			return rc;
 	} else {
 		rc = sdr_configure(st->iq_rate);
 		if (rc < 0)
@@ -3205,29 +3476,7 @@ int main(int argc, char *argv[])
 		st = &stations[0];
 	}
 
-	/* Keep SDR direction flags in sync with radio app direction flags.
-	 * Without this, --rx / --tx still leaves the opposite SDR path enabled,
-	 * which breaks RX-only SDRs (e.g. RTL-SDR) and needlessly initializes
-	 * TX-side radio components in receive-only mode. Several stations: the
-	 * directions of all of them. */
-	for (si = 0; si < num_stations; si++) {
-		any_rx |= stations[si].rx;
-		any_tx |= stations[si].tx;
-	}
-	if (any_rx && !any_tx) {
-		if (sdr_config->tx_only) {
-			fprintf(stderr, "Conflicting options: --rx cannot be combined with --sdr-tx-only\n");
-			exit(EXIT_FAILURE);
-		}
-		sdr_config->rx_only = 1;
-	}
-	if (any_tx && !any_rx) {
-		if (sdr_config->rx_only) {
-			fprintf(stderr, "Conflicting options: --tx cannot be combined with --sdr-rx-only\n");
-			exit(EXIT_FAILURE);
-		}
-		sdr_config->tx_only = 1;
-	}
+	main_directions(&any_rx, &any_tx);
 
 	if (num_stations > 1 && stations_refused() < 0)
 		return -EINVAL;
@@ -3260,57 +3509,9 @@ int main(int argc, char *argv[])
 		}
 	}
 
-	if (num_stations > 1) {
-		/* a band per station; the spectral measurement is one station's */
-		rc = stations_sdr_open(&sdr, any_rx, any_tx);
-		if (rc < 0) {
-			fprintf(stderr, "The SDR (several stations) could not be opened (see above), exiting.\n");
-			exit_rc = 1;
-			goto error;
-		}
-		file_sample_clock();
-		if (sdr && sdr_start(sdr) < 0) {
-			fprintf(stderr, "The SDR (several stations) did not start (see above), exiting.\n");
-			exit_rc = 1;
-			goto error;
-		}
-	} else if (mpx_in_file) {
-		/* the multiplex file is the input: no SDR (its time: the file's, read fast) */
-		file_sample_clock();
-	} else {
-		double tx_frequencies[1], rx_frequencies[1];
-		int am[1];
-		tx_frequencies[0] = st->frequency;
-		rx_frequencies[0] = st->frequency;
-		am[0] = 0;
-		/* the SDR not opened or started: an error exit, as with several stations */
-		sdr = sdr_open(0, NULL, tx_frequencies, rx_frequencies, am, 0, 0.0, st->iq_rate, st->buffer_size, 1.0, 0.0, 0.0, 0.0);
-		if (!sdr) {
-			fprintf(stderr, "The SDR could not be opened (see above), exiting.\n");
-			exit_rc = 1;
-			goto error;
-		}
-		if (st->radio_opts.rx_band_filtered) {
-			/* flat over the station's band (+-baseband extent, 90 %), stopped from 120 %:
-			 * +-115 / 154 kHz for stereo + RDS (synthetic: separation 58-75 dB) */
-			double half = st->radio.baseband_extent;
-			if (sdr_set_rx_band_filter(sdr, 0.9 * half, 1.2 * half) < 0) {
-				fprintf(stderr, "The SDR's RX band filter could not be set (see above), exiting.\n");
-				exit_rc = 1;
-				goto error;
-			}
-		}
-		file_sample_clock();
-		if (sdr_start(sdr) < 0) {
-			fprintf(stderr, "The SDR did not start (see above), exiting.\n");
-			exit_rc = 1;
-			goto error;
-		}
-
-		/* Configure spectral measurement - center matches SDR tuned frequency */
-		sdr_spectral_configure(sdr_get_samplerate(sdr), st->frequency);
-		if (st->frequency > 0.0)
-			st->spectral_freq_idx = sdr_spectral_register_freq(st->frequency);
+	if (main_open_sdr(&sdr, any_rx, any_tx) < 0) {
+		exit_rc = 1;
+		goto error;
 	}
 
 	/* prepare terminal (the keys: one station only) */
@@ -3330,17 +3531,7 @@ int main(int argc, char *argv[])
 	signal(SIGTERM, sighandler);
 	signal(SIGPIPE, sighandler);
 
-	if (sdr && sdr_control_add(sdr) < 0)
-		LOGP(DCONTROL, LOGL_ERROR, "The SDR is not on the control socket.\n");
-	radio_control_set_tune(station_tune);
-	for (si = 0; si < num_stations; si++) {
-		station_t *s = &stations[si];
-
-		if (radio_control_add(si, &s->radio, s->meter, s->rx, s->tx) < 0)
-			LOGP(DCONTROL, LOGL_ERROR, "Station %d is not on the control socket.\n", si + 1);
-	}
-	config_control_add();
-	control_start("osmoradio", PACKAGE_VERSION, control_where_asked);
+	main_control_add(sdr);
 
 	printf("Starting radio...\n");
 	for (si = 0; si < num_stations; si++) {
@@ -3385,28 +3576,7 @@ int main(int argc, char *argv[])
 		control_poll(control_time());
 
 		if (num_stations > 1) {
-			/* each station in turn; the SDR's RX status (raw ring,
-			 * clipping, overflow: as the backend does) every 10 ms */
-			if (sdr && now_s() - server_poll >= 0.010) {
-				server_poll = now_s();
-				sdr_server_poll(sdr);
-			}
-			/* each band's faults, once a second when they change
-			 * (as sdr.c's engine mode does for its channels) */
-			if (now_s() - band_report >= 1.0) {
-				for (si = 0; si < num_stations; si++) {
-					station_t *s = &stations[si];
-					sdr_view_t *v = bands.band[s->band].port->view;
-
-					if (v->tx_missing != s->band_missing || v->rx_dropped != s->band_dropped)
-						LOGP(DSDR, LOGL_ERROR, "Station %s: TX rows missing %ld, RX rows dropped %ld in the last %.1f s (total %ld / %ld)\n",
-						     s->band_name, (long)(v->tx_missing - s->band_missing), (long)(v->rx_dropped - s->band_dropped),
-						     now_s() - band_report, (long)v->tx_missing, (long)v->rx_dropped);
-					s->band_missing = v->tx_missing;
-					s->band_dropped = v->rx_dropped;
-				}
-				band_report = now_s();
-			}
+			main_report_bands(sdr, &server_poll, &band_report);
 			for (si = 0; si < num_stations; si++) {
 				station_log(&stations[si]);
 				rc = station_poll(&stations[si], sdr);
@@ -3432,91 +3602,8 @@ int main(int argc, char *argv[])
 		/* process keyboard input */
 next_char:
 		c = get_char();
-		switch (c) {
-		case 3:
-			/* quit */
-//			if (clear_console_text)
-//				clear_console_text();
-			printf("CTRL+c received, quitting!\n");
-			quit = 1;
+		if (main_key(c))
 			goto next_char;
-#if 0
-- carrier frequency
-- deviation
-- modulation index
-- stereo pilot
-		case 'm':
-			/* toggle measurements display */
-			display_iq_on(0);
-			display_spectrum_on(0);
-			display_wave_on(0);
-			display_measurements_on(-1);
-			goto next_char;
-#endif
-		case 'q':
-			/* toggle IQ display */
-			display_measurements_on(0);
-			display_spectrum_on(0);
-			display_wave_on(0);
-			display_iq_on(-1);
-			goto next_char;
-		case 's':
-			/* toggle spectrum display */
-			display_measurements_on(0);
-			display_iq_on(0);
-			display_wave_on(0);
-			display_spectrum_on(-1);
-			goto next_char;
-		case 'w':
-			/* toggle wave display */
-			display_measurements_on(0);
-			display_iq_on(0);
-			display_spectrum_on(0);
-			display_wave_on(-1);
-			goto next_char;
-		case 'b':
-			calibrate_bias();
-			goto next_char;
-		case 'o':
-			/* FM stereo mode: stereo, blend, highblend, mono, ... */
-			if (st->rx && st->stereo) {
-				static const int order[4] = { RX_STEREO_FULL, RX_STEREO_BLEND, RX_STEREO_AUTO, RX_STEREO_MONO };
-				int k;
-				for (k = 0; k < 4 && order[k] != st->radio.opts.rx_stereo_mode; k++);
-				radio_set_stereo_mode(&st->radio, order[(k + 1) % 4]);
-			}
-			goto next_char;
-		case 'u':
-			/* FM soft mute on / off */
-			if (st->rx)
-				radio_set_soft_mute(&st->radio, !st->radio.rx_mute_on);
-			goto next_char;
-		case 'd':
-			/* dump RDS status */
-			if (st->rx && st->rds)
-				rds_decoder_status(&st->radio.rds_dec);
-			goto next_char;
-		case 'f':
-			/* cycle RDS presets */
-			if (st->tx && st->rds)
-				rds_next_preset(&st->radio);
-			goto next_char;
-		case '1':
-			/* flip RT A/B flag */
-			if (st->tx && st->rds)
-				rds_flip_rt_ab(&st->radio);
-			goto next_char;
-		case '2':
-			/* flip RT+ item_running */
-			if (st->tx && st->rds)
-				rds_flip_rtplus_item_running(&st->radio);
-			goto next_char;
-		case '3':
-			/* flip RT+ item_toggle */
-			if (st->tx && st->rds)
-				rds_flip_rtplus_toggle(&st->radio);
-			goto next_char;
-		}
 	}
 
 error_start:
@@ -3536,38 +3623,7 @@ error_start:
 		tcsetattr(0, TCSANOW, &term_orig);
 	
 error:
-	control_stop();
-	radio_control_remove();
-	sdr_control_remove();
-
-	/* reset real time prio */
-	if (rt_prio > 0) {
-		struct sched_param schedp;
-
-		memset(&schedp, 0, sizeof(schedp));
-		schedp.sched_priority = 0;
-		sched_setscheduler(0, SCHED_OTHER, &schedp);
-	}
-
-	/* the bands before the SDR: the engine frees its groups at exit, and
-	 * a group of stopped device threads would not go */
-	if (num_stations > 1)
-		sdr_bands_close(&bands);
-	if (sdr)
-		sdr_close(sdr);
-	if (mpx_in_file)
-		sdr_file_rx_close();
-	for (si = 0; si < num_started; si++) {
-		station_log(&stations[si]);
-		station_exit(&stations[si]);
-	}
-	station_log(NULL);
-
-	/* global exits */
-	fm_exit();
-	am_exit();
-
-	options_free();
+	main_close(sdr, num_started);
 
 	return exit_rc;
 }
