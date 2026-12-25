@@ -41,6 +41,12 @@ typedef struct pages_ops {
 	void	(*get)(const void *msg, page_info_t *info);
 	/* take the message out of the queue, which calls pages_remove(); 0 or -errno with the reason in why */
 	int	(*cancel)(void *msg, char *why, size_t len);
+	/* settings of the queue, as those of a component (control.h); NULL: none */
+	const setting_t		*settings;
+	size_t			cfg_size;
+	void	(*get_cfg)(void *obj, void *cfg);
+	int	(*apply)(void *obj, const void *cfg, char *why, size_t len);
+	const control_option_t	*options;
 } pages_ops_t;
 
 typedef struct pages {

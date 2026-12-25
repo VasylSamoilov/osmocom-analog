@@ -46,6 +46,8 @@
 
 #define FLEX_MAX_QUEUE_DEPTH 256
 
+int flex_queue_size = FLEX_MSG_QUEUE_DEFAULT;
+
 /* Map polarity double (+1.0/-1.0) to index (0=normal, 1=inverted). */
 static inline int pol_index(double polarity)
 {
@@ -312,7 +314,7 @@ static flex_msg_t *flex_msg_queue(flex_t *flex, uint64_t capcode, enum flex_msg_
 	flex_log_capcode(capcode, msg_type);
 
 	/* a message may get another polarity later, but the queue of the default one is checked */
-	if (!part && flex->tx_pol[pi].msg_count >= FLEX_MSG_QUEUE_MAX) {
+	if (!part && flex->tx_pol[pi].msg_count >= flex_queue_size) {
 		LOGP(DFLEX, LOGL_NOTICE,
 		     "Queue overflow: polarity=%s depth=%d, rejecting capcode=%" PRIu64 "\n",
 		     (pi == FLEX_POL_INVERTED) ? "inverted" : "normal",
@@ -561,7 +563,7 @@ int flex_tempgroup_enqueue(flex_t *flex, const uint64_t *capcodes,
 		}
 	}
 	/* a setup for each member and the message */
-	if (flex->tx_pol[pol].msg_count + count + 1 > FLEX_MSG_QUEUE_MAX) {
+	if (flex->tx_pol[pol].msg_count + count + 1 > flex_queue_size) {
 		snprintf(why, why_len, "tempgroup: no room in the queue for %d messages", count + 1);
 		return -EINVAL;
 	}
@@ -963,7 +965,7 @@ static int flex_split_message(flex_t *flex, flex_msg_t *msg, int always)
 		return 0;
 	}
 
-	room = FLEX_MSG_QUEUE_MAX - flex->tx_pol[pol_index(msg->polarity)].msg_count;
+	room = flex_queue_size - flex->tx_pol[pol_index(msg->polarity)].msg_count;
 	if (count - 1 > room && !always) {
 		if (!msg->split_waits)
 			LOGP(DFLEX, LOGL_NOTICE,

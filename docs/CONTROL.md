@@ -202,6 +202,11 @@ The arguments of `page`: `to` (the pager), `type` and `text` (UTF-8; a character
 A message that cannot be sent is refused with the reason; one that is being sent cannot be cancelled.
 The FIFO (`--fifo`) takes the same way.
 
+`flex/queue` has the setting `size` (option `--queue-size`, 32 to 262144, default 32768): the messages
+that may wait in the queue of each polarity. A message beyond that is refused with "the queue is
+full". A smaller value takes nothing out of the queue: new messages are refused until it is shorter.
+A message that is longer than a frame waits whole until all its parts fit.
+
 The command FIFOs are by default in the directory of the sockets, made with mode 0600, so that
 only the user can write to them, as with the socket: `pocsag_msg_send`, `flex_msg_send`,
 `golay_msg_send`, `ermes_msg_send`, `nmt_sms_deliver`, `nmt_cmd`, `mpt1327_cmd`, `amps_control` and

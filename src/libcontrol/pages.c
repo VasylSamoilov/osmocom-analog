@@ -139,6 +139,8 @@ int pages_queue_open(pages_t *pages, const char *parent, const pages_ops_t *ops)
 	snprintf(pages->path, sizeof(pages->path), "%s/queue", parent);
 	pages->c = (control_component_t){
 		.path = pages->path, .help = "messages to be sent", .obj = pages,
+		.settings = ops->settings, .cfg_size = ops->cfg_size, .get_cfg = ops->get_cfg, .apply = ops->apply,
+		.options = ops->options,
 		.status = queue_fields, .status_size = sizeof(pages_t), .get_status = queue_get_status,
 		.events = queue_events,
 	};

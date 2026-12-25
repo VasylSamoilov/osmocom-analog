@@ -254,4 +254,34 @@ static const control_action_t page_actions[] = {
 	{ .name = NULL }
 };
 
-const pages_ops_t flex_pages = { .actions = page_actions, .get = get_page, .cancel = cancel_page };
+typedef struct queue_cfg {
+	int	size;
+} queue_cfg_t;
+
+static const setting_t queue_settings[] = {
+	{ .name = "size", .type = SETTING_INT, .offset = offsetof(queue_cfg_t, size), .def = FLEX_MSG_QUEUE_DEFAULT,
+	  .min = FLEX_MSG_QUEUE_LOWEST, .max = FLEX_MSG_QUEUE_HIGHEST, .range = SETTING_REFUSE, .unit = "messages",
+	  .help = "messages that may wait in the queue of each polarity; with more than that waiting, new ones are refused until the queue is shorter" },
+	{ .name = NULL }
+};
+
+static const control_option_t queue_options[] = {
+	{ "size", "queue-size", NULL, NULL, NULL },
+	{ NULL, NULL, NULL, NULL, NULL }
+};
+
+static void queue_get_cfg(void __attribute__((unused)) *obj, void *cfg)
+{
+	((queue_cfg_t *)cfg)->size = flex_queue_size;
+}
+
+static int queue_apply(void __attribute__((unused)) *obj, const void *cfg, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	flex_queue_size = ((const queue_cfg_t *)cfg)->size;
+	return 0;
+}
+
+const pages_ops_t flex_pages = {
+	.actions = page_actions, .get = get_page, .cancel = cancel_page,
+	.settings = queue_settings, .cfg_size = sizeof(queue_cfg_t), .get_cfg = queue_get_cfg, .apply = queue_apply, .options = queue_options,
+};

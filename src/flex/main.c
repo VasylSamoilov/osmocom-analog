@@ -160,6 +160,7 @@ static const char *oneshot_station_id = "";	/* saved capcode for sweep re-enqueu
 #define OPT_FIFO_FILE		3039
 #define OPT_AFC_RANGE		3040
 #define OPT_RX_TONE_ONLY	3041
+#define OPT_QUEUE_SIZE		3042
 
 void print_help(const char *arg0)
 {
@@ -326,6 +327,10 @@ void print_help(const char *arg0)
 	printf("    --send-delay <0-1920>\n");
 	printf("        Default frames to defer initial TX (default 0 = immediate).\n");
 	printf("        Delays first transmission by N frames after enqueue.\n");
+	printf("    --queue-size <%d-%d>\n", FLEX_MSG_QUEUE_LOWEST, FLEX_MSG_QUEUE_HIGHEST);
+	printf("        Messages that may wait in the queue of each polarity (default %d).\n", FLEX_MSG_QUEUE_DEFAULT);
+	printf("        A message beyond that is refused. A waiting message takes about\n");
+	printf("        4.6 kB of memory: 150 MB for 32768 messages of one polarity.\n");
 	printf("    --hack-for-non-standard-decoders\n");
 	printf("        Enable block-boundary fixup for non-standard decoders.\n");
 	printf("        PDW and multimon-ng use idle-word detection (not in the\n");
@@ -534,6 +539,7 @@ static void add_options(void)
 	option_add(OPT_MAX_MSG_NUMBER, "max-message-number", 1);
 	option_add(OPT_AFC_RANGE, "afc-range", 1);
 	option_add(OPT_RX_TONE_ONLY, "rx-tone-only", 0);
+	option_add(OPT_QUEUE_SIZE, "queue-size", 1);
 	option_add(OPT_FIFO, "fifo", 1);
 	option_add(OPT_FIFO_FILE, "fifo-file", 1);
 }
@@ -990,6 +996,13 @@ static int handle_options(int short_option, int argi, char **argv)
 		default_send_delay = atoi(argv[argi]);
 		if (default_send_delay < 0 || default_send_delay > 1920) {
 			fprintf(stderr, "Send delay must be 0-1920 frames, use '-h' for help.\n");
+			return -EINVAL;
+		}
+		break;
+	case OPT_QUEUE_SIZE:
+		flex_queue_size = atoi(argv[argi]);
+		if (flex_queue_size < FLEX_MSG_QUEUE_LOWEST || flex_queue_size > FLEX_MSG_QUEUE_HIGHEST) {
+			fprintf(stderr, "Queue size must be %d-%d messages, use '-h' for help.\n", FLEX_MSG_QUEUE_LOWEST, FLEX_MSG_QUEUE_HIGHEST);
 			return -EINVAL;
 		}
 		break;

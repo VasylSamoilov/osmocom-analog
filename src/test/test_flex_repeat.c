@@ -410,7 +410,7 @@ static void check_group_refused(int room, int expect_refused)
 	char why[256] = "";
 	int rc, added = 0, ok, *count = &flex.tx_pol[FLEX_POL_NORMAL].msg_count, real_count = *count;
 
-	*count = FLEX_MSG_QUEUE_MAX - room;
+	*count = flex_queue_size - room;
 	rc = flex_tempgroup_enqueue(&flex, members, NULL, 2, FLEX_MSG_TYPE_ALPHA, "Hello", 5, 1600, FLEX_MOD_2FSK, 1.0, 0, -1, 0, why, sizeof(why));
 	while (flex.msg_list) {
 		flex_msg_destroy(flex.msg_list);
@@ -887,6 +887,10 @@ int main(void)
 	check_full_last_part();
 	check_group_refused(2, 1);
 	check_group_refused(3, 0);
+	flex_queue_size = FLEX_MSG_QUEUE_LOWEST;
+	check_group_refused(2, 1);
+	check_group_refused(3, 0);
+	flex_queue_size = FLEX_MSG_QUEUE_DEFAULT;
 	check_two_long(0);
 	check_two_long(3);
 	check_long_numeric();

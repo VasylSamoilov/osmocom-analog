@@ -236,8 +236,11 @@ typedef struct flex_msg {
 /* Header messages waiting for their data message (STD-43A 3.10.1.2 H) */
 #define FLEX_HEADER_N_SLOTS	16
 
-/* Message queue depth limit per polarity */
-#define FLEX_MSG_QUEUE_MAX	32768
+/* Messages that the queue of one polarity takes (--queue-size), each about 4.6 kB */
+#define FLEX_MSG_QUEUE_DEFAULT	32768
+#define FLEX_MSG_QUEUE_LOWEST	32
+#define FLEX_MSG_QUEUE_HIGHEST	262144
+extern int flex_queue_size;
 
 /* BIW carousel: tracks last-transmitted frame per BIW type per phase.
  * Used for least-recently-transmitted rotation.
