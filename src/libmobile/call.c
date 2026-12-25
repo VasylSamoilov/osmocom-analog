@@ -1465,6 +1465,76 @@ static void ll_setup_req(osmo_cc_endpoint_t *ep, process_t *process, uint32_t ca
 	}
 }
 
+/* A progress message from the fixed network. Returns -1 when the codec negotiation failed */
+static int ll_progress_req(process_t *process, osmo_cc_msg_t *msg)
+{
+	uint8_t coding, location, progress;
+	int rc;
+
+	LOGP(DCALL, LOGL_INFO, "Received OSMO-CC progress from fixed network\n");
+	rc = osmo_cc_get_ie_progress(msg, 0, &coding, &location, &progress);
+	if (rc >= 0 && (progress == 1 || progress == 8)) {
+		process->net_inband = 1;
+		mtone_stop(process);
+	}
+	rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
+	if (rc < 0)
+		return -1;
+	return 0;
+}
+
+/* An alerting message from the fixed network. Returns -1 when the codec negotiation failed */
+static int ll_alert_req(process_t *process, uint32_t callref, osmo_cc_msg_t *msg)
+{
+	uint8_t coding, location, progress;
+	int rc;
+
+	LOGP(DCALL, LOGL_INFO, "Received OSMO-CC alerting from fixed network\n");
+	rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
+	if (rc < 0)
+		return -1;
+	/* Also trigger channel assignment on ALERTING (in case PROCEEDING was skipped) */
+	call_down_proceeding(callref);
+	new_state_process(callref, PROCESS_ALERTING_RO);
+	/* the network alerts without in-band audio: the mobile hears our ringback tone */
+	rc = osmo_cc_get_ie_progress(msg, 0, &coding, &location, &progress);
+	if (rc >= 0 && (progress == 1 || progress == 8))
+		process->net_inband = 1;
+	else if (mobile_tones && process->mo)
+		mtone_start(process, TONES_TONE_RINGBACK, 0);
+	return 0;
+}
+
+/* The answer of the fixed network. Returns -1 when the codec negotiation failed */
+static int ll_setup_rsp(process_t *process, uint32_t callref, osmo_cc_msg_t *msg, struct timeval tv_meter)
+{
+	int rc;
+
+	LOGP(DCALL, LOGL_INFO, "Received OSMO-CC answer from fixed network\n");
+	process->net_answered = 1;
+	mtone_stop(process);
+	rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
+	if (rc < 0)
+		return -1;
+	/* RFC 4733 telephone-event, if negotiated */
+	call_te_log(process);
+	/* Trigger channel assignment if PROCEEDING was skipped (e.g., console auto-answer) */
+	call_down_proceeding(callref);
+	new_state_process(callref, PROCESS_CONNECT);
+	LOGP(DCALL, LOGL_INFO, "Call answered\n");
+	call_down_answer(callref, &tv_meter);
+	indicate_answer_ack(callref);
+		
+	/* Initialize echo suppressor */
+	if (process->echo_config.enabled) {
+		process->echo_suppressor_enabled = 1;
+		call_echo_suppressor_init(process, 8000, 128);
+	}
+	/* Initialize DTMF */
+	call_dtmf_init(process);
+	return 0;
+}
+
 /* messages received from fixed network */
 static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t callref, osmo_cc_msg_t *msg)
 {
@@ -1541,54 +1611,16 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 		call_down_proceeding(callref);
 		break;
 	case OSMO_CC_MSG_PROGRESS_REQ:
-		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC progress from fixed network\n");
-		rc = osmo_cc_get_ie_progress(msg, 0, &coding, &location, &progress);
-		if (rc >= 0 && (progress == 1 || progress == 8)) {
-			process->net_inband = 1;
-			mtone_stop(process);
-		}
-		rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
-		if (rc < 0)
+		if (ll_progress_req(process, msg) < 0)
 			goto nego_failed;
 		break;
 	case OSMO_CC_MSG_ALERT_REQ:
-		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC alerting from fixed network\n");
-		rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
-		if (rc < 0)
+		if (ll_alert_req(process, callref, msg) < 0)
 			goto nego_failed;
-		/* Also trigger channel assignment on ALERTING (in case PROCEEDING was skipped) */
-		call_down_proceeding(callref);
-		new_state_process(callref, PROCESS_ALERTING_RO);
-		/* the network alerts without in-band audio: the mobile hears our ringback tone */
-		rc = osmo_cc_get_ie_progress(msg, 0, &coding, &location, &progress);
-		if (rc >= 0 && (progress == 1 || progress == 8))
-			process->net_inband = 1;
-		else if (mobile_tones && process->mo)
-			mtone_start(process, TONES_TONE_RINGBACK, 0);
 		break;
 	case OSMO_CC_MSG_SETUP_RSP:
-		LOGP(DCALL, LOGL_INFO, "Received OSMO-CC answer from fixed network\n");
-		process->net_answered = 1;
-		mtone_stop(process);
-		rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
-		if (rc < 0)
+		if (ll_setup_rsp(process, callref, msg, tv_meter) < 0)
 			goto nego_failed;
-		/* RFC 4733 telephone-event, if negotiated */
-		call_te_log(process);
-		/* Trigger channel assignment if PROCEEDING was skipped (e.g., console auto-answer) */
-		call_down_proceeding(callref);
-		new_state_process(callref, PROCESS_CONNECT);
-		LOGP(DCALL, LOGL_INFO, "Call answered\n");
-		call_down_answer(callref, &tv_meter);
-		indicate_answer_ack(callref);
-		
-		/* Initialize echo suppressor */
-		if (process->echo_config.enabled) {
-			process->echo_suppressor_enabled = 1;
-			call_echo_suppressor_init(process, 8000, 128);
-		}
-		/* Initialize DTMF */
-		call_dtmf_init(process);
 		break;
 	case OSMO_CC_MSG_DISC_REQ:
 		rc = osmo_cc_helper_audio_negotiate_te(msg, &process->session, &process->codec, &process->telephone_event);
