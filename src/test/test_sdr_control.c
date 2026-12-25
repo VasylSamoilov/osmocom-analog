@@ -158,6 +158,7 @@ static void recording(void *sdr, sample_t **samples)
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"sdr/rx/record.next_file\"}"), "\"ok\":true") != NULL, "it goes on in the next file");
 	receive(sdr, samples, 50);
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/record.state\"}"), "\"value\":\"recording\"") != NULL, "it runs");
+	check(strstr(ask("{\"op\":\"list\",\"addr\":\"sdr/rx/record\"}"), "\"choices\":[\"off\",\"recording\",\"disk_full\",\"failed\"]") != NULL, "the states are single words");
 	check(strstr(ask("{\"op\":\"set\",\"addr\":\"sdr/rx/record.file\",\"value\":\"./test_sdr_control_rec-001.wav\"}"), "\"error\":\"EEXIST\"") != NULL, "a file that exists is refused");
 	seconds = get("sdr/rx/record.seconds");
 	check(strstr(ask("{\"op\":\"set\",\"addr\":\"sdr/rx/record.file\",\"value\":\"\"}"), "\"ok\":true") != NULL

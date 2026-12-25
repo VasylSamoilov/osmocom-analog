@@ -309,6 +309,8 @@ int main(void)
 	check(settings_parse_list(sca_settings, &c, "dev=4000,inj=8,emph=75,tx-dev=hw:1,tx-ch=left,rx-ch=right", NULL) == 0
 	      && c.deviation == 4000.0 && c.injection == 8.0 && c.emph_us == 75.0 && !strcmp(c.tx_dev, "hw:1") && c.tx_ch == SCA_CH_LEFT && c.rx_ch == SCA_CH_RIGHT,
 	      "parse dev, inj, emph, tx-dev, tx-ch, rx-ch");
+	check(setting_find(sca_settings, "tx_ch") && !setting_find(sca_settings, "tx-ch") && setting_find_key(sca_settings, "tx-ch") == setting_find(sca_settings, "tx_ch")
+	      && settings_parse_list(sca_settings, &c, "tx_ch=left", NULL) == -EINVAL, "the setting is tx_ch, its word in a list of the command line stays tx-ch");
 	check(settings_parse_list(sca_settings, &c, "freq=120000", NULL) == -ERANGE, "freq 120 kHz refused");
 	check(settings_parse_list(sca_settings, &c, "tone=1000", NULL) < 0 && settings_parse_list(sca_settings, &c, "tone-db=-6", NULL) < 0,
 	      "no built-in test tone (tone, tone-db unknown)");

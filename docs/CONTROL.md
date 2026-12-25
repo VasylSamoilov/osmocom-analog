@@ -171,8 +171,8 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
 | `<pager>.received` | the same programs: an event for each message the receiver decodes, with the pager (`to`), type, text, `whole` or only a `part`, codewords corrected and lost, details as in the log |
 | `sdr/rx/ch<n>/rds.received` | an event for each RDS paging message a station's receiver gets, with the pager (`to`), the text in UTF-8 |
-| `sdr/tx/ch<n>/rds.page`, `sdr/tx/ch<n>/rds/queue` | `osmoradio --rds-paging`: the same for the RDS paging of a station. A call does not turn the transmitter on: while the carrier is off (no `--tx-always`, no batch) calls stay in the queue with the state `waiting for carrier` and can be cancelled; one that was cut by the end of a batch is sent again from its start |
-| `<pager>/queue`, `<pager>/queue/<n>` | how many messages wait (`waiting`), were given (`taken`) and cancelled, and the transmissions since the start (`sent_count`); each one with its pager (`to`), state (`waiting`, `sending`, with RDS paging also `waiting for carrier`), transmissions, `queued_at`, the moment it was given, and `due_at`, the moment it may be sent (not known: at once; a moment that has passed stays until the next transmission); `cancel`; event `sent` after each transmission. A subscriber gets `added` when a message is taken, its count and state right after each transmission, and `removed` when it goes; a message that is sent at once still gives `added`, `sent`, `removed`. FLEX and ERMES send by frames and by the time of the network: there `due`, seconds until the message may be sent, takes the place of `due_at`; it counts and is marked `ticks` |
+| `sdr/tx/ch<n>/rds.page`, `sdr/tx/ch<n>/rds/queue` | `osmoradio --rds-paging`: the same for the RDS paging of a station. A call does not turn the transmitter on: while the carrier is off (no `--tx-always`, no batch) calls stay in the queue with the state `waiting_for_carrier` and can be cancelled; one that was cut by the end of a batch is sent again from its start |
+| `<pager>/queue`, `<pager>/queue/<n>` | how many messages wait (`waiting`), were given (`taken`) and cancelled, and the transmissions since the start (`sent_count`); each one with its pager (`to`), state (`waiting`, `sending`, with RDS paging also `waiting_for_carrier`), transmissions, `queued_at`, the moment it was given, and `due_at`, the moment it may be sent (not known: at once; a moment that has passed stays until the next transmission); `cancel`; event `sent` after each transmission. A subscriber gets `added` when a message is taken, its count and state right after each transmission, and `removed` when it goes; a message that is sent at once still gives `added`, `sent`, `removed`. FLEX and ERMES send by frames and by the time of the network: there `due`, seconds until the message may be sent, takes the place of `due_at`; it counts and is marked `ticks` |
 | `nmt.move`, `nmt.power` | the call of a phone goes on on another traffic channel (`channel`, 0: any free one); output power of a phone in a call (`level` 0 .. 3) |
 | `nmt/sms`, `nmt/sms/queue/<n>` | `send`: a short message to a phone. It waits in the queue until the phone has taken it: tried every `interval` seconds (60), after a call of the phone or when the phone has memory again, for `keep` seconds (a day); 0: one try. How many were taken by phones (`confirmed_count`), refused (`failed_count`), given up (`expired_count`) and received from phones (`received_count`); the last message from a phone; `cancel`; events `received`, `confirmed` (a phone has taken a message), `failed`, `expired` |
 | `nmt/mwi` | `set`: message waiting indicators of a phone (`sms`, `voice`, `fax`, `email`, `data`), at once or in its call; how many were confirmed and not answered (`confirmed_count`, `failed_count`); events `confirmed`, `failed`. The network can only set them, the phone resets them |
@@ -246,7 +246,9 @@ SDR the settings in the table above are `live`, the others `restart`; those of t
 A change lasts until the program ends. `osmo-ctl <program> do config.save` writes the settings
 that are not as they were at the start, whatever has changed them, into the config file of the
 program (`config.file`), as the command line option with the same value. All other lines of the file stay as they are; a line of
-the same option is replaced. The answer lists what is `saved` and what is `not_saved`, with the
+the same option is replaced. Names on the socket have no dash: `dcs_sense` of `subaudible` and `tx_dev`, `tx_ch`, `tx_file`,
+`rx_dev`, `rx_ch`, `rx_file` of a subcarrier are `dcs-sense`, `tx-dev` ... in the lists of the command line and of the file.
+A value of a status is one word as well (`disk_full`, `not_synchronised`, `waiting_for_carrier`). The answer lists what is `saved` and what is `not_saved`, with the
 reason.
 
 - Saved are gain, bandwidth, antenna and ppm of `sdr/rx` and `sdr/tx`, `sdr/rpitx`, the trim of
@@ -376,7 +378,7 @@ most 16 MiB) loses the oldest frames; it sees that, and how many, from the count
 frames older than `begun` less the size of the ring are no longer valid.
 
 The program does nothing for a stream that nobody holds. A client holds it until `unstream` or until
-it disconnects; the event `ended` tells it that the component is gone. A client may hold 8 streams.
+it disconnects; the event `stream_ended` tells it that the component is gone. A client may hold 8 streams.
 
 Over TCP the samples follow the answer. A stream takes a connection of its own there (it begins with
 `hello` and the secret like every TCP connection): from the answer

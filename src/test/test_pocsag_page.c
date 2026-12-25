@@ -126,6 +126,7 @@ int main(void)
 	check(strstr(page("\"to\":\"200\",\"text\":\"12x\",\"type\":\"numeric\""), "EINVAL") != NULL, "letters in a numeric message");
 	check(is(".waiting", "2") && is(".taken", "2"), "two in the queue");
 	check(is("/1.to", "\"1234567B\"") && is("/1.type", "\"alpha\"") && is("/1.state", "\"waiting\"") && is("/1.due_at", "null"), "the first one waits");
+	check(strstr(ask("{\"op\":\"list\",\"addr\":\"pocsag/queue/1\"}"), "\"choices\":[\"waiting\",\"sending\",\"waiting_for_carrier\"]") != NULL, "the states are single words");
 	check(fabs(moment("/1.queued_at")) < 3.0 && fabs(moment("/2.due_at") - 3600.0) < 3.0, "the moments: when it was given, when it may be sent");
 	check(strstr(ask("{\"op\":\"list\",\"addr\":\"pocsag/queue/2\"}"), "{\"name\":\"due_at\",\"type\":\"time\"") && !strstr(answer, "\"name\":\"due\"")
 	   && !strstr(answer, "\"name\":\"waiting\""), "they are moments, nothing counts");

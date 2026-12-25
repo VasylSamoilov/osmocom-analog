@@ -1412,7 +1412,7 @@ static void cmd_sca(rigctl_server_t *srv, rigctl_client_t *c, char **args, int n
 		return;
 	}
 	if (nargs > 2 && strcmp(args[2], "?")) {
-		s = setting_find(sca_settings, args[2]);
+		s = setting_find_key(sca_settings, args[2]);
 		if (!s) {
 			reply_rc(c, -EINVAL);
 			return;
@@ -1423,7 +1423,7 @@ static void cmd_sca(rigctl_server_t *srv, rigctl_client_t *c, char **args, int n
 	}
 	for (s = sca_settings; s->name; s++) {
 		setting_format(s, &sc, v, sizeof(v));
-		tx_printf(c, "%s=%s\n", s->name, v);
+		tx_printf(c, "%s=%s\n", setting_key(s), v);
 	}
 	return;
 }

@@ -1998,7 +1998,7 @@ static const control_option_t *sca_options_of(int n)
 	int i;
 
 	for (s = sca_settings, i = 0; s->name && i < SCA_OPTIONS_MAX; s++, i++) {
-		snprintf(sca_keys[n][i], sizeof(sca_keys[n][i]), "%d.%s=", n, s->name);
+		snprintf(sca_keys[n][i], sizeof(sca_keys[n][i]), "%d.%s=", n, setting_key(s));
 		sca_options[n][i] = (control_option_t){ .setting = s->name, .option = "sca-set", .key = sca_keys[n][i] };
 	}
 	sca_options[n][i].setting = NULL;

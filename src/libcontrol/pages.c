@@ -17,7 +17,7 @@ static char network[32];
 	{ .name = #member, .type = field_type, .offset = offsetof(struct_name, member), .unit = field_unit, .help = field_help }
 
 /* in the order of enum page_state */
-static const char *const states[] = { "waiting", "sending", "waiting for carrier", NULL };
+static const char *const states[] = { "waiting", "sending", "waiting_for_carrier", NULL };
 
 #define PAGE_FIELDS \
 	{ .name = "to", .type = CONTROL_STRING, .offset = offsetof(page_info_t, address), .help = "the pager" }, \

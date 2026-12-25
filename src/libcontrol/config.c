@@ -54,7 +54,7 @@ static void find_option(save_item_t *item)
 		}
 	}
 	if (item->c->option_list) {
-		snprintf(item->key, sizeof(item->key), "%s=", item->s->name);
+		snprintf(item->key, sizeof(item->key), "%s=", setting_key(item->s));
 		item->o = (control_option_t){ .setting = item->s->name, .option = item->c->option_list, .also = item->c->option_list_also, .key = item->key };
 	}
 }

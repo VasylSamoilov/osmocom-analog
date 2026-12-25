@@ -195,7 +195,7 @@ static void test_two(void)
 	check(!streams[1].holders && !streams[1].ring.header, "one that does not wait for its answer");
 	control_remove(&receiver);
 	receive(b, &fd, &with);
-	check(strstr(got, "\"event\":\"ended\",\"addr\":\"rx.audio\"") && !streams[0].holders && !streams[0].ring.header, "the component goes: the reader is told");
+	check(strstr(got, "\"event\":\"stream_ended\",\"addr\":\"rx.audio\"") && !streams[0].holders && !streams[0].ring.header, "the component goes: the reader is told");
 	control_add(&receiver);
 	close(b);
 	poll_program(2);

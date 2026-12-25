@@ -164,8 +164,8 @@ typedef struct drift_status {
 } drift_status_t;
 
 static const char *const trim_modes[] = { "off", "dry", "on", NULL };
-static const char *const ntp_states[] = { "not synchronised", "synchronised", NULL };
-static const char *const need_states[] = { "no", "yes", "not known yet", NULL };
+static const char *const ntp_states[] = { "not_synchronised", "synchronised", NULL };
+static const char *const need_states[] = { "no", "yes", "not_known_yet", NULL };
 
 static const setting_t drift_settings[] = {
 	{ .name = "trim", .type = SETTING_ENUM, .offset = offsetof(drift_cfg_t, trim), .choices = trim_modes, .apply = SETTING_LIVE,

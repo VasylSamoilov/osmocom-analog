@@ -14,16 +14,16 @@
 
 const setting_t msgrec_settings[] = {
 	{ "on", SETTING_BOOL, offsetof(msgrec_cfg_t, on), 0, 0, 0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "record each received transmission (audio + data)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "record each received transmission (audio + data)", NULL, NULL },
 	{ "dir", SETTING_STRING, offsetof(msgrec_cfg_t, dir), 0, 0, MSGREC_DIR_MAX, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "the directory (made if missing); from the next message", "~/.local/share/osmocom/messages" },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "the directory (made if missing); from the next message", "~/.local/share/osmocom/messages", NULL },
 	{ "keep", SETTING_INT, offsetof(msgrec_cfg_t, keep), 100, 0, 1000000, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "the newest kept, older ones deleted (0: all kept)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "the newest kept, older ones deleted (0: all kept)", NULL, NULL },
 	{ "min", SETTING_DOUBLE, offsetof(msgrec_cfg_t, min_s), 0.0, 0.0, 60.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " s", "a shorter message is deleted", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " s", "a shorter message is deleted", NULL, NULL },
 	{ "max", SETTING_DOUBLE, offsetof(msgrec_cfg_t, max_s), 600.0, 1.0, 86400.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " s", "a longer one goes on in a new part", NULL },
-	{ NULL, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " s", "a longer one goes on in a new part", NULL, NULL },
+	{ NULL },
 };
 
 void msgrec_cfg_defaults(msgrec_cfg_t *c)

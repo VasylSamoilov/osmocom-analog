@@ -51,30 +51,30 @@ static const char *const chans[] = { "mono", "left", "right", NULL };
 
 const setting_t sca_settings[] = {
 	{ "mode", SETTING_ENUM, offsetof(sca_cfg_t, mode), SCA_ON, 0, 0, modes, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "the subcarrier: off or on", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "the subcarrier: off or on", NULL, NULL },
 	{ "freq", SETTING_DOUBLE, offsetof(sca_cfg_t, freq), 67000.0, 20000.0, 99000.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_REINIT, " Hz", "subcarrier frequency (67k, 92k, or Hz)", NULL },
+	  SETTING_REFUSE, SETTING_REINIT, " Hz", "subcarrier frequency (67k, 92k, or Hz)", NULL, NULL },
 	{ "dev", SETTING_DOUBLE, offsetof(sca_cfg_t, deviation), 6000.0, 1000.0, 15000.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_REINIT, " Hz", "rated deviation of the subcarrier: 0 dBFS (practice +-6 kHz at 67k, +-4 kHz for less crosstalk; 92k: +-5 kHz)", NULL },
+	  SETTING_REFUSE, SETTING_REINIT, " Hz", "rated deviation of the subcarrier: 0 dBFS (practice +-6 kHz at 67k, +-4 kHz for less crosstalk; 92k: +-5 kHz)", NULL, NULL },
 	{ "inj", SETTING_DOUBLE, offsetof(sca_cfg_t, injection), 10.0, 0.5, 30.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " %", "injection: the subcarrier's modulation of the carrier, % of the main deviation (75 kHz by default; practice 10)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " %", "injection: the subcarrier's modulation of the carrier, % of the main deviation (75 kHz by default; practice 10)", NULL, NULL },
 	{ "bw", SETTING_DOUBLE, offsetof(sca_cfg_t, audio_bw), 5000.0, 1000.0, 10000.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_REINIT, " Hz", "audio bandwidth (practice 5 kHz)", NULL },
+	  SETTING_REFUSE, SETTING_REINIT, " Hz", "audio bandwidth (practice 5 kHz)", NULL, NULL },
 	{ "emph", SETTING_DOUBLE, offsetof(sca_cfg_t, emph_us), 0.0, 0.0, 300.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_REINIT, " us", "pre- / de-emphasis time constant, 0 flat (no standard: stations measured flat .. ~150 us)", NULL },
-	{ "tx-dev", SETTING_STRING, offsetof(sca_cfg_t, tx_dev), 0, 0, SCA_NAME_MAX, NULL, NULL,
-	  SETTING_REFUSE, SETTING_RESTART, NULL, "TX audio from this sound card", NULL },
-	{ "tx-ch", SETTING_ENUM, offsetof(sca_cfg_t, tx_ch), SCA_CH_MONO, 0, 0, chans, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "its channel: left, right, or mono (both mixed)", NULL },
-	{ "tx-file", SETTING_STRING, offsetof(sca_cfg_t, tx_file), 0, 0, SCA_NAME_MAX, NULL, NULL,
-	  SETTING_REFUSE, SETTING_RESTART, NULL, "TX audio from this WAV file, in a loop", NULL },
-	{ "rx-dev", SETTING_STRING, offsetof(sca_cfg_t, rx_dev), 0, 0, SCA_NAME_MAX, NULL, NULL,
-	  SETTING_REFUSE, SETTING_RESTART, NULL, "RX audio to this sound card", NULL },
-	{ "rx-ch", SETTING_ENUM, offsetof(sca_cfg_t, rx_ch), SCA_CH_MONO, 0, 0, chans, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "its channel: left, right, or mono (to both)", NULL },
-	{ "rx-file", SETTING_STRING, offsetof(sca_cfg_t, rx_file), 0, 0, SCA_NAME_MAX, NULL, NULL,
-	  SETTING_REFUSE, SETTING_RESTART, NULL, "RX audio to this WAV file", NULL },
-	{ NULL, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL },
+	  SETTING_REFUSE, SETTING_REINIT, " us", "pre- / de-emphasis time constant, 0 flat (no standard: stations measured flat .. ~150 us)", NULL, NULL },
+	{ "tx_dev", SETTING_STRING, offsetof(sca_cfg_t, tx_dev), 0, 0, SCA_NAME_MAX, NULL, NULL,
+	  SETTING_REFUSE, SETTING_RESTART, NULL, "TX audio from this sound card", NULL, "tx-dev" },
+	{ "tx_ch", SETTING_ENUM, offsetof(sca_cfg_t, tx_ch), SCA_CH_MONO, 0, 0, chans, NULL,
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "its channel: left, right, or mono (both mixed)", NULL, "tx-ch" },
+	{ "tx_file", SETTING_STRING, offsetof(sca_cfg_t, tx_file), 0, 0, SCA_NAME_MAX, NULL, NULL,
+	  SETTING_REFUSE, SETTING_RESTART, NULL, "TX audio from this WAV file, in a loop", NULL, "tx-file" },
+	{ "rx_dev", SETTING_STRING, offsetof(sca_cfg_t, rx_dev), 0, 0, SCA_NAME_MAX, NULL, NULL,
+	  SETTING_REFUSE, SETTING_RESTART, NULL, "RX audio to this sound card", NULL, "rx-dev" },
+	{ "rx_ch", SETTING_ENUM, offsetof(sca_cfg_t, rx_ch), SCA_CH_MONO, 0, 0, chans, NULL,
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "its channel: left, right, or mono (to both)", NULL, "rx-ch" },
+	{ "rx_file", SETTING_STRING, offsetof(sca_cfg_t, rx_file), 0, 0, SCA_NAME_MAX, NULL, NULL,
+	  SETTING_REFUSE, SETTING_RESTART, NULL, "RX audio to this WAV file", NULL, "rx-file" },
+	{ NULL },
 };
 
 void sca_cfg_defaults(sca_cfg_t *c, double freq)
@@ -117,9 +117,9 @@ int sca_cfg_check(const sca_cfg_t *c, const char **bad)
 	else if (!(c->emph_us >= 0.0 && c->emph_us <= 300.0))
 		b = "emph";
 	else if (c->tx_ch < SCA_CH_MONO || c->tx_ch > SCA_CH_RIGHT)
-		b = "tx-ch";
+		b = "tx_ch";
 	else if (c->rx_ch < SCA_CH_MONO || c->rx_ch > SCA_CH_RIGHT)
-		b = "rx-ch";
+		b = "rx_ch";
 	if (bad)
 		*bad = b;
 	return b ? -EINVAL : 0;

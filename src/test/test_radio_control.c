@@ -274,6 +274,8 @@ static void test_two_way(void)
 	check(ok(set("tx/ch0/subaudible.ctcss", "100")) && ok(set("tx/ch0/subaudible.mode", "\"ctcss\""))
 	   && ok(set("rx/ch0/subaudible.ctcss", "100")) && ok(set("rx/ch0/subaudible.mode", "\"ctcss\"")), "CTCSS 100 Hz on both sides");
 	on_air(1.0, 0.0);
+	check(ok(set("tx/ch0/subaudible.dcs_sense", "\"b\"")) && !strcmp(get("tx/ch0/subaudible.dcs_sense"), "\"b\"") && ok(set("tx/ch0/subaudible.dcs_sense", "\"a\""))
+	   && !ok(set("tx/ch0/subaudible.dcs-sense", "\"b\"")), "the sense of the code is dcs_sense");
 	check(!strcmp(get("tx/ch0/subaudible.sending"), "\"ctcss\"") && !strcmp(get("rx/ch0/subaudible.open_now"), "true"), "sent, and the receiver opens");
 	check(fabs(atof(get("rx/ch0/subaudible.heard_tone")) - 100.0) < 0.5, "the tone that is heard");
 	two_way_streams();

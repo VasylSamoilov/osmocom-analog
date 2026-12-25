@@ -20,12 +20,12 @@ static const char *const modes[] = { "off", "noise", NULL };
 
 const setting_t fmsql_settings[] = {
 	{ "mode", SETTING_ENUM, offsetof(fmsql_cfg_t, mode), FMSQL_OFF, 0, 0, modes, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "carrier squelch: off, or noise (the discriminator's noise above the audio band)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "carrier squelch: off, or noise (the discriminator's noise above the audio band)", NULL, NULL },
 	{ "open", SETTING_DOUBLE, offsetof(fmsql_cfg_t, open_db), 10.0, 0.0, 40.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " dB", "opens at this SINAD (TIA-603-E 3.1.13: threshold below 8, preset below 12, tight above 15)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " dB", "opens at this SINAD (TIA-603-E 3.1.13: threshold below 8, preset below 12, tight above 15)", NULL, NULL },
 	{ "close", SETTING_DOUBLE, offsetof(fmsql_cfg_t, close_db), 7.0, 0.0, 40.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " dB", "closes below this SINAD (at most open: the hysteresis)", NULL },
-	{ NULL, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " dB", "closes below this SINAD (at most open: the hysteresis)", NULL, NULL },
+	{ NULL },
 };
 
 void fmsql_cfg_defaults(fmsql_cfg_t *c)

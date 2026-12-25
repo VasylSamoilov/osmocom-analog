@@ -22,12 +22,12 @@ static const char *const modes[] = { "off", "carrier", NULL };
 
 const setting_t amsql_settings[] = {
 	{ "mode", SETTING_ENUM, offsetof(amsql_cfg_t, mode), AMSQL_OFF, 0, 0, modes, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "AM squelch: off, or carrier (its power against the noise beside the channel)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "AM squelch: off, or carrier (its power against the noise beside the channel)", NULL, NULL },
 	{ "open", SETTING_DOUBLE, offsetof(amsql_cfg_t, open_db), 10.0, 0.0, 60.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " dB", "opens at this carrier-to-noise in the channel (2 x -B)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " dB", "opens at this carrier-to-noise in the channel (2 x -B)", NULL, NULL },
 	{ "close", SETTING_DOUBLE, offsetof(amsql_cfg_t, close_db), 7.0, 0.0, 60.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " dB", "closes below this (at most open: the hysteresis)", NULL },
-	{ NULL, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " dB", "closes below this (at most open: the hysteresis)", NULL, NULL },
+	{ NULL },
 };
 
 void amsql_cfg_defaults(amsql_cfg_t *c)

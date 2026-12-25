@@ -13,14 +13,14 @@ static const char *const longs[] = { "trim", "extend", NULL };
 
 const setting_t txctl_settings[] = {
 	{ "always", SETTING_BOOL, offsetof(txctl_cfg_t, always), 0, 0, 0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "the carrier on all the time with the live audio (off: only batches)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "the carrier on all the time with the live audio (off: only batches)", NULL, NULL },
 	{ "batch", SETTING_DOUBLE, offsetof(txctl_cfg_t, batch_s), 10.0, 1.0, 3600.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " s", "a batch's length; a key moves the end to now plus this", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " s", "a batch's length; a key moves the end to now plus this", NULL, NULL },
 	{ "gap", SETTING_DOUBLE, offsetof(txctl_cfg_t, gap_s), 0.0, 0.0, 3600.0, NULL, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, " s", "the pause between batches (0: back to back)", NULL },
+	  SETTING_REFUSE, SETTING_LIVE, " s", "the pause between batches (0: back to back)", NULL, NULL },
 	{ "long", SETTING_ENUM, offsetof(txctl_cfg_t, longer), TXCTL_LONG_TRIM, 0, 0, longs, NULL,
-	  SETTING_REFUSE, SETTING_LIVE, NULL, "a file longer than a batch: trim (cut at the batch's end) or extend (the batch as long as the file)", NULL },
-	{ NULL, 0, 0, 0, 0, 0, NULL, NULL, 0, 0, NULL, NULL, NULL },
+	  SETTING_REFUSE, SETTING_LIVE, NULL, "a file longer than a batch: trim (cut at the batch's end) or extend (the batch as long as the file)", NULL, NULL },
+	{ NULL },
 };
 
 void txctl_cfg_defaults(txctl_cfg_t *c)

@@ -1528,7 +1528,7 @@ static void end_streams(const control_component_t *c)
 			}
 			if (clients[i].closing)
 				continue;
-			event_open(&clients[i], "ended", addr);
+			event_open(&clients[i], "stream_ended", addr);
 			event_end(&clients[i]);
 		}
 	}

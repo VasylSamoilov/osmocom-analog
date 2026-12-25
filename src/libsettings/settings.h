@@ -58,10 +58,14 @@ typedef struct setting {
 	enum setting_apply apply;
 	const char	*unit, *help;
 	const char	*def_text;	/* SETTING_STRING: the default (NULL: empty) */
+	const char	*key;		/* what it is called in "name=value" lists of the command line, NULL: its name */
 } setting_t;
 
 /* the table ends with a setting whose name is NULL */
 const setting_t *setting_find(const setting_t *table, const char *name);
+/* what a setting is called in a "name=value" list, and the setting of such a word */
+const char *setting_key(const setting_t *s);
+const setting_t *setting_find_key(const setting_t *table, const char *key);
 void settings_defaults(const setting_t *table, void *cfg);
 /* parse text into the field: 0 (notice[0] set when clamped / warned), -EINVAL (not a value
  * of its type), -ERANGE (refused); notice: a line for the log or the caller */

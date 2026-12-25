@@ -17,6 +17,19 @@ const setting_t *setting_find(const setting_t *table, const char *name)
 	return NULL;
 }
 
+const char *setting_key(const setting_t *s)
+{
+	return s->key ? s->key : s->name;
+}
+
+const setting_t *setting_find_key(const setting_t *table, const char *key)
+{
+	for (; table->name; table++)
+		if (!strcmp(setting_key(table), key))
+			return table;
+	return NULL;
+}
+
 static void put(const setting_t *s, void *cfg, double v)
 {
 	char *p = (char *)cfg + s->offset;
@@ -199,7 +212,7 @@ int settings_parse_list(const setting_t *table, void *cfg, const char *list, voi
 			return -EINVAL;
 		}
 		*eq = '\0';
-		s = setting_find(table, tok);
+		s = setting_find_key(table, tok);
 		if (!s) {
 			if (notice) {
 				snprintf(note, sizeof(note), "'%.200s': no such setting", tok);
@@ -211,7 +224,7 @@ int settings_parse_list(const setting_t *table, void *cfg, const char *list, voi
 		if (rc == -EINVAL && notice) {
 			char val[300];
 
-			snprintf(val, sizeof(val), "%s: '%s' is not a value of it", s->name, eq + 1);
+			snprintf(val, sizeof(val), "%s: '%s' is not a value of it", setting_key(s), eq + 1);
 			notice(val);
 		} else if (note[0] && notice)
 			notice(note);
@@ -242,7 +255,7 @@ void settings_help(const setting_t *table, const char *prefix)
 			snprintf(d, sizeof(d), "%s", table->def_text ? table->def_text : "none");
 		else
 			fmt_value(table, table->def, d, sizeof(d));
-		printf("    %s%s", prefix ? prefix : "", table->name);
+		printf("    %s%s", prefix ? prefix : "", setting_key(table));
 		if (table->type == SETTING_STRING) {
 			printf(" <text>");
 		} else if (table->type == SETTING_ENUM) {

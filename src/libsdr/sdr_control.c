@@ -495,7 +495,7 @@ typedef struct record_status {
 	unsigned long	dropped;
 } record_status_t;
 
-static const char *const record_states[] = { "off", "recording", "disk full", "failed", NULL };
+static const char *const record_states[] = { "off", "recording", "disk_full", "failed", NULL };
 
 static const setting_t record_settings[] = {
 	{ .name = "file", .type = SETTING_STRING, .offset = offsetof(record_cfg_t, file), .max = TEXT_MAX, .apply = SETTING_LIVE,
