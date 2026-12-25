@@ -14511,46 +14511,34 @@ void rds_decoder_display(const rds_decoder_t *rds, int ansi, FILE *fp)
 #undef ANSI_RESET
 }
 
-void rds_decoder_status(const rds_decoder_t *rds)
+/* The character that shows the reception status of a field in the status dump */
+#define STATUS_CHAR(s) ((s) == RDS_STATUS_VALID ? '+' : \
+	(s) == RDS_STATUS_CORRECTED ? '?' : \
+	(s) == RDS_STATUS_ERROR ? 'X' : '_')
+
+/* Status dump: programme identification, service name and the flags of the basic groups */
+static void rds_status_identity(const rds_decoder_t *rds, const rds_pi_info_t *pi_info)
 {
-	char ps_display[64];   /* Larger buffer for UTF-8 + control char display */
-	char rt_display[512];  /* Larger buffer for UTF-8 + control char display */
-	rds_pi_info_t pi_info;
+	char ps_display[64];
 	int i;
-	
-	if (rds->blocks_received < 10) return;
-	
-	/* Decode PI once for use throughout status dump */
-	rds_decode_pi(rds->pi, rds->ecc, rds->force_rbds, &pi_info);
-	
-	/* Helper: status character */
-	#define STATUS_CHAR(s) ((s) == RDS_STATUS_VALID ? '+' : \
-	                        (s) == RDS_STATUS_CORRECTED ? '?' : \
-	                        (s) == RDS_STATUS_ERROR ? 'X' : '_')
-	
-	/* Convert PS to display-safe UTF-8 (control chars shown as <XX>) */
+
+	/* PS as UTF-8, control characters as <XX> */
 	rds_text_to_display((uint8_t *)rds->ps, 8, ps_display, sizeof(ps_display));
-	
-	/* Convert RT to display-safe UTF-8 (control chars shown as <XX>) */
-	rds_text_to_display((uint8_t *)rds->rt, 64, rt_display, sizeof(rt_display));
-	
-	/* Header */
-	LOGP(DRADIO, LOGL_NOTICE, "=== RDS Status Dump ===\n");
-	
+
 	/* PI and PS with status beneath */
 	{
 		char ps_status_str[9];
 		char pi_str[80];
 
-		if (pi_info.pi_note)
-			snprintf(pi_str, sizeof(pi_str), "%04X (%s)", rds->pi, pi_info.pi_note);
-		else if (pi_info.callsign)
-			snprintf(pi_str, sizeof(pi_str), "%04X (%s)", rds->pi, pi_info.callsign);
-		else if (!pi_info.cc_valid)
+		if (pi_info->pi_note)
+			snprintf(pi_str, sizeof(pi_str), "%04X (%s)", rds->pi, pi_info->pi_note);
+		else if (pi_info->callsign)
+			snprintf(pi_str, sizeof(pi_str), "%04X (%s)", rds->pi, pi_info->callsign);
+		else if (!pi_info->cc_valid)
 			snprintf(pi_str, sizeof(pi_str), "%04X (CC=0)", rds->pi);
 		else if (rds->ecc != 0) {
 			/* ECC known -- show resolved country */
-			const char *country = rds_get_country_code(pi_info.cc, rds->ecc);
+			const char *country = rds_get_country_code(pi_info->cc, rds->ecc);
 			if (country[0] != '-')
 				snprintf(pi_str, sizeof(pi_str), "%04X (%s)", rds->pi, country);
 			else
@@ -14569,21 +14557,21 @@ void rds_decoder_status(const rds_decoder_t *rds)
 		{
 			const char *ecc_note = "";
 			const char *mode_hint = "";
-			if (rds->ecc == 0 && pi_info.cc_valid) {
+			if (rds->ecc == 0 && pi_info->cc_valid) {
 				ecc_note = " (ECC unknown)";
 				/* Hint: PI looks like a valid RBDS callsign */
-				if (!pi_info.is_rbds && rds_get_callsign(rds->pi) != NULL)
+				if (!pi_info->is_rbds && rds_get_callsign(rds->pi) != NULL)
 					mode_hint = " -- may be RBDS, use --rbds to force";
 			} else if (rds->force_rbds && rds->ecc != 0 && !RDS_IS_RBDS(rds->ecc)) {
 				/* RBDS forced but ECC says otherwise */
 				mode_hint = " -- RBDS forced but ECC suggests RDS";
 			}
 			LOGP(DRADIO, LOGL_NOTICE, "  CC=%X (%s%s)  Coverage=%s  Ref=%d%s  Mode=%s%s\n",
-			     pi_info.cc, pi_info.cc_name, ecc_note,
-			     pi_info.coverage_name,
-			     pi_info.ref,
-			     pi_info.ref_valid ? "" : " (not assigned)",
-			     pi_info.is_rbds ? "RBDS" : "RDS",
+			     pi_info->cc, pi_info->cc_name, ecc_note,
+			     pi_info->coverage_name,
+			     pi_info->ref,
+			     pi_info->ref_valid ? "" : " (not assigned)",
+			     pi_info->is_rbds ? "RBDS" : "RDS",
 			     mode_hint);
 		}
 		LOGP(DRADIO, LOGL_NOTICE, "               %s\n", ps_status_str);
@@ -14592,14 +14580,14 @@ void rds_decoder_status(const rds_decoder_t *rds)
 	/* Flags with status */
 	{
 		char pty_name_buf[32];
-		snprintf(pty_name_buf, sizeof(pty_name_buf), "%s", rds_get_pty_name(rds->pty, pi_info.is_rbds));
+		snprintf(pty_name_buf, sizeof(pty_name_buf), "%s", rds_get_pty_name(rds->pty, pi_info->is_rbds));
 		LOGP(DRADIO, LOGL_NOTICE, "PTY=%d %c (%s)  TP=%s %c  TA=%s %c\n",
 		     rds->pty, STATUS_CHAR(rds->pty_status), pty_name_buf,
 		     rds->tp ? "Y" : "N", STATUS_CHAR(rds->tp_status),
 		     rds->ta ? "Y" : "N", STATUS_CHAR(rds->ta_status));
 	}
 	
-	/* Music/Speech and Decoder Identification flags (TEF6686 naming conventions) */
+	/* Music/Speech and Decoder Identification flags */
 	{
 		LOGP(DRADIO, LOGL_NOTICE,
 		     "M/S: %s %c  "
@@ -14611,7 +14599,11 @@ void rds_decoder_status(const rds_decoder_t *rds)
 		     rds->di_dynamic_pty    ? "Y" : "N",
 		     STATUS_CHAR(rds->di_status));
 	}
-	
+}
+
+/* Status dump: the lists of alternative frequencies */
+static void rds_status_af(const rds_decoder_t *rds)
+{
 	/* Alternative Frequencies (Method A) */
 	if (rds->af_method_a_dec.received_count > 0) {
 		const rds_af_method_a_dec_t *afd = &rds->af_method_a_dec;
@@ -14679,7 +14671,11 @@ void rds_decoder_status(const rds_decoder_t *rds)
 			LOGP(DRADIO, LOGL_NOTICE, "%s\n", buf);
 		}
 	}
+}
 
+/* Status dump: counts of blocks and of groups per type */
+static void rds_status_counts(const rds_decoder_t *rds)
+{
 	/* Block statistics */
 	LOGP(DRADIO, LOGL_NOTICE, "Groups=%d  Blocks: OK=%ld  Bad=%ld  Total=%ld\n",
 	     rds->groups_received, rds->blocks_ok, rds->blocks_bad, rds->blocks_received);
@@ -14709,8 +14705,17 @@ void rds_decoder_status(const rds_decoder_t *rds)
 		if (any)
 			LOGP(DRADIO, LOGL_NOTICE, "Group Distribution: %s\n", dist_buf);
 	}
+}
 
-	
+/* Status dump: programme type name, radio text, country and language, clock time, programme item number */
+static void rds_status_details(const rds_decoder_t *rds)
+{
+	char rt_display[512];
+	int i;
+
+	/* radio text as UTF-8, control characters as <XX> */
+	rds_text_to_display((uint8_t *)rds->rt, 64, rt_display, sizeof(rt_display));
+
 	/* PTYN (if any bits received) */
 	if (rds->ptyn_segments) {
 		char ptyn_display[64];
@@ -14785,9 +14790,11 @@ void rds_decoder_status(const rds_decoder_t *rds)
 		LOGP(DRADIO, LOGL_NOTICE, "PIN: Scheduled Day %d, %02d:%02d %c\n",
 		     rds->pin_day, rds->pin_hour, rds->pin_minute, STATUS_CHAR(rds->pin_status));
 	}
-	
-	LOGP(DRADIO, LOGL_NOTICE, "=======================\n");
-	
+}
+
+/* Status dump: open data applications, their texts and tags, other networks */
+static void rds_status_open_data(const rds_decoder_t *rds)
+{
 	/* ODA Application Registry */
 	if (rds->oda_app_count > 0) {
 		LOGP(DRADIO, LOGL_NOTICE, "ODA Applications (%d registered):\n", rds->oda_app_count);
@@ -14852,7 +14859,11 @@ void rds_decoder_status(const rds_decoder_t *rds)
 			     eon->pi, on_ps_disp, eon->tp, eon->ta, eon->pty, eon->af_count);
 		}
 	}
+}
 
+/* Status dump: radio paging */
+static void rds_status_paging(const rds_decoder_t *rds)
+{
 	/* Radio Paging (Group 7A / 1A RPC / 13A Enhanced) */
 	{
 		const rds_paging_dec_t *pd = &rds->paging_dec;
@@ -14895,7 +14906,30 @@ void rds_decoder_status(const rds_decoder_t *rds)
 				     pd->cycle_selection, pd->interval_num, (unsigned long long)pd->notify_bits);
 		}
 	}
+}
+
+void rds_decoder_status(const rds_decoder_t *rds)
+{
+	rds_pi_info_t pi_info;
 	
+	if (rds->blocks_received < 10) return;
+	
+	/* Decode PI once for use throughout status dump */
+	rds_decode_pi(rds->pi, rds->ecc, rds->force_rbds, &pi_info);
+	
+	/* Header */
+	LOGP(DRADIO, LOGL_NOTICE, "=== RDS Status Dump ===\n");
+	
+	rds_status_identity(rds, &pi_info);
+	rds_status_af(rds);
+	rds_status_counts(rds);
+	rds_status_details(rds);
+
+	LOGP(DRADIO, LOGL_NOTICE, "=======================\n");
+
+	rds_status_open_data(rds);
+	rds_status_paging(rds);
+
 	/* Long PS (RBDS Group 15A) */
 	if (rds->long_ps_segments) {
 		char long_ps_disp[RDS_LONG_PS_LEN + 1];
@@ -14916,8 +14950,6 @@ void rds_decoder_status(const rds_decoder_t *rds)
 			     rds->group_type_counts[8 * 2],
 			     rds->tmc_ltn == 0 ? " (LTN not yet announced via 3A)" : "");
 	}
-
-	#undef STATUS_CHAR
 }
 
 /* Feed a pre-decoded group (4 x 16-bit blocks) directly into the decoder.
