@@ -228,6 +228,7 @@ int mpt1327_create(enum mpt1327_band band, const char *kanal, enum mpt1327_chan_
 	}
 
 	/* init audio processing */
+	mpt1327->band = band;
 	rc = dsp_init_sender(mpt1327, squelch_db);
 	if (rc < 0) {
 		LOGP(DMPT1327, LOGL_ERROR, "Failed to init signal processing!\n");
@@ -236,15 +237,14 @@ int mpt1327_create(enum mpt1327_band band, const char *kanal, enum mpt1327_chan_
 
 	/* the RX channel filter (SDR, libsdr "The FM channels' filter"): a control channel's FFSK
 	 * (1200 Bd, 1200/1800 Hz, 1.5 kHz deviation) as wide as its data and the offset a radio
-	 * unit may have (+-1.2 kHz) + our own frequency's uncertainty. Traffic and combined
+	 * unit may have (+-1.5 kHz) + our own frequency's uncertainty. Traffic and combined
 	 * channels keep the IIR: the linear filter at Carson decoded fewer codewords there
 	 * (6 dB: 581 vs 659 of 1405; docs/RX-FILTER-FINDINGS.md). */
 	if (chan_type == CHAN_TYPE_CC)
-		sender_set_rx_shape(&mpt1327->sender, SENDER_RX_SHAPE_DATA, MPT1327_RX_DATA_HZ, 0.0, MPT1327_RX_TOL_HZ);
+		sender_set_rx_shape(&mpt1327->sender, SENDER_RX_SHAPE_DATA, MPT1327_RX_DATA_HZ(mpt1327_max_deviation(band)), 0.0, MPT1327_RX_TOL_HZ);
 	/* every channel centred on the received carriers' offset (the codewords' self-calibration) */
 	mpt1327->sender.rx_offset_follow = 1;
 
-	mpt1327->band = band;
 	mpt1327->chan_type = chan_type;
 
 	/* go into idle state */

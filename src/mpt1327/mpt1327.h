@@ -156,9 +156,9 @@ typedef struct mpt1327_call {
 } mpt1327_call_t;
 
 /* the RX channel filter of a control channel (sender_set_rx_shape()): the FFSK's half width
- * (1.5 kHz deviation + 1 kHz) and a radio unit's frequency tolerance (+-1.2 kHz) */
-#define MPT1327_RX_DATA_HZ	2500.0
-#define MPT1327_RX_TOL_HZ	1200.0
+ * (60 % of the maximum deviation + 1 kHz) and a radio unit's frequency tolerance (+-1.5 kHz, MPT 1343 4.1.3) */
+#define MPT1327_RX_DATA_HZ(max_deviation)	(0.6 * (max_deviation) + 1000.0)
+#define MPT1327_RX_TOL_HZ	1500.0
 /* the received audio's high pass ahead of the FFSK demodulator: a carrier offset is DC in the
  * audio; past ~2.3 kHz it outgrew the 1.5 kHz FFSK and its remainder (at -1500 Hz in the tone
  * demodulator) broke the bits: nothing decoded from 2.5 kHz off, even at 30 dB. Chosen by A/B
@@ -221,6 +221,7 @@ typedef struct mpt1327 {
 } mpt1327_t;
 
 double mpt1327_channel2freq(enum mpt1327_band band, int channel, int uplink);
+double mpt1327_max_deviation(enum mpt1327_band band);
 uint16_t mpt1327_channel2chan(enum mpt1327_band band, int channel);
 int mpt1327_chan2channel(enum mpt1327_band band, int chan);
 const char *mpt1327_number_valid(const char *number);

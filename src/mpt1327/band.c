@@ -151,6 +151,19 @@ double mpt1327_channel2freq(enum mpt1327_band band, int channel, int uplink)
 	return (uplink ? def->rx_base : def->tx_base) + channel * def->step;
 }
 
+/* Maximum frequency deviation (Hz) for the channel spacing of the band (ITU-R M.478-5, table 3;
+ * the lower of the two values for 20 kHz) */
+double mpt1327_max_deviation(enum mpt1327_band band)
+{
+	double step = mpt1327_band_def[band].step;
+
+	if (step >= 25000.0)
+		return 5000.0;
+	if (step >= 20000.0)
+		return 4000.0;
+	return 2500.0;
+}
+
 /* convert channel to chan field */
 uint16_t mpt1327_channel2chan(enum mpt1327_band band, int channel)
 {

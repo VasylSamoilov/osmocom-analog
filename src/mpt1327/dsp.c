@@ -38,10 +38,10 @@
 #define PI			M_PI
 
 /* signaling */
-#define MAX_DEVIATION		2500.0
+#define MAX_DEVIATION		2500.0	/* at 12.5 kHz channel spacing */
 #define MAX_MODULATION		2550.0
 #define SPEECH_DEVIATION	1500.0	/* deviation of speech (no emphasis) */
-#define TX_PEAK_FSK		(1500.0 / SPEECH_DEVIATION)
+#define TX_PEAK_FSK		(1500.0 / SPEECH_DEVIATION)	/* MPT 1317 6.2.2: 60 % of the maximum deviation */
 #define BIT_RATE		1200.0
 #define BIT_ADJUST		0.1	/* how much do we adjust bit clock on frequency change */
 #define F0			1800.0
@@ -65,6 +65,7 @@ static void receive_bit(void *inst, int bit, double quality, double level);
 /* Init FSK of transceiver */
 int dsp_init_sender(mpt1327_t *mpt1327, double squelch_db)
 {
+	double scale;
 	int rc;
 
 	LOGP_CHAN(DDSP, LOGL_DEBUG, "Init DSP for Transceiver.\n");
@@ -77,9 +78,10 @@ int dsp_init_sender(mpt1327_t *mpt1327, double squelch_db)
 	}
 
 	/* set modulation parameters */
-	sender_set_fm(&mpt1327->sender, MAX_DEVIATION, MAX_MODULATION, SPEECH_DEVIATION, MAX_DISPLAY);
+	scale = mpt1327_max_deviation(mpt1327->band) / MAX_DEVIATION;
+	sender_set_fm(&mpt1327->sender, MAX_DEVIATION * scale, MAX_MODULATION, SPEECH_DEVIATION * scale, MAX_DISPLAY);
 
-	LOGP(DDSP, LOGL_DEBUG, "Using FSK level of %.3f (%.3f KHz deviation)\n", TX_PEAK_FSK, SPEECH_DEVIATION * TX_PEAK_FSK / 1e3);
+	LOGP(DDSP, LOGL_DEBUG, "Using FSK level of %.3f (%.3f KHz deviation)\n", TX_PEAK_FSK, SPEECH_DEVIATION * scale * TX_PEAK_FSK / 1e3);
 
 	/* init fsk */
 	if (fsk_mod_init(&mpt1327->fsk_mod, mpt1327, fsk_send_bit, mpt1327->sender.samplerate, BIT_RATE, F0, F1, TX_PEAK_FSK, 1, 0) < 0) {

@@ -339,6 +339,9 @@ static void test_bands(void)
 	check(near(mpt1327_channel2freq(band, 58, 0), 358725000.0), "own band, kept when wrong values are given");
 	band = mpt1327_band_by_short_name("tx=460,rx=450,step=25,channels=10-20");
 	check(near(mpt1327_channel2freq(band, 10, 0), 460250000.0) && mpt1327_channel2freq(band, 9, 0) == 0.0 && mpt1327_channel2freq(band, 21, 0) == 0.0, "own band, 25 kHz and range");
+	check(mpt1327_max_deviation(band) == 5000.0 && mpt1327_max_deviation(BAND_REGIONET43_SUB1) == 2500.0, "maximum deviation for 25 kHz and 12.5 kHz channels");
+	band = mpt1327_band_by_short_name("tx=460,rx=450,step=20");
+	check(mpt1327_max_deviation(band) == 4000.0, "maximum deviation for 20 kHz channels");
 }
 
 static void test_system_codes(void)
