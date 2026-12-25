@@ -61,6 +61,7 @@ static msg_fifo_t cmd_fifo;
 #define OPT_DISPATCHER	269
 #define OPT_PBX_OFFSET	270
 #define OPT_PSTN_PREFIX	271
+#define OPT_QUEUE	272
 
 const char *aaimage[] = { NULL };
 
@@ -130,6 +131,10 @@ void print_help(const char *arg0)
 	printf("        Digits put in front of a telephone number that a Radio Unit sends in\n");
 	printf("        full. Use 0 for Radio Units that leave out the leading zero of the\n");
 	printf("        dialled number. (default = none)\n");
+	printf("    --queue <seconds> | 0\n");
+	printf("        A call waits this long, if all Traffic Channels are in use or the called\n");
+	printf("        Radio Unit is in a call. The calling Radio Unit is told that its call\n");
+	printf("        waits. Use 0 to refuse such calls at once. (default = 45, maximum 50)\n");
 	printf(" -Q --squelch <dB> | auto\n");
 	printf("        Mute the uplink of a Traffic Channel while the RF level is below this one.\n");
 	printf("        If 'Pressel On' is disabled, the squelch also detects the transmission: the\n");
@@ -162,6 +167,7 @@ static void add_options(void)
 	option_add(OPT_DISPATCHER, "dispatcher", 1);
 	option_add(OPT_PBX_OFFSET, "pbx-offset", 1);
 	option_add(OPT_PSTN_PREFIX, "pstn-prefix", 1);
+	option_add(OPT_QUEUE, "queue", 1);
 }
 
 /* "status <pppiiii> <0..31>" or "text <pppiiii> <text>" */
@@ -370,6 +376,12 @@ sysdef_oor:
 			return -EINVAL;
 		}
 		pbx_offset = atoi(argv[argi]);
+		break;
+	case OPT_QUEUE:
+		if (!argv[argi][0] || strspn(argv[argi], "0123456789") != strlen(argv[argi]) || mpt1327_set_queue(atoi(argv[argi])) < 0) {
+			fprintf(stderr, "Given queue time '%s' is illegal, use '-h' for help!\n", argv[argi]);
+			return -EINVAL;
+		}
 		break;
 	case OPT_PSTN_PREFIX:
 		pstn_prefix = options_strdup(argv[argi]);

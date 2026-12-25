@@ -395,6 +395,9 @@ static void transfer_free_all(const mpt1327_t *cc);
 static struct mpt1327_transfer *find_transfer_to(uint8_t prefix, uint16_t ident1, uint16_t ident2);
 static void transfer_end(struct mpt1327_transfer *transfer, enum mpt1327_codeword_type type, int qual);
 
+static void waiting_free_all(void);
+static void waiting_serve(mpt1327_t *cc);
+
 /* Forget all calls and radio units; before the channels are destroyed */
 void flush_units(void)
 {
@@ -402,6 +405,7 @@ void flush_units(void)
 
 	while (call_list)
 		call_free(call_list);
+	waiting_free_all();
 	transfer_free_all(NULL);
 	diversion_free_all();
 	while ((unit = unit_list)) {
@@ -1799,6 +1803,7 @@ static int send_codeword_control(mpt1327_t *mpt1327, mpt1327_codeword_t *codewor
 	switch (sched->state) {
 	case SCHED_STATE_CC_ADDR:
 	case SCHED_STATE_CC_DATA:
+		waiting_serve(mpt1327);
 		codeword->type = MPT_CCSC;
 		codeword->params[MPT_SYS] = sysdef.sys;
 		sched->state = SCHED_STATE_CC_CCSC;
@@ -1950,6 +1955,150 @@ int mpt1327_send_codeword(mpt1327_t *mpt1327, uint64_t *bits)
  * Reception
  */
 
+/*
+ * Calls that wait for a traffic channel or for the called unit (9.1.1.4)
+ */
+
+#define MAX_WAITING	16
+
+typedef struct mpt1327_waiting {
+	struct mpt1327_waiting	*next;
+	mpt1327_t		*cc;
+	mpt1327_codeword_t	request;	/* the RQS as received */
+	int			qual;		/* QUAL of the ACKQ that was sent */
+	struct osmo_timer_list	timer;
+} mpt1327_waiting_t;
+
+static mpt1327_waiting_t *waiting_list = NULL;
+#define MAX_WAITING_SECONDS	50	/* with the call set-up after it below TW (60 s) less its tolerance of 10 % (9.1.1.10) */
+static int waiting_seconds = 45;	/* 0: calls do not wait */
+static int waiting_serving = 0;		/* the request being handled has waited */
+
+static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword);
+
+int mpt1327_set_queue(int seconds)
+{
+	if (seconds < 0 || seconds > MAX_WAITING_SECONDS)
+		return -EINVAL;
+	waiting_seconds = seconds;
+	return 0;
+}
+
+static uint16_t waiting_request_ident(const mpt1327_waiting_t *waiting)
+{
+	return (waiting->request.params[MPT_EXT]) ? IDENT_PABXI : waiting->request.params[MPT_IDENT1];
+}
+
+static mpt1327_waiting_t *find_waiting(uint8_t prefix, uint16_t ident)
+{
+	mpt1327_waiting_t *waiting;
+
+	for (waiting = waiting_list; waiting; waiting = waiting->next) {
+		if (waiting->request.params[MPT_PFIX] == prefix && waiting->request.params[MPT_IDENT2] == ident)
+			break;
+	}
+	return waiting;
+}
+
+static void waiting_free(mpt1327_waiting_t *waiting)
+{
+	mpt1327_waiting_t **waitingp;
+
+	osmo_timer_del(&waiting->timer);
+	for (waitingp = &waiting_list; *waitingp != waiting; waitingp = &((*waitingp)->next))
+		;
+	*waitingp = waiting->next;
+	free(waiting);
+}
+
+static void waiting_free_all(void)
+{
+	while (waiting_list)
+		waiting_free(waiting_list);
+}
+
+static void waiting_timeout(void *data)
+{
+	mpt1327_waiting_t *waiting = data;
+
+	LOGP(DMPT1327, LOGL_NOTICE, "The call of Radio Unit (Prefix:%d Ident:%d) has waited too long, it is given up.\n", (int)waiting->request.params[MPT_PFIX], (int)waiting->request.params[MPT_IDENT2]);
+	if (waiting->cc->dsp_mode == DSP_MODE_CONTROL)
+		queue_ack(waiting->cc, SEND_REJECT, MPT_ACKV, 0, waiting->request.params[MPT_PFIX], waiting_request_ident(waiting), waiting->request.params[MPT_IDENT2]);
+	waiting_free(waiting);
+}
+
+/* Let the call wait, the calling unit is told with ACKQ. Returns 0 if it cannot wait. */
+static int waiting_add(mpt1327_t *cc, const mpt1327_codeword_t *codeword, int qual)
+{
+	mpt1327_waiting_t *waiting, **waitingp;
+	int num = 0;
+
+	if (!waiting_seconds || waiting_serving)
+		return 0;
+	for (waitingp = &waiting_list; *waitingp; waitingp = &((*waitingp)->next))
+		num++;
+	if (num == MAX_WAITING)
+		return 0;
+	waiting = calloc(1, sizeof(*waiting));
+	if (!waiting) {
+		LOGP(DMPT1327, LOGL_ERROR, "No memory!\n");
+		abort();
+	}
+	*waitingp = waiting;
+	waiting->cc = cc;
+	waiting->request = *codeword;
+	waiting->qual = qual;
+	osmo_timer_setup(&waiting->timer, waiting_timeout, waiting);
+	osmo_timer_schedule(&waiting->timer, waiting_seconds, 0);
+	LOGP(DMPT1327, LOGL_INFO, "The call waits for %s.\n", (qual) ? "the called Radio Unit" : "a Traffic Channel");
+	queue_ack(cc, 1, MPT_ACKQ, qual, codeword->params[MPT_PFIX], waiting_request_ident(waiting), codeword->params[MPT_IDENT2]);
+	return 1;
+}
+
+/* The radio unit is sent to a traffic channel or is on it. */
+static int on_traffic_channel(uint8_t prefix, uint16_t ident)
+{
+	mpt1327_call_t *call;
+
+	for (call = call_list; call; call = call->next) {
+		if (call->state != CALL_ASSIGN && call->state != CALL_ACTIVE)
+			continue;
+		if (is_calling(call, prefix, ident) || is_called(call, prefix, ident))
+			return 1;
+	}
+	return 0;
+}
+
+/* Set up the call that has waited longest and is possible now. */
+static void waiting_serve(mpt1327_t *cc)
+{
+	mpt1327_waiting_t *waiting, *next;
+	mpt1327_codeword_t request;
+
+	if (!waiting_list || !search_free_tc())
+		return;
+	for (waiting = waiting_list; waiting; waiting = next) {
+		next = waiting->next;
+		if (waiting->cc != cc)
+			continue;
+		/* the calling unit is in another call by now */
+		if (on_traffic_channel(waiting->request.params[MPT_PFIX], waiting->request.params[MPT_IDENT2])) {
+			waiting_free(waiting);
+			continue;
+		}
+		if (is_busy(waiting->request.params[MPT_PFIX], waiting->request.params[MPT_IDENT2]))
+			continue;
+		if (!waiting->request.params[MPT_EXT] && is_busy(waiting->request.params[MPT_PFIX], waiting->request.params[MPT_IDENT1]))
+			continue;
+		request = waiting->request;
+		waiting_free(waiting);
+		waiting_serving = 1;
+		receive_call(cc, &request);
+		waiting_serving = 0;
+		return;
+	}
+}
+
 /* Request of a call: RQS and RQE */
 static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 {
@@ -1964,11 +2113,21 @@ static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 	int extended = (!ext && (ident1 == IDENT_IPFIXI || ident1 == IDENT_PSTNGI || ident1 == IDENT_PABXI));
 	int short_pstn = (!ext && ident1 >= IDENT_PSTNSI1 && ident1 < IDENT_PSTNSI1 + 15);
 	int to_radio = (!ext && ((ident1 >= 1 && ident1 <= IDENT_LAST) || ident1 == IDENT_ALLI));
+	mpt1327_waiting_t *waiting;
 	mpt1327_call_t *call;
 	mpt1327_t *tc;
 	int invalid;
 
 	LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) calls Ident:%d%s\n", prefix, ident, ident1, (emergency) ? " (emergency)" : "");
+
+	waiting = find_waiting(prefix, ident);
+	if (waiting && waiting->request.type == codeword->type && !memcmp(waiting->request.params, codeword->params, sizeof(codeword->params))) {
+		/* the radio unit has not heard our response */
+		queue_ack(mpt1327, 1, MPT_ACKQ, waiting->qual, prefix, request_ident, ident);
+		return;
+	}
+	if (waiting)
+		waiting_free(waiting);
 
 	call = find_call_from(prefix, ident);
 	if (call && call->request_ident == request_ident && call->emergency == emergency) {
@@ -2013,11 +2172,15 @@ static void receive_call(mpt1327_t *mpt1327, const mpt1327_codeword_t *codeword)
 	if (to_radio && divert_request(mpt1327, prefix, ident, prefix, ident1, data))
 		return;
 	if (to_radio && is_busy(prefix, ident1)) {
+		if (!emergency && waiting_add(mpt1327, codeword, 1))
+			return;
 		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "Called Radio Unit is busy, call is rejected.\n");
 		queue_ack(mpt1327, SEND_REJECT, MPT_ACKV, 1, prefix, request_ident, ident);
 		return;
 	}
 	if (!tc) {
+		if (!emergency && !extended && waiting_add(mpt1327, codeword, 0))
+			return;
 		LOGP_CHAN(DMPT1327, LOGL_NOTICE, "No free Traffic Channel, call is rejected.\n");
 		queue_ack(mpt1327, SEND_REJECT, MPT_ACKX, 1, prefix, request_ident, ident);
 		return;
@@ -2516,6 +2679,8 @@ static void receive_registration(mpt1327_t *mpt1327, const mpt1327_codeword_t *c
 	char station_id[16], ids[48];
 
 	LOGP_CHAN(DMPT1327, LOGL_INFO, "Radio Unit (Prefix:%d Ident:%d) registers\n", prefix, ident);
+	if (find_waiting(prefix, ident))
+		waiting_free(find_waiting(prefix, ident));
 	snprintf(station_id, sizeof(station_id), "%03d%04d", prefix, ident);
 	console_inscription(station_id);
 	snprintf(ids, sizeof(ids), "prefix=%d ident=%d", prefix, ident);
@@ -2544,6 +2709,8 @@ static void receive_cancel(mpt1327_t *mpt1327, const mpt1327_codeword_t *codewor
 	transfer = find_transfer_from(prefix, ident);
 	if (transfer)
 		transfer_free(transfer);
+	if (find_waiting(prefix, ident))
+		waiting_free(find_waiting(prefix, ident));
 	call = find_call_from(prefix, ident);
 	if (!call)
 		return;

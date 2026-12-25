@@ -1479,6 +1479,123 @@ static void test_disturbances(void)
 	check(!count(cc, MPT_AHY) && find(MPT_GTC, 5, 200, 100), "it is not delayed by a check (10.1.6)");
 }
 
+static void test_queue(void)
+{
+	struct sent *wait, *go;
+
+	mpt1327_set_queue(50);
+	check(mpt1327_set_queue(51) < 0 && mpt1327_set_queue(-1) < 0, "wrong waiting times are refused");
+
+	begin("a call waits for a traffic channel");
+	mpt1327_new_state(tc1, STATE_BUSY, NULL);
+	mpt1327_new_state(tc2, STATE_BUSY, NULL);
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(10);
+	check(found(MPT_ACKQ, 5, 200, 100, MPT_QUAL, 0) && !find(MPT_ACKX, 5, 200, 100), "the caller is told that its call waits (9.1.1.4)");
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(10);
+	check(count(cc, MPT_ACKQ) == 2 && !find(MPT_AHY, 5, 200, 100), "a repeated request is acknowledged again");
+	mpt1327_go_idle(tc1);
+	run(10);
+	wait = find(MPT_ACKQ, 5, 200, 100);
+	go = find(MPT_AHY, 5, 200, 100);
+	check(wait && go && wait->slot < go->slot, "the call goes on when a channel is free");
+	radio(MPT_ACK, 5, 200, 100, MPT_QUAL, 0);
+	run(12);
+	check(find(MPT_GTC, 5, 200, 100) != NULL, "the radios are sent to the channel");
+
+	begin("a call waits too long");
+	mpt1327_new_state(tc1, STATE_BUSY, NULL);
+	mpt1327_new_state(tc2, STATE_BUSY, NULL);
+	radio(MPT_RQS, 5, 42, 100, MPT_EXT, 1);
+	run(10);
+	check(found(MPT_ACKQ, 5, IDENT_PABXI, 100, MPT_QUAL, 0), "a call to an extension waits with the gateway's ident");
+	run(900);
+	check(!find(MPT_ACKV, 5, IDENT_PABXI, 100), "it still waits after 48 seconds");
+	run(80);
+	check(found(MPT_ACKV, 5, IDENT_PABXI, 100, MPT_QUAL, 0) && setups == 0, "it is given up before the caller's time-out TW (9.1.1.10)");
+	mpt1327_go_idle(tc1);
+	run(10);
+	check(setups == 0, "it is not set up later");
+
+	begin("a radio with a waiting call registers");
+	mpt1327_new_state(tc1, STATE_BUSY, NULL);
+	mpt1327_new_state(tc2, STATE_BUSY, NULL);
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(4);
+	radio(MPT_RQR, 5, 100, 0, MPT_INFO, 0);
+	mpt1327_go_idle(tc1);
+	run(10);
+	check(find(MPT_ACK, 5, IDENT_REGI, 100) && !find(MPT_AHY, 5, 200, 100), "its call is not set up");
+
+	begin_with_call("the caller of a waiting call is asked to join a call and refuses");
+	mpt1327_new_state(tc2, STATE_BUSY, NULL);
+	radio(MPT_RQS, 5, 300, 101, MPT_LEVEL, 1);
+	run(6);
+	check(found(MPT_ACKQ, 5, 300, 101, MPT_QUAL, 0), "radio 5/101 waits for a channel");
+	on_tc(MPT_RQS, 5, 101, 100);
+	run(4);
+	check(find(MPT_AHY, 5, 101, IDENT_INCI) != NULL, "radio 5/101 is asked");
+	mpt1327_go_idle(tc2);
+	run(4);
+	check(!find(MPT_AHY, 5, 300, 101), "its call still waits");
+	radio(MPT_ACKV, 5, 101, IDENT_INCI, MPT_QUAL, 1);
+	run(20);
+	check(find(MPT_AHY, 5, 300, 101) != NULL, "its waiting call is set up afterwards");
+
+	begin("a waiting call is cancelled");
+	mpt1327_new_state(tc1, STATE_BUSY, NULL);
+	mpt1327_new_state(tc2, STATE_BUSY, NULL);
+	radio(MPT_RQS, 5, 200, 100, MPT_LEVEL, 1);
+	run(4);
+	radio(MPT_RQX, 5, 200, 100, MPT_RSVD, 0);
+	mpt1327_go_idle(tc1);
+	run(10);
+	check(found(MPT_ACK, 5, 200, 100, MPT_QUAL, 1) && !find(MPT_AHY, 5, 200, 100), "it is acknowledged and not set up (9.1.1.8)");
+
+	begin_with_call("a call waits for the called radio");
+	radio(MPT_RQS, 5, 200, 101, MPT_LEVEL, 1);
+	run(10);
+	check(found(MPT_ACKQ, 5, 200, 101, MPT_QUAL, 1) && !find(MPT_ACKV, 5, 200, 101), "the caller is told that the called radio is in a call (9.1.1.4)");
+	radio(MPT_RQS, 5, 201, 102, MPT_LEVEL, 1);
+	run(10);
+	check(find(MPT_AHY, 5, 201, 102) != NULL, "another call does not wait behind it");
+	maintenance(tc1, 5, 100, OPER_DISCONNECT);
+	run(30);
+	check(find(MPT_AHY, 5, 200, 101) != NULL, "the call goes on when the called radio is free");
+
+	begin_with_call("the caller of a waiting call gets another call");
+	radio(MPT_RQS, 5, 200, 101, MPT_LEVEL, 1);
+	run(10);
+	check(found(MPT_ACKQ, 5, 200, 101, MPT_QUAL, 1), "radio 5/101 waits for 5/200");
+	radio(MPT_RQS, 5, 101, 102, MPT_LEVEL, 1);
+	run(6);
+	radio(MPT_ACK, 5, 101, 102, MPT_QUAL, 0);
+	run(12);
+	check(tc2->dsp_mode == DSP_MODE_TRAFFIC, "radio 5/102 and 5/101 are in a call");
+	maintenance(tc1, 5, 100, OPER_DISCONNECT);
+	run(40);
+	check(tc2->dsp_mode == DSP_MODE_TRAFFIC && !count(tc2, MPT_CLEAR) && !find(MPT_AHY, 5, 200, 101), "that call goes on, the waiting call is dropped");
+
+	begin_with_call("an extension number above 7999 is asked to join");
+	{
+		mpt1327_codeword_t request = message(MPT_RQS, 5, 8000, 100);
+
+		request.params[MPT_EXT] = 1;
+		receive(tc1, request);
+		run(12);
+		check(setups == 0 && found_ack(MPT_ACKX, 0, 5, IDENT_PABXI, 100), "the request is refused (MPT 1347 8.2)");
+	}
+
+	begin("an emergency call does not wait");
+	mpt1327_new_state(tc1, STATE_BUSY, NULL);
+	mpt1327_new_state(tc2, STATE_BUSY, NULL);
+	radio(MPT_RQE, 5, 200, 100, MPT_D, 0);
+	run(10);
+	check(!find(MPT_ACKQ, 5, 200, 100) && found(MPT_ACKX, 5, 200, 100, MPT_QUAL, 1), "it is refused (no channel is taken from another call)");
+	mpt1327_set_queue(0);
+}
+
 /* cc is a control and traffic channel here */
 static void test_combined(void)
 {
@@ -1522,6 +1639,7 @@ int main(void)
 	init_codeword();
 	osmo_gettimeofday_override = true;
 	osmo_gettimeofday_override_time.tv_sec = 1000;
+	mpt1327_set_queue(0);
 	test_bands();
 	init_sysdef(0x0088, 10, 5, 1, 30);
 	check(mpt1327_create(BAND_REGIONET43_SUB1, "1", CHAN_TYPE_CC, "", 1, 48000, 1, 1, NULL, NULL, NULL, NULL, 0, -INFINITY) == 0
@@ -1548,6 +1666,7 @@ int main(void)
 	test_groups();
 	test_include();
 	test_disturbances();
+	test_queue();
 
 	flush_units();
 	while (sender_head)
