@@ -3438,6 +3438,7 @@ int radio_init(radio_t *radio, int buffer_size, int samplerate, double frequency
 		}
 		if (radio->tx_audio_channels != 1 && radio->tx_audio_channels != 2)
 		{
+			rc = -EINVAL;
 			LOGP(DRADIO, LOGL_ERROR, "WAVE file must have one or two channels!\n");
 			goto error;
 		}
