@@ -858,23 +858,61 @@ int mpt1327_set_numbers(int offset, const char *prefix)
 	return 0;
 }
 
+/* leading digits taken off and digits put in front of a number given to the network */
+static struct number_rule {
+	char strip[16];
+	char prefix[16];
+} number_rules[2];
+
+int mpt1327_set_number_rule(enum mpt1327_number_rule which, const char *strip, const char *prefix)
+{
+	if (strlen(strip) >= sizeof(number_rules[0].strip) || strspn(strip, "0123456789*#") != strlen(strip)
+	 || strlen(prefix) >= sizeof(number_rules[0].prefix) || strspn(prefix, "0123456789*#") != strlen(prefix))
+		return -EINVAL;
+	strcpy(number_rules[which].strip, strip);
+	strcpy(number_rules[which].prefix, prefix);
+	return 0;
+}
+
+/* A number that does not begin with the digits to take off keeps all its digits. */
+static void apply_number_rule(enum mpt1327_number_rule which, const char *number, char *result, size_t size)
+{
+	const struct number_rule *rule = &number_rules[which];
+	size_t strip = strlen(rule->strip);
+
+	if (strip && !strncmp(number, rule->strip, strip))
+		number += strip;
+	snprintf(result, size, "%s%s", rule->prefix, number);
+}
+
 /* The number as the network gets it, from the number as the radio unit has sent it. */
 static const char *network_number(enum mpt1327_called_type type, const char *number)
 {
 	static char dialing[64];
+	char sent[48];
 
 	switch (type) {
 	case CALLED_TYPE_PBX_SHORT:
-		sprintf(dialing, "%d", atoi(number) + pbx_offset);
+		sprintf(sent, "%d", atoi(number) + pbx_offset);
 		break;
 	case CALLED_TYPE_PSTN_LONG1:
 	case CALLED_TYPE_PSTN_LONG2:
-		snprintf(dialing, sizeof(dialing), "%s%s", pstn_prefix, number);
+		snprintf(sent, sizeof(sent), "%s%s", pstn_prefix, number);
 		break;
 	default:
-		snprintf(dialing, sizeof(dialing), "%s", number);
+		snprintf(sent, sizeof(sent), "%s", number);
 	}
+	apply_number_rule(NUMBER_RULE_CALLED, sent, dialing, sizeof(dialing));
 	return dialing;
+}
+
+/* The number of a calling radio unit as the network gets it. */
+static void network_caller(uint8_t prefix, uint16_t ident, char *caller_id, size_t size)
+{
+	char number[8];
+
+	sprintf(number, "%03d%04d", prefix & 127, ident & 8191);
+	apply_number_rule(NUMBER_RULE_CALLER, number, caller_id, size);
 }
 
 /* Ask the calling unit for the called number (9.1.1.3). */
@@ -894,7 +932,7 @@ static void call_to_network(mpt1327_call_t *call, uint8_t network_type, int netw
 
 	LOGP(DMPT1327, LOGL_INFO, "Setup call to network, number %s.\n", dialing);
 	call->to_network = 1;
-	sprintf(caller_id, "%03d%04d", call->prefix, call->ident);
+	network_caller(call->prefix, call->ident, caller_id, sizeof(caller_id));
 	if (network_id)
 		sprintf(id, "%d", network_id);
 	call->callref = call_up_setup(caller_id, dialing, network_type, id);
@@ -1648,7 +1686,7 @@ static void include_network(mpt1327_call_t *call)
 		return;
 	}
 	strcpy(call->called_number, to->number);
-	sprintf(caller_id, "%03d%04d", include->prefix, include->ident);
+	network_caller(include->prefix, include->ident, caller_id, sizeof(caller_id));
 	if (to->type == CALLED_TYPE_PBX_SHORT)
 		sprintf(id, "%d", to->exchange);
 	call->callref = call_up_setup(caller_id, network_number(to->type, to->number), (pbx) ? OSMO_CC_NETWORK_MPT1327_PBX : OSMO_CC_NETWORK_MPT1327_PSTN, id);
