@@ -1,6 +1,8 @@
 /* The list of phones a network has heard: states, the file over a restart, the control socket */
 
 #include <stdio.h>
+#include <time.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -97,6 +99,16 @@ int main(void)
 	subscriber_heard("5550002", SUBSCRIBER_SEEN, "call", NULL, "24");
 	check(is("/5550002.state", "\"seen\"") && is(".known", "2") && is(".registered", "1"), "one that calls only");
 	check(is("/5550002.call", "7") && is("/5550001.call", "0"), "the call of a phone");
+	{
+		const char *got = ask("{\"op\":\"get\",\"addr\":\"net/subscribers/5550001\"}"), *first = strstr(got, "\"net/subscribers/5550001.first_at\":"),
+			*last = strstr(got, "\"net/subscribers/5550001.last_at\":");
+
+		check(first && last && atof(first + 35) > (double)time(NULL) - 5.0 && atof(last + 34) >= atof(first + 35) && atof(last + 34) < (double)time(NULL) + 5.0,
+		      "the moments it was heard first and last");
+		got = ask("{\"op\":\"list\",\"addr\":\"net/subscribers/5550001\"}");
+		check(strstr(got, "{\"name\":\"first_at\",\"type\":\"time\"") && strstr(got, "{\"name\":\"last_at\",\"type\":\"time\"")
+		   && !strstr(got, "\"name\":\"first\"") && !strstr(got, "\"name\":\"last\""), "they are moments");
+	}
 	subscriber_gone("5550001");
 	subscriber_gone("5550002");
 	subscriber_gone("5550003");
@@ -139,6 +151,20 @@ int main(void)
 	subscribers_close();
 	check(stat(FILE_NAME, &st) == 0 && (st.st_mode & 0777) == 0600, "the file is only for its owner");
 	check(subscribers_open("net", FILE_NAME) == 0 && is(".known", "3"), "read again");
+	{
+		char text[4000] = "";
+		const char *got;
+		size_t n;
+
+		fp = fopen(FILE_NAME, "r");
+		n = fp ? fread(text, 1, sizeof(text) - 1, fp) : 0;
+		if (fp)
+			fclose(fp);
+		text[n] = '\0';
+		got = ask("{\"op\":\"get\",\"addr\":\"net/subscribers/5550001.first_at\"}");
+		check(strstr(text, "\"first\":") && strstr(text, "\"last\":") && !strstr(text, "first_at") && strstr(got, "\"value\":")
+		   && fabs(atof(strstr(got, "\"value\":") + 8) - (double)time(NULL)) < 10.0, "the file has its members as before, the moments are read from it");
+	}
 	check(is("/5550001.state", "\"deregistered\"") && is("/5550001.ids", "\"password=\\\"1\\\\2\\\"\"") && is("/5550001.count", "4") && is("/5550001.heard", "false"), "with all it had");
 	subscriber_heard("5550001", SUBSCRIBER_REGISTERED, "roaming update", NULL, NULL);
 	check(is("/5550001.heard", "true"), "heard again");

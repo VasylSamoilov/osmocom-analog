@@ -182,7 +182,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `dcf77/time` | with the receiver on: the last time received and its age, minutes received and with errors; event `received` once a minute |
 | `dcf77/signal` | with the receiver on: level of the input and of the carrier, quality, the second that is received; stream `wave`: what the decoder gets |
 | `<network>/subscribers` | networks whose phones tell their number (AMPS and TACS, B-Netz, C-Netz, IMTS, MPT 1327, NMT, Radiocom 2000): how many are known and registered, the file; `forget_all` |
-| `<network>/subscribers/<number>` | a phone that was heard: `registered`, `deregistered` (switched off), `seen` (it only called or answered), `gone` (C-Netz: no longer answers); other identities, channel, first and last time, its call; `forget`. A subscriber gets `added` for a phone that is heard for the first time and what has changed each time it is heard again, at once |
+| `<network>/subscribers/<number>` | a phone that was heard: `registered`, `deregistered` (switched off), `seen` (it only called or answered), `gone` (C-Netz: no longer answers); other identities, channel, the moments `first_at` and `last_at` it was heard, its call; `forget`. A subscriber gets `added` for a phone that is heard for the first time and what has changed each time it is heard again, at once |
 
     osmo-ctl nmt watch nmt
     osmo-ctl pocsag do pocsag.page to=1234567B text="Call the office" repeat=1 interval=60
