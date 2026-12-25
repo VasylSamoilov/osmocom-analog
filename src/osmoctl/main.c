@@ -137,7 +137,8 @@ static char *next_line(void)
 	char *end, *p;
 	ssize_t n;
 
-	memmove(line, line + line_used, line_len - line_used);
+	if (line)
+		memmove(line, line + line_used, line_len - line_used);
 	line_len -= line_used;
 	line_used = 0;
 	while (!line_len || !(end = memchr(line, '\n', line_len))) {
