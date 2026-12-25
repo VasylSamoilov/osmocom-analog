@@ -194,7 +194,9 @@ The arguments of `page`: `to` (the pager), `type` and `text` (UTF-8; a character
   with `--network` also `repeat`, `interval`, `delay`; the options of the types (hex, secure, numbered, short,
   instruction). Also the actions `flex.sysmsg` (system message) and `flex.ers` (pagers synchronize again)
 - RDS paging: `repeat`, `interval`, `tonetype`; `ni`, `cc` and `opc` for an international message. The types
-  `vnum` and `functions` and `ni=1` are enhanced paging, which not every pager has
+  `vnum` and `functions` and `ni=1` are enhanced paging, which not every pager has. `charset` of an alpha
+  text: `standard` (table E.1 of EN 50067) or `pager`, the table read from the display of a pager: only the
+  characters it shows, and `$` is code 0x24, which the standard table has as `¤`
 - ERMES: `charset`, `priority`, `repeat`, `interval`, `delay`, `at` and the other options of a FIFO line
 
 A message that cannot be sent is refused with the reason; one that is being sent cannot be cancelled.

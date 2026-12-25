@@ -210,6 +210,7 @@ static const enum rds_paging_msg_type page_type_values[] = {
 	RDS_PAGING_TONE, RDS_PAGING_TONE, RDS_PAGING_NUM10, RDS_PAGING_ALPHA,
 	RDS_PAGING_VNUM, RDS_PAGING_FUNCTIONS, RDS_PAGING_INTL15, RDS_PAGING_INTLFUNC,
 };
+static const char *const page_charsets[] = { "standard", "pager", NULL };
 
 #define ARG(member)	.name = #member, .offset = offsetof(rds_page_args_t, member)
 #define ARG_INT(member, minimum, maximum)	ARG(member), .type = SETTING_INT, .min = minimum, .max = maximum, .range = SETTING_REFUSE
@@ -218,6 +219,7 @@ const setting_t rds_page_args[] = {
 	{ ARG(to), .type = SETTING_STRING, .max = sizeof(((rds_page_args_t *)0)->to), .range = SETTING_REFUSE, .help = "address of the pager, 0-999999" },
 	{ ARG(type), .type = SETTING_ENUM, .choices = page_types, .help = "auto: tone, numeric or alpha, from the text; vnum, functions and ni are enhanced paging" },
 	{ ARG(text), .type = SETTING_STRING, .max = sizeof(((rds_page_args_t *)0)->text), .range = SETTING_REFUSE, .help = "UTF-8, a code of the pager as <0xNN>" },
+	{ ARG(charset), .type = SETTING_ENUM, .choices = page_charsets, .help = "of an alpha text: standard: table E.1 of EN 50067; pager: the table read from the display of a pager, only the characters it shows, $ is code 0x24" },
 	{ ARG_INT(repeat, 0, RDS_PAGING_COUNTER_MAX - 1), .help = "transmissions after the first one" },
 	{ ARG_INT(interval, 1, 86400), .def = RDS_PAGING_DEFAULT_INTERVAL, .unit = "s", .help = "between transmissions" },
 	{ ARG_INT(tonetype, 0, 7), .help = "of a tone" },
@@ -227,9 +229,11 @@ const setting_t rds_page_args[] = {
 	{ .name = NULL }
 };
 
-/* The text in the code of the pager, table E.1 of EN 50067: its length, or -EINVAL */
-static int encode_text(const char *text, char *out, int size, char *why, size_t len)
+/* The text in the code of the pager, table E.1 of EN 50067 or the table of a pager's display
+ * (pager_table): its length, or -EINVAL */
+static int encode_text(const char *text, int pager_table, char *out, int size, char *why, size_t len)
 {
+	int (*encode)(const char *utf8, uint8_t *codes, int max_len, int *bad) = pager_table ? nokia_pager_encode_text : rds_encode_text;
 	int n = 0, bytes, bad, used;
 	unsigned int value;
 	uint8_t code[4];
@@ -259,7 +263,7 @@ static int encode_text(const char *text, char *out, int size, char *why, size_t 
 		memcpy(one, text, bytes);
 		one[bytes] = '\0';
 		bad = 0;
-		if (rds_encode_text(one, code, sizeof(code), &bad) != 1 || bad) {
+		if (encode(one, code, sizeof(code), &bad) != 1 || bad) {
 			snprintf(why, len, "a pager has no code for '%s'", one);
 			return -EINVAL;
 		}
@@ -296,7 +300,7 @@ int rds_page_run(rds_tx_app_t *app, const void *args, json_out_t *result, char *
 		return -EINVAL;
 	}
 	if (page.type == RDS_PAGING_ALPHA) {
-		rc = encode_text(a->text, text, sizeof(text), why, len);
+		rc = encode_text(a->text, a->charset, text, sizeof(text), why, len);
 		if (rc < 0)
 			return rc;
 	} else if (snprintf(text, sizeof(text), "%s", a->text) >= (int)sizeof(text)) {

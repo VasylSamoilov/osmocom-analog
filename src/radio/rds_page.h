@@ -14,6 +14,7 @@ typedef struct rds_page_args {
 	char	to[8];
 	int	type;
 	char	text[4 * RDS_PAGING_MSG_MAX + 1];
+	int	charset;
 	int	repeat, interval;
 	int	tonetype, ni, cc, opc;
 } rds_page_args_t;
