@@ -628,6 +628,8 @@ typedef struct rds_server {
 	xdr_auth_state_t auth_state;           /* Current auth state */
 	uint8_t		auth_salt[XDR_AUTH_SALT_LEN]; /* Random salt sent to client */
 	int64_t		auth_deadline_us;          /* Deadline for receiving client hash */
+	char		auth_rx[XDR_AUTH_HASH_LEN + 1];	/* the client's answer as far as received */
+	int		auth_rx_len;			/* bytes in auth_rx */
 
 	/* ASCII-G SETSPY monitoring */
 	int		setspy_remaining;          /* Groups left to send in RDS Spy format (0=off) */

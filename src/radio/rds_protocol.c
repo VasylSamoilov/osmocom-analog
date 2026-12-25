@@ -4449,6 +4449,7 @@ static void poll_accept(rds_server_t *srv)
 				salt_msg[XDR_AUTH_SALT_LEN] = '\n';
 				send(fd, salt_msg, sizeof(salt_msg), MSG_NOSIGNAL);
 				srv->auth_state = XDR_AUTH_WAIT;
+				srv->auth_rx_len = 0;
 				srv->auth_deadline_us = time_us() + (int64_t)XDR_AUTH_TIMEOUT_S * 1000000LL;
 				/* the salt in the log */
 				char salt_str[XDR_AUTH_SALT_LEN + 1];
@@ -4482,12 +4483,14 @@ static void poll_login(rds_server_t *srv)
 	}
 	/* Try to read hash: 40 hex chars + \n = 41 bytes */
 	char rxbuf[XDR_AUTH_HASH_LEN + 2];
-	n = recv(srv->client_fd, rxbuf, XDR_AUTH_HASH_LEN + 1, MSG_PEEK);
+	n = recv(srv->client_fd, srv->auth_rx + srv->auth_rx_len, XDR_AUTH_HASH_LEN + 1 - srv->auth_rx_len, 0);
 	if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
 		return;  /* Not arrived yet */
-	if (n == XDR_AUTH_HASH_LEN + 1) {
-		/* Consume the bytes */
-		recv(srv->client_fd, rxbuf, XDR_AUTH_HASH_LEN + 1, 0);
+	if (n > 0)
+		srv->auth_rx_len += n;
+	if (srv->auth_rx_len == XDR_AUTH_HASH_LEN + 1) {
+		memcpy(rxbuf, srv->auth_rx, XDR_AUTH_HASH_LEN + 1);
+		srv->auth_rx_len = 0;
 		rxbuf[XDR_AUTH_HASH_LEN] = '\0';  /* Null-terminate, drop \n */
 
 		/* the salt in the log */
@@ -4553,8 +4556,8 @@ static void poll_login(rds_server_t *srv)
 	} else {
 		/* Debug: log partial receive */
 		LOGP(DRADIO, LOGL_DEBUG,
-		     "XDR-GTK: Auth debug - recv returned %ld (expected %d)\n",
-		     (long)n, XDR_AUTH_HASH_LEN + 1);
+		     "XDR-GTK: Auth debug - %d of %d bytes received\n",
+		     srv->auth_rx_len, XDR_AUTH_HASH_LEN + 1);
 	}
 }
 
