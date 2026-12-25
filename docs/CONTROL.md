@@ -83,7 +83,7 @@ fields or actions. A path without a name means everything of that component and 
 | `sdr/rpitx` | with rpitx: drive level, keying, ratio of two carriers |
 | `sdr/bias` | the DC of the receiver; `calibrate` measures it and takes it off, `clear` takes nothing off again |
 | `sdr/rx/record`, `sdr/tx/record` | the samples of the device into a file: set `file` to start, empty to stop; `next_file` goes on in a new one |
-| `sdr/rx/file`, `sdr/tx/file` | an IQ file as the device: how far it is, the time of the recording there, at its end or not |
+| `sdr/rx/file`, `sdr/tx/file` | an IQ file as the device: how far it is, the moment of the recording there (`time`), at its end or not |
 | `sdr/rx/calibration`, `sdr/tx/calibration` | the correction stored for this device by `recalibrate`: ppm, the moment `measured_at`, method, whether it is in use; `use` takes it as `ppm` |
 | `sdr/clock` | reference and lock of the device's clock, temperature |
 | `sdr/clock/drift` | networks and pagers: the device's clock against the PC's and UTC, error of the TX carrier, what the network needs, `trim`; `report` writes it to the log |

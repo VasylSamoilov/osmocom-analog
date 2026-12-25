@@ -90,17 +90,19 @@ int main(void)
 	e.uncert_ppm = 0.05;
 	snprintf(e.by, sizeof(e.by), "recalibrate");
 	check(sdr_cal_format(&e, line, sizeof(line)) == 0, "an entry formats");
-	check(!strcmp(line, "2026-12-01T08:00:00Z ppm=-4.4125 method=gsm_carrier freq=950200000 uncert=0.0500 by=recalibrate"), line);
+	check(!strcmp(line, "1796112000 ppm=-4.4125 method=gsm_carrier freq=950200000 uncert=0.0500 by=recalibrate"), line);
 	rc = sdr_cal_parse(line, &x);
 	check(rc == 0 && x.time == e.time && fabs(x.ppm - e.ppm) < 1e-9 && !strcmp(x.method, "gsm_carrier") && x.freq_hz == e.freq_hz
 	      && fabs(x.uncert_ppm - 0.05) < 1e-9 && isnan(x.temp_c) && !strcmp(x.by, "recalibrate"), "it parses back the same");
-	check(sdr_cal_parse("2026-12-01T09:00:00Z ppm=1.5 future=whatever temp=21.5\n", &x) == 0 && x.ppm == 1.5 && x.temp_c == 21.5
+	check(sdr_cal_parse("1796115600 ppm=1.5 future=whatever temp=21.5\n", &x) == 0 && x.ppm == 1.5 && x.temp_c == 21.5
 	      && x.uncert_ppm < 0.0 && !x.method[0], "an unknown key is skipped, unknown values stay unknown");
 	check(sdr_cal_parse("# a comment\n", &x) == 1, "a comment is not an entry");
 	check(sdr_cal_parse("   \n", &x) == 1, "an empty line is not an entry");
-	check(sdr_cal_parse("2026-12-01T09:00:00Z method=gsm-carrier\n", &x) == -EINVAL, "a line without ppm is refused");
+	check(sdr_cal_parse("1796115600 method=gsm-carrier\n", &x) == -EINVAL, "a line without ppm is refused");
 	check(sdr_cal_parse("yesterday ppm=1.0\n", &x) == -EINVAL, "a line without a time is refused");
-	check(sdr_cal_parse("2026-12-01T09:00:00Z ppm=nan\n", &x) == -EINVAL, "a ppm that is not a number is refused");
+	check(sdr_cal_parse("2026-12-01T09:00:00Z ppm=1.5\n", &x) == -EINVAL && sdr_cal_parse("1796115600.5 ppm=1.5\n", &x) == -EINVAL
+	      && sdr_cal_parse("-5 ppm=1.5\n", &x) == -EINVAL, "a time that is not whole seconds since 1970 is refused");
+	check(sdr_cal_parse("1796115600 ppm=nan\n", &x) == -EINVAL, "a ppm that is not a number is refused");
 
 	printf("The file and the history:\n");
 	check(sdr_cal_latest("uhd", "TESTSERIAL", &x) == -ENOENT, "no file: nothing stored");
@@ -113,10 +115,10 @@ int main(void)
 	check(lines_of("uhd-TESTSERIAL") == 4, "the file: two comment lines (once) and two entries");
 	check(sdr_cal_latest("uhd", "TESTSERIAL", &x) == 0 && fabs(x.ppm + 4.45) < 1e-9, "the newest is the later one");
 	write_file("rtl-OLDER", "# comments and junk are skipped\n"
-		   "2026-12-01T10:00:00Z ppm=2.0 by=a\n"
+		   "1796119200 ppm=2.0 by=a\n"
 		   "garbage line\n"
-		   "2026-11-01T10:00:00Z ppm=9.0 by=b\n"	/* added later, measured earlier */
-		   "2026-12-01T10:00:00Z ppm=2.5 by=c\n");	/* the same time: the later line */
+		   "1793527200 ppm=9.0 by=b\n"	/* added later, measured earlier */
+		   "1796119200 ppm=2.5 by=c\n");	/* the same time: the later line */
 	check(sdr_cal_latest("rtl", "OLDER", &x) == 0 && fabs(x.ppm - 2.5) < 1e-9, "the newest by its time, not by its place; the same time: the later line");
 	rc = sdr_cal_path("rtl", "../../etc/x y", path, sizeof(path));
 	check(rc == 0 && !strncmp(path, dir, strlen(dir)) && path[strlen(dir)] == '/' && !strchr(path + strlen(dir) + 1, '/')
@@ -154,7 +156,7 @@ int main(void)
 	check(sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == -ENOENT && sdr_config->rx_ppm == 0.0,
 	      "a generic serial without a port: no identity, nothing applied");
 	config_reset();
-	write_file("rtl-usb-3-2.1", "2026-12-01T10:00:00Z ppm=1.25\n");
+	write_file("rtl-usb-3-2.1", "1796119200 ppm=1.25\n");
 	sdr_cal_device("rtl", "00000001", "3-2.1", 0, 1);
 	check(sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "usb-3-2.1") && sdr_config->rx_ppm == 1.25,
 	      "a generic serial with a port: named by the port, its entry applied");
@@ -190,7 +192,7 @@ int main(void)
 	      "a TX device: its TX only, no RX identity");
 	config_reset();
 	sdr_config->calibration_id = "my-b210";
-	write_file("uhd-my-b210", "2026-12-01T10:00:00Z ppm=-7.0\n");
+	write_file("uhd-my-b210", "1796119200 ppm=-7.0\n");
 	sdr_cal_device("uhd", "TESTSERIAL", NULL, 1, 1);
 	check(sdr_config->rx_ppm == -7.0 && sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) == 0 && !strcmp(id, "my-b210"),
 	      "--sdr-calibration-id: wins over the serial");

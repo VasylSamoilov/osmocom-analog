@@ -1233,7 +1233,7 @@ be used for any transmitter that doesn't have a receiver or range or some pairs"
 
 - **One file per device**, `~/.config/osmocom/calibration/<driver>-<id>`. Under `sudo` (rpitx) the
   invoking user's home, not root's.
-- **Plain text, one line per measurement, appended** (the history stays): time (UTC), ppm,
+- **Plain text, one line per measurement, appended** (the history stays): time (seconds since 1970), ppm,
   method (GSM/LTE carrier or timing, TX loop), frequency, uncertainty, temperature if known. No
   JSON: nothing in the tree reads it, and lines are as easy for SDRangel to read later.
 - **The absolute ppm** is stored (the measurement plus what was already applied), with the sign of

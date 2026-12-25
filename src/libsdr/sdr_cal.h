@@ -12,7 +12,9 @@
  * (under sudo the invoking user's home; $OSMOCOM_CALIBRATION_DIR overrides
  * the directory), one line per measurement, appended, newest last:
  *
- *   2026-12-01T08:30:00Z ppm=4.412 method=gsm-carrier freq=950200000 uncert=0.050 by=recalibrate
+ *   1796113800 ppm=4.412 method=gsm-carrier freq=950200000 uncert=0.050 by=recalibrate
+ *
+ * The first word is the time of the measurement, seconds since 1970 (UTC).
  *
  * ppm is absolute (what --sdr-ppm takes: positive = a slow crystal), so a
  * new measurement does not add onto the last. Unknown keys are kept for
@@ -31,7 +33,7 @@
 #define SDR_CAL_KEEP		100	/* entries kept per device, the oldest dropped */
 
 typedef struct sdr_cal_entry {
-	time_t		time;		/* UTC */
+	time_t		time;		/* seconds since 1970 (UTC) */
 	double		ppm;		/* absolute, the sign of --sdr-ppm */
 	char		method[32];	/* gsm-carrier, lte-timing, tx-loop, ... ("" unknown) */
 	double		freq_hz;	/* where it was measured (0: unknown) */

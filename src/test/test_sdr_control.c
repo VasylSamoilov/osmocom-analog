@@ -212,6 +212,8 @@ static void transmitter(void)
 		check(!strstr(told, "sdr/tx/file.position") && !strstr(told, "sdr/tx/file.time"), "a subscriber of the file is told nothing while it is written");
 		ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/tx/file\"}");
 		check(strstr(ask("{\"op\":\"list\",\"addr\":\"sdr/tx/file\"}"), "{\"name\":\"position\",\"type\":\"double\",\"unit\":\"s\",\"ticks\":true") != NULL, "the position is marked");
+		check(strstr(ask("{\"op\":\"list\",\"addr\":\"sdr/tx/file\"}"), "{\"name\":\"time\",\"type\":\"time\",\"ticks\":true") != NULL, "the time of the file is a moment");
+		check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/tx/file.time\"}"), "\"value\":\"") == NULL, "and no text");
 	}
 	peak = get("sdr/tx/level.peak");
 	rms = get("sdr/tx/level.rms");
@@ -241,6 +243,7 @@ static void calibration(void *sdr)
 	sdr_cal_device("uhd", "TESTDEVICE", NULL, 0, 1);
 	check(sdr_control_add(sdr) == 0 && get("sdr/rx/calibration.ppm") == 1.25 && fabs(get("sdr/rx/calibration.measured_at") - (double)time(NULL)) < 60.0, "the correction stored for a device");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/calibration.used\"}"), "\"value\":false") != NULL, "is not in use");
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/calibration.time\"}"), "\"error\":\"ENOENT\"") != NULL, "the time of the measurement is the moment alone");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/tx/calibration\"}"), "\"error\":\"ENOENT\"") != NULL, "none for a direction without a device");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"sdr/rx/calibration.use\"}"), "\"error\":\"ENOTSUP\"") != NULL, "a file cannot take it");
 	unlink(file);

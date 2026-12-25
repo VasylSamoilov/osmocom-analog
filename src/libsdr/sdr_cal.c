@@ -17,7 +17,6 @@
  * along with this program.  If not, see <http://www.gnu.org/licenses/>.
  */
 
-#define _GNU_SOURCE	/* strptime, timegm */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -55,13 +54,10 @@ static void word(char *dst, size_t size, const char *src)
 
 int sdr_cal_format(const sdr_cal_entry_t *e, char *line, size_t size)
 {
-	struct tm tm;
-	char t[32], w[32];
+	char w[32];
 	int n;
 
-	gmtime_r(&e->time, &tm);
-	strftime(t, sizeof(t), "%Y-%m-%dT%H:%M:%SZ", &tm);
-	n = snprintf(line, size, "%s ppm=%.4f", t, e->ppm);
+	n = snprintf(line, size, "%lld ppm=%.4f", (long long)e->time, e->ppm);
 	if (e->method[0]) {
 		word(w, sizeof(w), e->method);
 		n += snprintf(line + n, (size > (size_t)n) ? size - n : 0, " method=%s", w);
@@ -82,7 +78,7 @@ int sdr_cal_format(const sdr_cal_entry_t *e, char *line, size_t size)
 int sdr_cal_parse(const char *line, sdr_cal_entry_t *e)
 {
 	char buf[512], *tok, *save, *end;
-	struct tm tm;
+	long long seconds;
 	int have_ppm = 0;
 
 	while (*line == ' ' || *line == '\t')
@@ -94,11 +90,13 @@ int sdr_cal_parse(const char *line, sdr_cal_entry_t *e)
 
 	sdr_cal_entry_init(e);
 	tok = strtok_r(buf, " \t", &save);
-	memset(&tm, 0, sizeof(tm));
-	end = (tok) ? strptime(tok, "%Y-%m-%dT%H:%M:%SZ", &tm) : NULL;
-	if (!end || *end)
+	if (!tok || tok[0] < '0' || tok[0] > '9')
 		return -EINVAL;
-	e->time = timegm(&tm);
+	errno = 0;
+	seconds = strtoll(tok, &end, 10);
+	if (*end || errno)
+		return -EINVAL;
+	e->time = (time_t)seconds;
 	while ((tok = strtok_r(NULL, " \t", &save))) {
 		char *eq = strchr(tok, '=');
 		double v;

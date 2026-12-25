@@ -565,7 +565,7 @@ typedef struct calibration_cfg {
 } calibration_cfg_t;
 
 typedef struct calibration_status {
-	char	driver[32], device[128], time[32], method[32], by[32];
+	char	driver[32], device[128], method[32], by[32];
 	double	ppm, uncertainty, temperature, measured_at;
 	int	used;
 } calibration_status_t;
@@ -581,7 +581,6 @@ static const control_field_t calibration_fields[] = {
 	FIELD(calibration_status_t, device, CONTROL_STRING, NULL, "its name in the store"),
 	FIELD(calibration_status_t, ppm, CONTROL_DOUBLE, "ppm", "the newest correction stored, unknown: none"),
 	FIELD(calibration_status_t, used, CONTROL_BOOL, NULL, "it is the correction in use"),
-	FIELD(calibration_status_t, time, CONTROL_STRING, NULL, "measured at, UTC"),
 	FIELD(calibration_status_t, measured_at, CONTROL_TIME, NULL, NULL),
 	FIELD(calibration_status_t, uncertainty, CONTROL_DOUBLE, "ppm", NULL),
 	FIELD(calibration_status_t, temperature, CONTROL_DOUBLE, "C", "of the device then"),
@@ -610,7 +609,6 @@ static void calibration_get_status(void *obj, void *status)
 	int tx = obj != NULL;
 	double now = control_time();
 	const sdr_cal_entry_t *e = &cache[tx].entry;
-	struct tm tm;
 
 	s->ppm = s->uncertainty = s->temperature = s->measured_at = NAN;
 	if (sdr_cal_found(tx, s->driver, sizeof(s->driver), s->device, sizeof(s->device)) < 0)
@@ -623,8 +621,6 @@ static void calibration_get_status(void *obj, void *status)
 		return;
 	s->ppm = e->ppm;
 	s->used = fabs((tx ? sdr_config->tx_ppm : sdr_config->rx_ppm) - e->ppm) < 0.0005;
-	gmtime_r(&e->time, &tm);
-	strftime(s->time, sizeof(s->time), "%Y-%m-%dT%H:%M:%SZ", &tm);
 	s->measured_at = (double)e->time;
 	if (e->uncert_ppm >= 0.0)
 		s->uncertainty = e->uncert_ppm;
@@ -968,8 +964,7 @@ static const control_component_t rx_level = {
 typedef struct file_status {
 	const char	*name;
 	int		state, fast, loop;
-	double		position, seconds;
-	char		time[32];
+	double		position, seconds, time;
 } file_status_t;
 
 /* in the order of enum sdr_file_state */
@@ -981,8 +976,8 @@ static const control_field_t file_fields[] = {
 	  .help = "drain: at its end, the filters and decoders still work" },
 	{ .name = "position", .type = CONTROL_DOUBLE, .offset = offsetof(file_status_t, position), .unit = "s", .ticks = 1,
 	  .help = "read or written; counts on when the file plays again" },
-	{ .name = "time", .type = CONTROL_STRING, .offset = offsetof(file_status_t, time), .ticks = 1,
-	  .help = "UTC of the recording at this position; empty: not known" },
+	{ .name = "time", .type = CONTROL_TIME, .offset = offsetof(file_status_t, time), .ticks = 1,
+	  .help = "moment of the recording at this position; unknown: the file does not say" },
 	FIELD(file_status_t, fast, CONTROL_BOOL, NULL, "as fast as the program works, else in real time"),
 	FIELD(file_status_t, loop, CONTROL_BOOL, NULL, "plays again at its end"),
 	FIELD(file_status_t, seconds, CONTROL_DOUBLE, "s", "stops after so much; 0: all of it"),
@@ -993,9 +988,8 @@ static void file_get_status(void *obj, void *status)
 {
 	file_status_t *s = status;
 	sdr_file_status_t f;
-	struct tm tm;
-	time_t t;
 
+	s->time = NAN;
 	if (sdr_file_get_status(obj != NULL, &f) < 0)
 		return;
 	s->name = f.name;
@@ -1004,9 +998,7 @@ static void file_get_status(void *obj, void *status)
 	s->fast = sdr_config->file_fast;
 	s->loop = sdr_config->file_loop && !obj;
 	s->seconds = sdr_config->file_seconds;
-	t = (time_t)f.time;
-	if (f.time != 0.0 && gmtime_r(&t, &tm))
-		strftime(s->time, sizeof(s->time), "%Y-%m-%dT%H:%M:%SZ", &tm);
+	s->time = (f.time != 0.0) ? f.time : NAN;
 }
 
 static const control_component_t rx_file = { .path = "sdr/rx/file", .help = "the IQ file that is received",
