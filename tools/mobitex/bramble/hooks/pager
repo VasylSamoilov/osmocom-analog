@@ -84,8 +84,8 @@ def transmit(number, ric, func, kind, msg):
     lock = open(os.path.join(spool if os.path.isdir(spool) else tempfile.gettempdir(), 'pocsag.lock'), 'w')
     fcntl.flock(lock, fcntl.LOCK_EX)
     with tempfile.TemporaryDirectory() as tmp:
-        cmd = [POCSAG, '--headless', '--oneshot', '--fifo', os.path.join(tmp, 'fifo')] + ARGS + \
-            ['-F', func, '-y', kind, '-M', msg, ric]
+        cmd = [POCSAG, '--headless', '--fifo', os.path.join(tmp, 'fifo')] + ARGS + \
+            ['--oneshot', '-F', func, '-y', kind, '-M', msg, ric]
         try:
             r = subprocess.run(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                stderr=subprocess.STDOUT, check=False,

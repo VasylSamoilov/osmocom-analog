@@ -44,11 +44,8 @@ static msg_fifo_t msg_fifo;
 static int tx = 0;		/* we transmit */
 static int rx = 0;		/* we receive */
 static int baudrate = 1200;
-static int baudrate_given = 0;
 static double deviation = 4500;
-static int deviation_given = 0;
 static double polarity = -1;
-static int polarity_given = 0;
 static int max_batches = 128;	/* 0 = locked to CLI speed/polarity, no switching */
 /* Default function (sub-address) and message type */
 static enum pocsag_function function = POCSAG_FUNCTION_A;
@@ -74,7 +71,7 @@ static double dedup_window = 60.0;	/* RX dedup window in seconds (0=disabled) */
 static int network_mode = 0;		/* continuous TX: idle frames when queue empty */
 static int oneshot = 0;
 
-/* The options of one channel (-B, -D, -P, --oneshot given after its -k); given before the first -k they are for all channels */
+/* The options of one channel: -B, -D, -P, --oneshot given after its -k */
 static struct chan_opt {
 	int	baudrate, baudrate_given;	/* bit/s */
 	double	deviation;			/* Hz */
@@ -93,9 +90,9 @@ void print_help(const char *arg0)
 	printf(" -R --rx\n");
 	printf("        Receive POCSAG signal on given channel, so we are the receiver.\n");
 	printf("        If none of the options -T nor -R is given, only transmitter is enabled.\n");
-	printf("        The options -B, -D, -P and --oneshot belong to a channel: given after\n");
-	printf("        a -k they are for that channel only, given before the first -k they\n");
-	printf("        are for all channels. A channel without one of them takes the default\n");
+	printf("        The options -B, -D, -P and --oneshot belong to a channel: they follow\n");
+	printf("        its -k and are for that channel only; before the first -k they are\n");
+	printf("        refused. A channel without one of them takes the default\n");
 	printf("        (a channel by its name: the values of that name).\n");
 	printf(" -B --baud-rate 512 | 1200 | 2400\n");
 	printf("        Choose baud rate of transmitter. For RX, locks auto-detection to this\n");
@@ -272,6 +269,11 @@ static int handle_options(int short_option, int argi, char **argv)
 	int rc;
 	double value;
 
+	if (!num_kanal && (short_option == 'B' || short_option == 'D' || short_option == 'P' || short_option == OPT_ONESHOT)) {
+		fprintf(stderr, "The options -B, -D, -P and --oneshot belong to a channel, give them after its -k.\n");
+		return -EINVAL;
+	}
+
 	switch (short_option) {
 	case 'T':
 		tx = 1;
@@ -285,13 +287,8 @@ static int handle_options(int short_option, int argi, char **argv)
 			fprintf(stderr, "Given baud-rate is not 512, 1200 nor 2400, use '-h' for help.\n");
 			return -EINVAL;
 		}
-		if (num_kanal) {
-			chan_opt[num_kanal - 1].baudrate = (int)value;
-			chan_opt[num_kanal - 1].baudrate_given = 1;
-		} else {
-			baudrate = (int)value;
-			baudrate_given = 1;
-		}
+		chan_opt[num_kanal - 1].baudrate = (int)value;
+		chan_opt[num_kanal - 1].baudrate_given = 1;
 		break;
 	case 'D':
 		if (argv[argi][0] == 'n' || argv[argi][0] == 'N')
@@ -308,13 +305,8 @@ static int handle_options(int short_option, int argi, char **argv)
 			fprintf(stderr, "Given deviation is too high, use lower deviation.\n");
 			return -EINVAL;
 		}
-		if (num_kanal) {
-			chan_opt[num_kanal - 1].deviation = value;
-			chan_opt[num_kanal - 1].deviation_given = 1;
-		} else {
-			deviation = value;
-			deviation_given = 1;
-		}
+		chan_opt[num_kanal - 1].deviation = value;
+		chan_opt[num_kanal - 1].deviation_given = 1;
 		break;
 	case 'P':
 		if (argv[argi][0] == 'n' || argv[argi][0] == 'N')
@@ -331,13 +323,8 @@ static int handle_options(int short_option, int argi, char **argv)
 			fprintf(stderr, "Given polarity is invalid, use 'normal', 'inverted', or '-h' for help.\n");
 			return -EINVAL;
 		}
-		if (num_kanal) {
-			chan_opt[num_kanal - 1].polarity = value;
-			chan_opt[num_kanal - 1].polarity_given = 1;
-		} else {
-			polarity = value;
-			polarity_given = 1;
-		}
+		chan_opt[num_kanal - 1].polarity = value;
+		chan_opt[num_kanal - 1].polarity_given = 1;
 		break;
 	case 'F':
 		rc = pocsag_function_name2value(argv[argi]);
@@ -448,10 +435,7 @@ static int handle_options(int short_option, int argi, char **argv)
 		network_mode = 1;
 		break;
 	case OPT_ONESHOT:
-		if (num_kanal)
-			chan_opt[num_kanal - 1].oneshot = 1;
-		else
-			oneshot = 1;
+		chan_opt[num_kanal - 1].oneshot = 1;
 		tx = 1;
 		break;
 	default:
@@ -604,11 +588,7 @@ int main(int argc, char *argv[])
 		goto fail;
 	}
 
-	/* --oneshot before the first -k: all channels; 'oneshot' from here on: a channel has it */
-	for (i = 0; i < num_kanal; i++) {
-		if (oneshot)
-			chan_opt[i].oneshot = 1;
-	}
+	/* 'oneshot' from here on: a channel has it */
 	for (i = 0; i < num_kanal; i++) {
 		if (chan_opt[i].oneshot)
 			oneshot = 1;
@@ -640,9 +620,9 @@ int main(int argc, char *argv[])
 	/* create transceiver instance */
 	for (i = 0; i < num_kanal; i++) {
 		struct chan_opt *o = &chan_opt[i];
-		int c_baudrate_given = o->baudrate_given || baudrate_given;
-		int c_deviation_given = o->deviation_given || deviation_given;
-		int c_polarity_given = o->polarity_given || polarity_given;
+		int c_baudrate_given = o->baudrate_given;
+		int c_deviation_given = o->deviation_given;
+		int c_polarity_given = o->polarity_given;
 		int c_baudrate = o->baudrate_given ? o->baudrate : baudrate;
 		double c_deviation = o->deviation_given ? o->deviation : deviation;
 		double c_polarity = o->polarity_given ? o->polarity : polarity;
