@@ -5664,12 +5664,10 @@ static void flash_timer_callback(void *data)
 }
 
 /* Timeout handling */
-void transaction_timeout(void *data)
+/* a timeout while a call is set up: the network, the page, the first SAT on the voice channel.
+ * Returns 0 if the task of the mobile is none of these. */
+static int timeout_setup(amps_t *amps, transaction_t *trans)
 {
-	transaction_t *trans = data;
-	amps_t *amps = trans->amps;
-
-	/* the timers of the task go on during an FVC order (the alert, the answer, the fade) */
 	switch (trans_task_state(trans)) {
 	case TRANS_CALL_MO_WAIT_PROCEED:
 		/* Network didn't respond with PROCEEDING within timeout
@@ -5677,97 +5675,21 @@ void transaction_timeout(void *data)
 		 * We use 4 seconds with safety margin
 		 */
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Network timeout waiting for PROCEEDING (4s), sending Reorder\n");
-		{
-			const char *number = amps_min2number(trans->min1, trans->min2);
-			/* Release call towards network if callref exists */
-			if (trans->callref) {
-				call_up_release(trans->callref, CAUSE_TEMPFAIL);
-				trans->callref = 0;
-			}
-			/* Send Reorder on FOCC - phone will play fast busy and return to idle */
-			amps_reorder(number);
+		/* Release call towards network if callref exists */
+		if (trans->callref) {
+			call_up_release(trans->callref, CAUSE_TEMPFAIL);
+			trans->callref = 0;
 		}
-		break;
+		/* Send Reorder on FOCC - phone will play fast busy and return to idle */
+		amps_reorder(amps_min2number(trans->min1, trans->min2));
+		return 1;
 	case TRANS_CALL_MO_ASSIGN_CONFIRM:
 	case TRANS_CALL_MT_ASSIGN_CONFIRM:
 		/* (timer.timeout is the time it ran out, not its duration) */
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds not receiving initial SAT signal.\n", SAT_TO1_S);
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Release call towards network.\n");
 		amps_release(amps->trans_list, CAUSE_TEMPFAIL);
-		break;
-	case TRANS_CALL:
-		/* Check if this is ST Release timeout */
-		if (trans->st_start_time != 0.0) {
-			/* the ST timer is only started with SAT present, and a
-			 * SAT loss does not rearm a pending timer, so a pending
-			 * ST timing means this is the ST timer, not the fade one */
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Signaling Tone held longer than a flash - Releasing call ***\n");
-			trans->st_start_time = 0.0;
-			/* Release call */
-			mobile_released(amps, trans);
-			break;
-		}
-		/* With SAT present it is not the fade timer but the wait for
-		 * the reply to an order sent during the call (e.g. Send
-		 * Called-Address after a flash): no reply, the call goes on */
-		if (trans->sat_detected) {
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "No reply from the mobile to the order sent during the call, the call continues.\n");
-			break;
-		}
-		/* Otherwise this is SAT timeout */
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Release call towards network.\n");
-		amps_release(amps->trans_list, CAUSE_TEMPFAIL);
-		break;
-	case TRANS_CALL_RELEASE:
-	case TRANS_CALL_RELEASE_SEND:
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Release timeout, destroying transaction\n");
-		destroy_transaction(trans);
-		amps_go_idle(amps);
-		break;
-	case TRANS_CALL_MT_ALERT_SEND:
-	case TRANS_CALL_MT_ALERT_CONFIRM:
-		if (trans->alert_retry++ == ALERT_TRIES) {
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Phone does not respond to alert order, destroying transaction\n");
-			amps_release(trans, CAUSE_TEMPFAIL);
-		} else {
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Phone does not respond to alert order, retrying\n");
-			/* an order being sent goes again after the alert */
-			if (fvc_order_of(trans->state) != TRANS_NULL)
-				trans->pending_order = fvc_order_of(trans->state);
-			trans_new_state(trans, TRANS_CALL_MT_ALERT);
-			amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
-		}
-		break;
-	case TRANS_CALL_MT_ANSWER_WAIT:
-		if (trans->maintenance)
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "No answer after the Maintenance order: the phone turns its transmitter off "
-				  "(its alert timer, 553-A 2.6.4.3.2), releasing the call\n");
-		else
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Alerting timeout, destroying transaction\n");
-		amps_release(trans, CAUSE_NOANSWER);
-		break;
-	case TRANS_CALL_MAINTENANCE_SEND:
-		/* the fade timer (SAT lost) or no confirmation (no signaling tone) */
-		if (trans->sat_fade_armed && !trans->sat_detected) {
-			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
-			amps_release(trans, CAUSE_TEMPFAIL);
-			break;
-		}
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Maintenance order not confirmed (no signaling tone): back to the call\n");
-		amps_control_failed(trans->min1, trans->min2, "maintenance", "no signaling tone");
-		trans_new_state(trans, TRANS_CALL);
-		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		break;
-	case TRANS_CALL_STOP_ALERT_CONFIRM:
-	case TRANS_CALL_WAIT_ORDER:
-		/* the only timer here is the fade timer (armed on SAT loss); the mobile also turns its
-		 * transmitter off when it gets no order within 5 s (2.6.4.3.1) */
-		if (trans->sat_detected)
-			break;
-		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
-		amps_release(trans, CAUSE_TEMPFAIL);
-		break;
+		return 1;
 	case TRANS_PAGE_REPLY:
 		if (trans->page_retry++ == PAGE_TRIES) {
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Paging timeout, destroying transaction\n");
@@ -5785,8 +5707,139 @@ void transaction_timeout(void *data)
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Paging timeout, retrying\n");
 			trans_new_state(trans, TRANS_PAGE);
 		}
-		break;
-	/* Silent Page timeout handling */
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* a timeout in the conversation, while the mobile rings and at the release.
+ * Returns 0 if the task of the mobile is none of these. */
+static int timeout_call(amps_t *amps, transaction_t *trans)
+{
+	switch (trans_task_state(trans)) {
+	case TRANS_CALL:
+		/* Check if this is ST Release timeout */
+		if (trans->st_start_time != 0.0) {
+			/* the ST timer is only started with SAT present, and a
+			 * SAT loss does not rearm a pending timer, so a pending
+			 * ST timing means this is the ST timer, not the fade one */
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Signaling Tone held longer than a flash - Releasing call ***\n");
+			trans->st_start_time = 0.0;
+			/* Release call */
+			mobile_released(amps, trans);
+			return 1;
+		}
+		/* With SAT present it is not the fade timer but the wait for
+		 * the reply to an order sent during the call (e.g. Send
+		 * Called-Address after a flash): no reply, the call goes on */
+		if (trans->sat_detected) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "No reply from the mobile to the order sent during the call, the call continues.\n");
+			return 1;
+		}
+		/* Otherwise this is SAT timeout */
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Release call towards network.\n");
+		amps_release(amps->trans_list, CAUSE_TEMPFAIL);
+		return 1;
+	case TRANS_CALL_RELEASE:
+	case TRANS_CALL_RELEASE_SEND:
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Release timeout, destroying transaction\n");
+		destroy_transaction(trans);
+		amps_go_idle(amps);
+		return 1;
+	case TRANS_CALL_MT_ALERT_SEND:
+	case TRANS_CALL_MT_ALERT_CONFIRM:
+		if (trans->alert_retry++ == ALERT_TRIES) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Phone does not respond to alert order, destroying transaction\n");
+			amps_release(trans, CAUSE_TEMPFAIL);
+		} else {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Phone does not respond to alert order, retrying\n");
+			/* an order being sent goes again after the alert */
+			if (fvc_order_of(trans->state) != TRANS_NULL)
+				trans->pending_order = fvc_order_of(trans->state);
+			trans_new_state(trans, TRANS_CALL_MT_ALERT);
+			amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
+		}
+		return 1;
+	case TRANS_CALL_MT_ANSWER_WAIT:
+		if (trans->maintenance)
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "No answer after the Maintenance order: the phone turns its transmitter off "
+				  "(its alert timer, 553-A 2.6.4.3.2), releasing the call\n");
+		else
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Alerting timeout, destroying transaction\n");
+		amps_release(trans, CAUSE_NOANSWER);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* a timeout while the answer of the mobile to an order is due: maintenance, stop alert, handoff.
+ * Returns 0 if the task of the mobile is none of these. */
+static int timeout_order(amps_t *amps, transaction_t *trans)
+{
+	amps_t *target_vc;
+	int target_channel;
+
+	switch (trans_task_state(trans)) {
+	case TRANS_CALL_MAINTENANCE_SEND:
+		/* the fade timer (SAT lost) or no confirmation (no signaling tone) */
+		if (trans->sat_fade_armed && !trans->sat_detected) {
+			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
+			amps_release(trans, CAUSE_TEMPFAIL);
+			return 1;
+		}
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Maintenance order not confirmed (no signaling tone): back to the call\n");
+		amps_control_failed(trans->min1, trans->min2, "maintenance", "no signaling tone");
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return 1;
+	case TRANS_CALL_STOP_ALERT_CONFIRM:
+	case TRANS_CALL_WAIT_ORDER:
+		/* the only timer here is the fade timer (armed on SAT loss); the mobile also turns its
+		 * transmitter off when it gets no order within 5 s (2.6.4.3.1) */
+		if (trans->sat_detected)
+			return 1;
+		LOGP_CHAN(DAMPS, LOGL_NOTICE, "Timeout after %d seconds losing SAT signal.\n", SAT_TO2_S);
+		amps_release(trans, CAUSE_TEMPFAIL);
+		return 1;
+	case TRANS_CALL_HANDOFF_SEND:
+		/* Handoff timeout - mobile did not respond with ST
+		 * Per TIA/EIA-553-A: Mobile should respond with 50ms ST
+		 * If no ST, the mobile may have lost signal or failed to decode
+		 */
+		target_channel = trans->handoff_channel;
+		LOGP_CHAN(DAMPS, LOGL_ERROR, "Handoff FAILED: Mobile did not confirm (no ST within 3s)\n");
+		amps_control_failed(trans->min1, trans->min2, "handoff", "no signaling tone");
+
+		/* Release the target channel that we prepared */
+		if (target_channel > 0) {
+			target_vc = search_channel(target_channel);
+			if (target_vc && target_vc->state == STATE_BUSY && target_vc != amps) {
+				LOGP(DAMPS, LOGL_INFO, "(chan %d) Releasing prepared target channel\n", target_channel);
+				amps_go_idle(target_vc);
+			}
+		}
+
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Returning to normal call state\n");
+		/* Clear handoff fields and return to call state */
+		trans->chan = 0;
+		trans->handoff_channel = 0;
+		trans->handoff_scc = -1;
+		trans_new_state(trans, TRANS_CALL);
+		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
+		return 1;
+	default:
+		return 0;
+	}
+}
+
+/* a timeout of the silent page.
+ * Returns 0 if the task of the mobile is none of these. */
+static int timeout_silent_page(amps_t *amps, transaction_t *trans)
+{
+	switch (trans_task_state(trans)) {
 	case TRANS_SILENT_PAGE_REPLY:
 		if (trans->page_retry++ == PAGE_TRIES) {
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Silent Page FAILED: Mobile '%s' did not respond to page ***\n",
@@ -5798,14 +5851,14 @@ void transaction_timeout(void *data)
 			LOGP_CHAN(DAMPS, LOGL_NOTICE, "Silent Page: paging timeout, retrying\n");
 			trans_new_state(trans, TRANS_SILENT_PAGE);
 		}
-		break;
+		return 1;
 	case TRANS_SILENT_PAGE_ASSIGN_CONFIRM:
 		LOGP_CHAN(DAMPS, LOGL_NOTICE, "*** Silent Page FAILED: Mobile '%s' did not confirm SAT ***\n",
 			amps_min2number(trans->min1, trans->min2));
 		amps_control_failed(trans->min1, trans->min2, "silent_page", "not heard on the voice channel");
 		destroy_transaction(trans);
 		amps_go_idle(amps);
-		break;
+		return 1;
 	case TRANS_SILENT_PAGE_MAINTENANCE_SEND:
 		/* Maintenance order timeout - mobile did not respond with ST
 		 * Per TIA/EIA-553-A: Mobile should respond with ST within ~500ms
@@ -5822,40 +5875,20 @@ void transaction_timeout(void *data)
 		trans->order = 3;  /* Release */
 		trans_new_state(trans, TRANS_CALL_RELEASE);
 		amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_FRAME_TX, 0);
-		break;
-	case TRANS_CALL_HANDOFF_SEND:
-		/* Handoff timeout - mobile did not respond with ST
-		 * Per TIA/EIA-553-A: Mobile should respond with 50ms ST
-		 * If no ST, the mobile may have lost signal or failed to decode
-		 */
-		{
-			amps_t *target_vc;
-			int target_channel = trans->handoff_channel;
-			
-			LOGP_CHAN(DAMPS, LOGL_ERROR, "Handoff FAILED: Mobile did not confirm (no ST within 3s)\n");
-			amps_control_failed(trans->min1, trans->min2, "handoff", "no signaling tone");
-			
-			/* Release the target channel that we prepared */
-			if (target_channel > 0) {
-				target_vc = search_channel(target_channel);
-				if (target_vc && target_vc->state == STATE_BUSY && target_vc != amps) {
-					LOGP(DAMPS, LOGL_INFO, "(chan %d) Releasing prepared target channel\n", target_channel);
-					amps_go_idle(target_vc);
-				}
-			}
-			
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Returning to normal call state\n");
-			/* Clear handoff fields and return to call state */
-			trans->chan = 0;
-			trans->handoff_channel = 0;
-			trans->handoff_scc = -1;
-			trans_new_state(trans, TRANS_CALL);
-			amps_set_dsp_mode(amps, DSP_MODE_AUDIO_RX_AUDIO_TX, 0);
-		};
-		break;
+		return 1;
 	default:
-		LOGP_CHAN(DAMPS, LOGL_ERROR, "Timeout unhandled in state %d\n", trans->state);
+		return 0;
 	}
+}
+
+void transaction_timeout(void *data)
+{
+	transaction_t *trans = data;
+	amps_t *amps = trans->amps;
+
+	/* the timers of the task go on during an FVC order (the alert, the answer, the fade) */
+	if (!timeout_setup(amps, trans) && !timeout_call(amps, trans) && !timeout_order(amps, trans) && !timeout_silent_page(amps, trans))
+		LOGP_CHAN(DAMPS, LOGL_ERROR, "Timeout unhandled in state %d\n", trans->state);
 }
 
 /* assigning voice channel and moving transaction+callref to that channel */
