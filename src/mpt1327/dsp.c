@@ -302,6 +302,10 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 	iir_butterworth_process(mpt1327->rx_hp_filter, MPT1327_RX_HP_ORDER, samples, length);
 	fsk_demod_receive(&mpt1327->fsk_demod, samples, length);
 
+	/* a combined channel measures the noise for the squelch of its calls while it is the control channel */
+	if (mpt1327->dsp_mode == DSP_MODE_CONTROL && mpt1327->chan_type == CHAN_TYPE_CC_TC && !isinf(mpt1327->squelch.threshold_db))
+		squelch(&mpt1327->squelch, rf_level_db, (double)length / (double)mpt1327->sender.samplerate);
+
 	/* on traffic channel mute and indicate signal strength */
 	if (mpt1327->dsp_mode == DSP_MODE_TRAFFIC) {
 		int pon = mpt1327_pressel_messages();
