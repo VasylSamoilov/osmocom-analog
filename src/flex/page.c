@@ -784,9 +784,10 @@ int flex_page_system(int to, enum flex_msg_type type, char method, const char *t
 		snprintf(why, why_len, "sysmsg lsb=%d out of range (0-15)", to);
 		return -EINVAL;
 	}
-	if (method == 'a' && to > 3) {
-		LOGP(DFLEX, LOGL_NOTICE, "PAGE: sysmsg method=a only valid for lsb=0-3 (audience types), not %d. Using method=b instead.\n", to);
-		method = 'b';
+	if (method != 'c' && to > FLEX_BIW_SYSINFO_A_MSG_SSID) {
+		if (method == 'a')
+			LOGP(DFLEX, LOGL_NOTICE, "PAGE: sysmsg method=a only valid for lsb=0-3 (audience types), not %d. Using method=c instead.\n", to);
+		method = 'c';
 	}
 	/* only short and long addresses are sent without a vector (STD-43A 3.8.1) */
 	if (type == FLEX_MSG_TYPE_TONE) {
