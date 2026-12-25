@@ -6518,17 +6518,8 @@ static void rds_dps_set_pages(rds_encoder_t *rds, const char *text, int repeat, 
 /* Scroll mode: the text between 8 spaces on each side, moved one character at a time */
 static void rds_dps_set_scroll(rds_encoder_t *rds, const char *text, int repeat, double ps_cycle_secs, int group0_count, double step_time)
 {
-	/*
-	 * SCROLL mode: Pad with 8 leading and 8 trailing spaces so the
-	 * message smoothly enters and exits the display window.
-	 *
-	 * Layout: "        <message>        "
-	 *          ^^^^^^^^                 ^^^^^^^^
-	 *          8 spaces                 8 spaces (7 needed + 1 for clean wrap)
-	 *
-	 * Total scroll positions = 8 + message_len + 8 - 7 = message_len + 9
-	 * (We need text_len - 7 positions to show all 8-char windows)
-	 */
+	/* 8 spaces before and after the text: it enters and leaves the 8 character
+	 * window; scroll positions = text length + 16 - 7 */
 	memset(rds->ps_dyn_text, ' ', 8);  /* 8 leading spaces */
 	int warn = 0;
 	int encoded_len = rds_encode_text(text, (uint8_t *)(rds->ps_dyn_text + 8),

@@ -2254,7 +2254,7 @@ static int station_init_rds_servers(station_t *s)
 		if (s->xdr_gtk_password)
 			rds_server_set_password(&s->xdr_srv, s->xdr_gtk_password);
 		s->xdr_srv.freq_khz = (int)(s->frequency / 1000.0);
-		/* The client is told the de-emphasis: 0 = 50 uS, 1 = 75 uS */
+		/* The client is told the de-emphasis: 0 = 50 µs, 1 = 75 µs */
 		if (s->time_constant_us == 50.0)
 			rds_server_set_deemphasis(&s->xdr_srv, 0);
 		else if (s->time_constant_us == 75.0)
