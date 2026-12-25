@@ -35,7 +35,7 @@ static void print_help(const char *name)
 	printf("Usage: %s [options] <program> <command> ...\n", name);
 	printf("       %s                               the running programs\n\n", name);
 	printf("Commands:\n");
-	printf(" hello                                  program, version, components\n");
+	printf(" hello                                  program, version, kind, limits, components\n");
 	printf(" list [<address>]                       what can be read, set and done\n");
 	printf(" get [<address>]                        one value, or all below a path\n");
 	printf(" set <component>.<setting> <value>\n");
@@ -391,6 +391,13 @@ static int print_answer(const json_node_t *answer)
 	if (json_get(answer, "program")) {
 		printf("%s %s, protocol %s, process %s\n", text_of(answer, "program"), text_of(answer, "version"),
 		       text_of(answer, "protocol"), text_of(answer, "pid"));
+		printf("kind %s, root %s, has", text_of(answer, "kind"), *text_of(answer, "root") ? text_of(answer, "root") : "none");
+		for (n = json_get(answer, "has") ? json_get(answer, "has")->child : NULL; n; n = n->next)
+			printf(" %s", n->text);
+		printf("%s\nlimits", (json_get(answer, "has") && json_get(answer, "has")->child) ? "" : " none of the shared tables");
+		for (n = json_get(answer, "limits") ? json_get(answer, "limits")->child : NULL; n; n = n->next)
+			printf(" %s %s", n->key, n->text);
+		printf("\n");
 		for (n = json_get(answer, "components") ? json_get(answer, "components")->child : NULL; n; n = n->next)
 			printf(" %s\n", n->text);
 	} else if (json_get(answer, "components")) {

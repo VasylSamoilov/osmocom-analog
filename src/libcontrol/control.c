@@ -520,15 +520,74 @@ static void answer_notices(json_out_t *out, json_out_t *notices)
  * Operations
  */
 
+static const char *program_root(void);
+static const char *program_kind(void);
+
+/* The path is "<root of the program>/<word>" */
+static int below_root(const char *path, const char *word)
+{
+	size_t n = strlen(program_root());
+
+	return n && !strncmp(path, program_root(), n) && path[n] == '/' && !strcmp(path + n + 1, word);
+}
+
+#define LIMITS_MAX	8
+
+static struct {
+	const char	*name;
+	long		most;
+} limits[LIMITS_MAX];
+
+void control_limit(const char *name, long most)
+{
+	int i;
+
+	for (i = 0; i < LIMITS_MAX; i++) {
+		if (!limits[i].name || !strcmp(limits[i].name, name)) {
+			limits[i].name = name;
+			limits[i].most = most;
+			return;
+		}
+	}
+}
+
 static void do_hello(json_out_t *out, const json_node_t *request)
 {
 	entry_t *e;
+	int channels = 0, calls = 0, subscribers = 0, queue = 0, i;
 
 	answer(out, request, 1);
 	json_string(out, "program", program_name);
 	json_string(out, "version", program_version);
 	json_integer(out, "protocol", CONTROL_PROTOCOL);
 	json_integer(out, "pid", getpid());
+	json_string(out, "root", program_root());
+	json_string(out, "kind", program_kind());
+	for (e = entries; e; e = e->next) {
+		channels |= (e->c->kind && !strcmp(e->c->kind, "channel"));
+		calls |= below_root(e->c->path, "calls");
+		subscribers |= below_root(e->c->path, "subscribers");
+		queue |= below_root(e->c->path, "queue");
+	}
+	json_open(out, "has", '[');
+	if (channels)
+		json_string(out, NULL, "channels");
+	if (calls)
+		json_string(out, NULL, "calls");
+	if (subscribers)
+		json_string(out, NULL, "subscribers");
+	if (queue)
+		json_string(out, NULL, "queue");
+	json_close(out, ']');
+	json_open(out, "limits", '{');
+	json_integer(out, "clients", MAX_CLIENTS);
+	json_integer(out, "streams", MAX_HOLDS);
+	json_integer(out, "values", MAX_NODES);
+	json_integer(out, "line", MAX_LINE);
+	json_integer(out, "output", MAX_OUTPUT);
+	for (i = 0; i < LIMITS_MAX && limits[i].name; i++)
+		json_integer(out, limits[i].name, limits[i].most);
+	json_close(out, '}');
 	json_open(out, "components", '[');
 	for (e = entries; e; e = e->next)
 		json_string(out, NULL, e->c->path);
@@ -613,6 +672,10 @@ static void list_component(json_out_t *out, const control_component_t *c)
 
 	json_open(out, NULL, '{');
 	json_string(out, "path", c->path);
+	if (c->kind)
+		json_string(out, "kind", c->kind);
+	if (c->owner)
+		json_string(out, "owner", c->owner);
 	if (c->help)
 		json_string(out, "help", c->help);
 	if (c->settings) {
@@ -1093,6 +1156,8 @@ static void tell_added(client_t *client, const control_component_t *c, const cha
 	const control_field_t *f;
 
 	event_open(client, "added", c->path);
+	if (c->kind)
+		json_string(out, "kind", c->kind);
 	json_open(out, "values", '{');
 	for (s = c->settings; s && s->name; s++)
 		write_setting(out, s->name, s, data);
@@ -1943,8 +2008,18 @@ static void program_get_status(void __attribute__((unused)) *obj, void *status)
 	*(program_status_t *)status = program_status;
 }
 
+static const char *program_root(void)
+{
+	return program_status.root;
+}
+
+static const char *program_kind(void)
+{
+	return program_kinds[program_status.kind];
+}
+
 static const control_component_t program_component = {
-	.path = "program", .help = "the program itself", .status = program_fields, .status_size = sizeof(program_status_t),
+	.path = "program", .help = "the program itself", .kind = "program", .status = program_fields, .status_size = sizeof(program_status_t),
 	.get_status = program_get_status, .events = program_events,
 };
 

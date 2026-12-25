@@ -192,7 +192,7 @@ static const control_action_t actions[] = {
 };
 
 static const control_component_t config = {
-	.path = "config", .help = "the config file of the program",
+	.path = "config", .help = "the config file of the program", .kind = "config",
 	.status = fields, .status_size = sizeof(config_status_t), .get_status = get_status, .actions = actions,
 };
 

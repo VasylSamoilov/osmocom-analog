@@ -358,6 +358,9 @@ static void test_operations(int fd)
 	got = ask(fd, "{\"id\":1,\"op\":\"hello\"}");
 	check(strstr(got, "{\"id\":1,\"ok\":true,\"program\":\"test\",\"version\":\"1.0\",\"protocol\":2,") == got
 	      && strstr(got, "\"components\":[\"sdr/rx\",\"sdr/rx2\",\"program\"]}\n"), "hello");
+	check(strstr(got, "\"root\":\"sdr\",\"kind\":\"radio\",\"has\":[],\"limits\":{\"clients\":16,\"streams\":8,\"values\":512,\"line\":65536,\"output\":4194304},\"components\"") != NULL,
+	      "hello: what the program is and what it can take");
+	check(strstr(ask(fd, "{\"op\":\"list\",\"addr\":\"program\"}"), "{\"path\":\"program\",\"kind\":\"program\",") != NULL, "list: the kind of a component");
 	expect(fd, "{\"id\":\"x\",\"op\":\"get\",\"addr\":\"sdr/rx.gain\"}", "{\"id\":\"x\",\"ok\":true,\"value\":20}");
 	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.code\"}", "{\"ok\":true,\"value\":\"023\"}");
 	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.level\"}", "{\"ok\":true,\"value\":null}");

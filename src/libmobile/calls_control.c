@@ -337,6 +337,7 @@ int calls_control_add(const char *name)
 		return -EEXIST;
 	}
 	call_set_audio_tap(audio_tap);
+	control_limit("calls", CALLS_MAX);
 	not_shown = 1;
 	return 0;
 }
@@ -366,7 +367,7 @@ void calls_control_new(int callref)
 	item->streams[1] = (control_stream_t){ .name = "to_phone", .help = "what comes from the other side, 1 is full scale", .channels = 1, .rate = 8000 };
 	snprintf(item->path, sizeof(item->path), "%s/calls/%d", network, callref);
 	item->c = (control_component_t){
-		.path = item->path, .help = "a call", .obj = item,
+		.path = item->path, .help = "a call", .kind = "call", .obj = item,
 		.status = call_fields, .status_size = sizeof(call_info_t), .get_status = call_get_status, .actions = call_actions,
 		.streams = item->streams,
 	};

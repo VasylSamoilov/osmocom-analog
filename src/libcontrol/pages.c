@@ -136,7 +136,7 @@ static void offer(page_t *page)
 		return;
 	snprintf(page->path, sizeof(page->path), "%s/%d", pages->path, page->id);
 	page->c = (control_component_t){
-		.path = page->path, .help = "a message", .obj = page,
+		.path = page->path, .help = "a message", .kind = "message", .obj = page,
 		.status = pages->ops->counts_due ? page_fields_counted : page_fields, .status_size = sizeof(page_info_t),
 		.get_status = page_get_status, .actions = page_actions,
 	};
@@ -167,8 +167,10 @@ int pages_queue_open(pages_t *pages, const char *parent, const pages_ops_t *ops)
 		.events = queue_events,
 	};
 	rc = control_add(&pages->c);
-	if (rc == 0)
+	if (rc == 0) {
 		pages->ops = ops;
+		control_limit("messages", OFFERED_MAX);
+	}
 	return rc;
 }
 

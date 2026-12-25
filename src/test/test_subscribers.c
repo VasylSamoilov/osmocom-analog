@@ -106,6 +106,8 @@ int main(void)
 		check(first && last && atof(first + 35) > (double)time(NULL) - 5.0 && atof(last + 34) >= atof(first + 35) && atof(last + 34) < (double)time(NULL) + 5.0,
 		      "the moments it was heard first and last");
 		got = ask("{\"op\":\"list\",\"addr\":\"net/subscribers/5550001\"}");
+		check(strstr(got, "\"kind\":\"subscriber\"") && strstr(ask("{\"op\":\"hello\"}"), "\"subscribers\":10000"), "its kind, and hello tells how many are shown");
+		got = ask("{\"op\":\"list\",\"addr\":\"net/subscribers/5550001\"}");
 		check(strstr(got, "{\"name\":\"first_at\",\"type\":\"time\"") && strstr(got, "{\"name\":\"last_at\",\"type\":\"time\"")
 		   && !strstr(got, "\"name\":\"first\"") && !strstr(got, "\"name\":\"last\""), "they are moments");
 	}

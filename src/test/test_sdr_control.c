@@ -370,6 +370,7 @@ int main(void)
 	check(get("sdr/rx.centre") == CENTRE && get("sdr/rx.stream_rate") == RATE && get("sdr.channels") == 2 && get("sdr.dsp_rate") == 48000, "the device");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx.driver\"}"), "\"value\":\"file\"") != NULL, "is a file");
 	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx.file\"}"), "\"value\":\"test_sdr_control.cs16\"") != NULL, "with its name");
+	check(strstr(ask("{\"op\":\"list\",\"addr\":\"sdr/rx/ch0\"}"), "\"kind\":\"iq_channel\"") != NULL, "the kind of the row");
 	check(get("sdr/rx/ch0.freq") == rx[0] && get("sdr/rx/ch1.freq") == rx[1], "the frequencies of the channels");
 	check(fabs(get("sdr/rx/level.peak") + 20.0) < 0.1 && fabs(get("sdr/rx/level.rms") + 20.0) < 0.1, "the level of the carrier, -20 dBFS");
 	check(fabs(get("sdr/rx/ch1.offset") - 2000.0) < 50.0, "its offset in the channel, 2 kHz");

@@ -354,8 +354,10 @@ static void test_rows(void)
 	ended = line_of(got, "happened", "calls.ended");
 	removed = line_of(got, "removed", path);
 	check(added && ended > added && removed > ended, "a call that ends at once: added, ended, removed");
+	check(added && strstr(added, "\"kind\":\"call\",\"values\"") && strstr(added, "\"kind\":\"call\",\"values\"") < ended, "added has its kind");
 	check(added && strstr(added, "\"values\":{\"state\":\"setup\",\"direction\":\"from_phone\",\"caller\":\"5550009\",\"called\":\"0123\",") < ended,
 	      "added has the values of the call");
+	check(strstr(ask("{\"op\":\"hello\"}"), "\"calls\":64") != NULL, "hello tells how many are shown");
 
 	/* a call that goes through its states */
 	call = call_up_setup("5550009", "0123", OSMO_CC_NETWORK_UNDEFINED, "");

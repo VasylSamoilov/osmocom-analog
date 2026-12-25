@@ -1036,12 +1036,12 @@ static const control_component_t device_clock = {
 /* on a backend, which has the device and decides about its settings */
 static const control_component_t client_rx = {
 	.path = "sdr/rx", .help = "reception, by the SDR backend",
-	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .not_own = 1,
+	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .not_own = 1, .owner = "backend",
 	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 static const control_component_t client_tx = {
 	.path = "sdr/tx", .help = "transmission, by the SDR backend", .obj = &instance,
-	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .not_own = 1,
+	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .not_own = 1, .owner = "backend",
 	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 
@@ -1070,6 +1070,7 @@ static int add_channel(int number, int is_tx, int rate)
 	ch->number = number;
 	snprintf(ch->path, sizeof(ch->path), "sdr/%s/ch%d", is_tx ? "tx" : "rx", number);
 	ch->c.path = ch->path;
+	ch->c.kind = "iq_channel";
 	ch->c.obj = ch;
 	ch->c.status = is_tx ? tx_channel_fields : rx_channel_fields;
 	ch->c.status_size = sizeof(channel_status_t);

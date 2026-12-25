@@ -206,7 +206,7 @@ int channels_control_add(const char *program, int tx, int rx)
 		channel->number = channels_n;
 		add_streams(channel, tx, rx);
 		channel->c = (control_component_t){
-			.path = channel->path, .help = "a radio channel", .obj = channel,
+			.path = channel->path, .help = "a radio channel", .kind = "channel", .obj = channel,
 			.status = channel_fields, .status_size = sizeof(channel_status_t), .get_status = channel_get_status,
 			.streams = channel->streams,
 		};

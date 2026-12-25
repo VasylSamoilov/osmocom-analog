@@ -172,7 +172,8 @@ int main(void)
 		got = page("\"to\":\"203\",\"text\":\"x\",\"repeat\":1,\"interval\":60");
 		added = strstr(got, "{\"event\":\"added\",\"addr\":\"pocsag/queue/5\",");
 		check(strstr(got, "\"result\":{\"msg\":5}}\n") && added > got && strstr(added, "\"state\":\"waiting\",\"sent\":0,\"repeat\":1,")
-		   && !strstr(added + 2, "\"event\""), "a message is taken: the answer, then one added with its values");
+		   && strstr(added, "\"kind\":\"message\"") && !strstr(added + 2, "\"event\""), "a message is taken: the answer, then one added with its kind and values");
+		check(strstr(ask("{\"op\":\"hello\"}"), "\"root\":\"pocsag\",\"kind\":\"pager\",\"has\":[\"queue\"],") && strstr(answer, "\"messages\":1000}"), "hello: a pager with a queue and its size");
 		for (i = 0; i < 1000 && !pocsag.current_msg; i++)
 			get_codeword(&pocsag);
 		for (i = 0; i < 1000 && pocsag.current_msg; i++)

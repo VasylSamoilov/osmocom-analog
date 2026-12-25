@@ -13,7 +13,7 @@ the networks' own settings, follow. `osmoconvert` measures the levels only with
 ## Using osmo-ctl
 
     osmo-ctl                               the running programs
-    osmo-ctl nmt hello                     version and components
+    osmo-ctl nmt hello                     version, kind, limits and components
     osmo-ctl nmt list sdr/rx               what can be read, set and done there
     osmo-ctl nmt get sdr/rx/level          values below a path
     osmo-ctl nmt get sdr/rx/ch0.offset     one value
@@ -286,8 +286,8 @@ if given, comes back in the answer.
 
 | `op` | members | answer |
 |---|---|---|
-| `hello` | over TCP `secret` | `program`, `version`, `protocol`, `pid`, `components` |
-| `list` | `addr` (optional) | `components`: settings, status, actions and events with type, unit, range, help |
+| `hello` | over TCP `secret` | `program`, `version`, `protocol`, `pid`; `root` and `kind` as in the component `program`; `has`: which of the shared tables the program has directly below its root, of `channels`, `calls`, `subscribers`, `queue`; `limits`: the most `clients`, `streams` of one client, `values` in a request, bytes of a request `line` and of `output` that a client has not read, and the most rows shown of `calls`, `messages`, `subscribers` where the program has them; `components` |
+| `list` | `addr` (optional) | `components`: settings, status, actions and events with type, unit, range, help. A row of a table has a `kind`: `channel`, `call`, `subscriber`, `message`, `client`, `airtime`, `iq_channel` (`sdr/rx/ch<n>`, `sdr/tx/ch<n>`), also `program` and `config`. `owner` is `backend` where the settings are those of the SDR backend and are passed on to it |
 | `get` | `addr` (optional) | `value` of one, or `values` by address |
 | `set` | `addr` and `value`; or the `addr` of a component and `values` by name | the value now in use, `applied`: `live` or `reinit`, or `unchanged` when the values were in use already; `notice` if it was limited |
 | `do` | `addr`, `args` by name | `result`, if the action has one |
@@ -354,7 +354,7 @@ component that is gone, at the moment it goes; changes of it that were not told 
 A component that goes right after it came still has both lines. A subscription to one value has no
 `added`, its value comes as `changed`.
 
-    {"event":"added","addr":"pocsag/queue/1","seq":41,"t":1798078203.5,"values":{"to":"1234567B","type":"alpha","state":"waiting","sent":0,"repeat":1,"due_at":null,"queued_at":1798078203.5}}
+    {"event":"added","addr":"pocsag/queue/1","seq":41,"t":1798078203.5,"kind":"message","values":{"to":"1234567B","type":"alpha","state":"waiting","sent":0,"repeat":1,"due_at":null,"queued_at":1798078203.5}}
     {"event":"removed","addr":"pocsag/queue/1","seq":44,"t":1798078204.9}
 
 What happens at one moment, a message received, is told once, at once, as `happened`; `list` shows the

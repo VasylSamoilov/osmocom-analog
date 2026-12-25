@@ -193,7 +193,7 @@ static subscriber_t *add(const char *number)
 			*p = '_';
 	}
 	s->c = (control_component_t){
-		.path = s->path, .help = "a phone", .obj = s, .status = subscriber_fields, .status_size = sizeof(info_t),
+		.path = s->path, .help = "a phone", .kind = "subscriber", .obj = s, .status = subscriber_fields, .status_size = sizeof(info_t),
 		.get_status = subscriber_get_status, .actions = subscriber_actions,
 	};
 	s->offered = (control_add(&s->c) == 0);
@@ -441,6 +441,7 @@ int subscribers_open(const char *name, const char *file)
 	subscribers_close();
 	snprintf(network, sizeof(network), "%s", name);
 	snprintf(list_path, sizeof(list_path), "%s/subscribers", network);
+	control_limit("subscribers", SUBSCRIBERS_MAX);
 	rc = control_add(&list);
 	if (rc < 0) {
 		network[0] = '\0';

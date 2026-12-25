@@ -217,7 +217,7 @@ void clients_control_poll(void)
 			continue;
 		item->number = client.number;
 		item->c = (control_component_t){
-			.help = "a program on this backend",
+			.help = "a program on this backend", .kind = "client",
 			.status = client_fields, .status_size = sizeof(client_status_t), .get_status = client_get_status,
 		};
 		snprintf(item->path, sizeof(item->path), "client/%s", client.label);
@@ -232,7 +232,7 @@ void clients_control_poll(void)
 			continue;
 		item->freq = entry.freq;
 		item->c = (control_component_t){
-			.help = "who may send on this frequency",
+			.help = "who may send on this frequency", .kind = "airtime",
 			.status = air_fields, .status_size = sizeof(air_status_t), .get_status = air_get_status, .actions = air_actions,
 		};
 		snprintf(item->path, sizeof(item->path), "airtime/%.0f", entry.freq);

@@ -2141,9 +2141,10 @@ static int add(int n, radio_t *radio, const signal_meter_t *meter, const char *d
 	item->station = n;
 	if (sca >= 0)
 		item->c.options = sca_options_of(sca);
-	if (!name)
+	if (!name) {
 		snprintf(item->path, sizeof(item->path), "sdr/%s/ch%d", direction, n);
-	else if (sca >= 0)
+		item->c.kind = "iq_channel";
+	} else if (sca >= 0)
 		snprintf(item->path, sizeof(item->path), "sdr/%s/ch%d/%s%d", direction, n, name, sca);
 	else
 		snprintf(item->path, sizeof(item->path), "sdr/%s/ch%d/%s", direction, n, name);

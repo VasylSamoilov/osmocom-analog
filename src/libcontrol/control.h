@@ -87,6 +87,8 @@ typedef struct control_option {
 typedef struct control_component {
 	const char		*path;
 	const char		*help;
+	const char		*kind;		/* NULL or what a row of a table is: "channel", "call", "subscriber", "message" ... */
+	const char		*owner;		/* NULL or who decides about the settings when it is not this program: "backend" */
 	void			*obj;		/* given to every callback */
 
 	const setting_t		*settings;	/* ends with a NULL name, as the others */
@@ -158,6 +160,8 @@ double control_time(void);
 /* What the component "program" tells about the program: the path of its own components ("nmt"), NULL: none, and
  * its kind: "network", "pager", "radio", "backend", NULL: a tool. The first call counts. */
 void control_program(const char *root, const char *kind);
+/* The most rows that a table of the program shows ("calls", "messages", "subscribers"), told in the answer to hello */
+void control_limit(const char *name, long most);
 /* The exit code that the event "exit" of the component "program" tells when the socket is closed; 0 without this call */
 void control_exit_code(int code);
 /* Command line help of the option --control <where> */
