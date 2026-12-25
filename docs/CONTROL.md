@@ -294,7 +294,8 @@ Several `values` in one `set` are one change: all are applied, or none. A value 
 `null`. Errors have the name of a system error (`EINVAL`, `ERANGE`, `ENOENT`, `EBUSY`, `ENOTSUP`
 ...) and a `reason` for people. A line that is no JSON object is answered with `EINVAL`, one with
 more than 512 values or more than 8 levels with `E2BIG`; nothing of such a line was read, so the
-answer has no `id`. Answers come in the order of the requests.
+answer has no `id`. Answers come in the order of the requests. Events that a `set` or a `do`
+causes come to the client that asked after the answer of that request.
 
 A client may close its sending side after its requests, as a shell pipe into the socket does: all
 of them are answered, then the program closes the connection. Half a request at the end is

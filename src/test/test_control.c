@@ -38,6 +38,11 @@ typedef struct page {
 	char	text[32];
 } page_t;
 
+typedef struct heard {
+	int	ric;
+	char	text[32];
+} heard_t;
+
 static const char *const modes[] = { "off", "tone", "code", NULL };
 
 static const setting_t settings[] = {
@@ -70,6 +75,8 @@ static status_t status;
 static page_t last_page;
 static int applies, status_reads, fails;
 
+static const control_component_t rx;
+
 static void get_cfg(void *obj, void *c)
 {
 	(void)obj;
@@ -88,6 +95,8 @@ static int apply(void *obj, const void *c, char *why, size_t len)
 	}
 	cfg = *new;
 	applies++;
+	if (new->code == 0111)
+		control_event(&rx, "full", NULL);
 	return 0;
 }
 
@@ -107,6 +116,8 @@ static int send_page(void *obj, const void *args, json_out_t *result, char *why,
 		return -EINVAL;
 	}
 	json_integer(result, "number", 7);
+	if (last_page.ric == 9)
+		control_event(&rx, "heard", &(heard_t){ 9, "sent" });
 	return 0;
 }
 
@@ -114,11 +125,6 @@ static const control_action_t actions[] = {
 	{ .name = "page", .args = page_args, .args_size = sizeof(page_t), .run = send_page },
 	{ .name = NULL }
 };
-
-typedef struct heard {
-	int	ric;
-	char	text[32];
-} heard_t;
 
 static const control_field_t heard_fields[] = {
 	{ .name = "ric", .type = CONTROL_INT, .offset = offsetof(heard_t, ric) },
@@ -524,6 +530,33 @@ static void test_overlap(int fd)
 	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx2.code\"}", "{\"ok\":true}");
 }
 
+/* Events that a request causes */
+static void test_answer_first(int fd)
+{
+	const char *got, *reply, *event;
+	int other = client(control_where());
+
+	ask(fd, "{\"op\":\"subscribe\",\"addr\":\"sdr/rx\",\"every\":0.1}");
+	ask(other, "{\"op\":\"subscribe\",\"addr\":\"sdr/rx\",\"every\":0.1}");
+	got = ask(fd, "{\"id\":31,\"op\":\"do\",\"addr\":\"sdr/rx.page\",\"args\":{\"ric\":9,\"text\":\"x\"}}");
+	reply = strstr(got, "{\"id\":31,\"ok\":true,");
+	event = strstr(got, "\"addr\":\"sdr/rx.heard\"");
+	check(reply == got && event && count(got, "\n") == 2, "an action that raises an event: its answer is first");
+	check(count(take(other), "\"addr\":\"sdr/rx.heard\"") == 1, "another client has the event too");
+	got = ask(fd, "{\"id\":32,\"op\":\"set\",\"addr\":\"sdr/rx.code\",\"value\":\"111\"}");
+	reply = strstr(got, "{\"id\":32,\"ok\":true,");
+	event = strstr(got, "\"addr\":\"sdr/rx.full\"");
+	check(reply == got && event, "a change of a setting that raises an event: its answer is first");
+	poll_control(12);
+	take(fd);
+	got = ask(fd, "{\"id\":33,\"op\":\"do\",\"addr\":\"sdr/rx.page\",\"args\":{\"ric\":9}}");
+	check(strstr(got, "{\"id\":33,\"ok\":false,") == got && count(got, "\n") == 1, "a refused action: only its answer");
+	take(other);
+	close(other);
+	ask(fd, "{\"op\":\"set\",\"addr\":\"sdr/rx.code\",\"value\":\"23\"}");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx\"}", "{\"ok\":true}");
+}
+
 static void run_tool(const char *path, const char *args, int status, const char *expected);
 
 static void test_clients(const char *path)
@@ -914,6 +947,7 @@ int main(void)
 	test_subscription(fd);
 	test_field_subscription(fd);
 	test_overlap(fd);
+	test_answer_first(fd);
 	test_clients(path);
 	test_half_close(path);
 	test_idle(path);

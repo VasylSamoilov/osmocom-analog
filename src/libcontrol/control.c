@@ -73,6 +73,7 @@ typedef struct client {
 	size_t		in_len;
 	json_out_t	out;
 	size_t		sent;		/* of out */
+	json_out_t	later;		/* events that wait for the answer of the request that runs */
 	int		in_line;	/* the last byte sent was not the end of a line */
 	int		closing;	/* when all output is sent */
 	double		close_at;	/* closing: at this time at the latest */
@@ -105,6 +106,7 @@ static char *where_text, *unlink_path;
 static char program_name[64], program_version[64];
 static char secret[CONTROL_SECRET_LEN + 1];	/* of the TCP socket */
 static double next_poll;
+static client_t *asking;	/* its action or change of settings runs now, NULL: none */
 
 /*
  * Components
@@ -888,9 +890,15 @@ static void free_subscription(subscription_t *sub)
 	free(sub);
 }
 
+/* Where an event of the client is written: behind the answer, if its own request has caused it */
+static json_out_t *event_out(client_t *client)
+{
+	return (client == asking) ? &client->later : &client->out;
+}
+
 static void event_open(client_t *client, const char *event, const char *addr)
 {
-	json_out_t *out = &client->out;
+	json_out_t *out = event_out(client);
 	struct timespec t;
 	struct tm tm;
 	char text[48];
@@ -909,8 +917,25 @@ static void event_open(client_t *client, const char *event, const char *addr)
 
 static void event_end(client_t *client)
 {
-	json_close(&client->out, '}');
-	json_newline(&client->out);
+	json_close(event_out(client), '}');
+	json_newline(event_out(client));
+}
+
+/* Run a request of the client; the events that it causes follow its answer */
+static void answer_first(client_t *client, void (*run)(json_out_t *out, const json_node_t *request, const char *addr),
+			 const json_node_t *request, const char *addr)
+{
+	json_node_t lines = { .type = JSON_NUMBER, .text = NULL };
+
+	asking = client;
+	run(&client->out, request, addr);
+	asking = NULL;
+	lines.text = client->later.text;
+	if (client->later.nomem)
+		client->out.nomem = 1;
+	else if (client->later.len)
+		json_copy(&client->out, NULL, &lines);
+	json_reset(&client->later);
 }
 
 /* The subscription covers the component at this path: all of it, or one of its values */
@@ -974,7 +999,7 @@ static void tell_value(void *arg, const char *addr, const setting_t *s, const co
 	if (tell->before && (s ? same_setting(s, tell->before, data) : same_field(f, tell->before + tell->cfg_size, data)))
 		return;
 	event_open(tell->client, tell->event, addr);
-	write_member(&tell->client->out, "value", s, f, data);
+	write_member(event_out(tell->client), "value", s, f, data);
 	event_end(tell->client);
 }
 
@@ -1094,6 +1119,7 @@ void control_event(const control_component_t *component, const char *name, const
 	const control_field_t *f;
 	const subscription_t *sub;
 	const entry_t *e;
+	json_out_t *out;
 	char addr[256];
 	int i;
 
@@ -1109,11 +1135,12 @@ void control_event(const control_component_t *component, const char *name, const
 			;
 		if (!sub || clients[i].closing)
 			continue;
+		out = event_out(&clients[i]);
 		event_open(&clients[i], "happened", addr);
-		json_open(&clients[i].out, "values", '{');
+		json_open(out, "values", '{');
 		for (f = event->fields; f && f->name; f++)
-			write_field(&clients[i].out, f->name, f, data);
-		json_close(&clients[i].out, '}');
+			write_field(out, f->name, f, data);
+		json_close(out, '}');
 		event_end(&clients[i]);
 	}
 }
@@ -1439,9 +1466,9 @@ static int serve_request(client_t *client, char *line, double now)
 	else if (!strcmp(op, "get"))
 		do_get(&client->out, request, addr);
 	else if (!strcmp(op, "set"))
-		do_set(&client->out, request, addr);
+		answer_first(client, do_set, request, addr);
 	else if (!strcmp(op, "do"))
-		do_action(&client->out, request, addr);
+		answer_first(client, do_action, request, addr);
 	else if (!strcmp(op, "subscribe"))
 		do_subscribe(client, request, addr, now);
 	else if (!strcmp(op, "unsubscribe"))
@@ -1477,6 +1504,7 @@ static void close_client(client_t *client)
 	free(client->chunk);
 	free(client->in);
 	json_free(&client->out);
+	json_free(&client->later);
 	memset(client, 0, sizeof(*client));
 	client->fd = -1;
 }
