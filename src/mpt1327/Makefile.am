@@ -5,8 +5,12 @@ bin_PROGRAMS = \
 
 mpt1327_SOURCES = \
 	mpt1327.c \
+	band.c \
+	base.c \
 	dsp.c \
 	message.c \
+	monitor.c \
+	../nmt/tx_limiter.c \
 	main.c
 mpt1327_LDADD = \
 	$(COMMON_LA) \

@@ -1,4 +1,9 @@
 
+#define SYNC		0xc4d7	/* synchronisation word of the control channel */
+#define SYNT		0x3b28	/* synchronisation word of the traffic channel */
+#define SYNC_B		0xb433	/* a second pair that some networks use */
+#define SYNT_B		0x4bcc
+
 #define IDENT_ALLI	8191	/* System-wide ident */
 #define IDENT_TSCI	8190	/* Ident of TSC */
 #define IDENT_IPFIXI	8189	/* Interprefix ident */
@@ -11,7 +16,20 @@
 #define IDENT_DNI	8103	/* Data Network gateway ident */
 #define IDENT_PABXI	8102	/* PABX gateway ident */
 #define IDENT_PSTNGI	8101	/* General PSTN gateway ident */
+#define IDENT_LAST	8100	/* Last ident of radio units and groups */
+#define IDENT_LAST_EXTENSION	7999	/* Last short extension number of a PABX, as sent (MPT 1347 8.2) */
 #define IDENT_DUMMYI	0	/* Dummy ident */
+
+#define STATUS_OFF_HOOK	0	/* status to the TSC: ready for the call */
+#define STATUS_ON_HOOK	31	/* status to the TSC: not ready for calls */
+
+/* The content of a data codeword are its bits 2 to 48. Of the second and fourth one the first bit tells
+ * radio units if they may use the next slot for random access. */
+#define DATA_CONTENT_BITS	47
+#define DATA_ACCESS		(1ULL << (DATA_CONTENT_BITS - 1))
+
+#define SHORT_DATA_CHARS	25	/* characters that fit into a short data message */
+#define SHORT_DATA_TEXT		256	/* size of the text of a received message */
 
 #define OPER_PRESSEL_ON		0
 #define OPER_PRESSEL_OFF	1
@@ -97,6 +115,7 @@ enum mpt1327_codeword_type {
 	MPT_START_SYNC,
 	MPT_CCSC,
 	MPT_START_SYNT,
+	MPT_NEXT_SYNT,
 	MPT_ACKT_DT1,
 	MPT_ACKT_DT2,
 	MPT_ACKT_DT3,
@@ -224,4 +243,12 @@ void init_codeword(void);
 uint16_t mpt1327_checkbits(uint64_t bits, uint16_t *parityp);
 uint64_t mpt1327_encode_codeword(mpt1327_codeword_t *codeword);
 int mpt1327_decode_codeword(mpt1327_codeword_t *codeword, int specific, enum mpt1327_codeword_dir dir, uint64_t bits);
+void mpt1327_debug_codeword(const mpt1327_codeword_t *codeword, uint64_t bits);
+const char *mpt1327_dir_name(enum mpt1327_codeword_dir dir);
+int mpt1327_is_sync(uint16_t word);
+int mpt1327_is_ccsc(uint64_t bits);
+int mpt1327_sys_valid(uint16_t sys);
+void mpt1327_codeword_text(const mpt1327_codeword_t *codeword, uint64_t bits, char *text, int size);
+int mpt1327_text_to_data(const char *text, uint64_t data[4]);
+void mpt1327_data_to_text(const uint64_t *data, int num, char text[SHORT_DATA_TEXT]);
 

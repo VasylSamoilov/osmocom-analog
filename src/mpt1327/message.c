@@ -162,7 +162,7 @@ static struct definitions {
 	{ 0, MPT_BOTH,	MPT_ACKB,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=01 FUNC:3=111 IDENT2:13 QUAL:1 (N):4 P:16", "ACKB", "Ack: Acknowledge, call-back, or negative acknowledgement" },
 	/* Category '000' Messages: Request Messages (Type '10') */
 	{ 0, MPT_UP,	MPT_RQS,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=000 IDENT2:13 DT:1 LEVEL:1 EXT:1 FLAG1:1 FLAG2:1 P:16", "RQS", "Request: Request Simple call" },
-	{ 0, MPT_UP,	MPT_RQSpare,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=001 PARAMETERS:18 P:16", "RQSpstr", "Request: Spare. Available for customisation" },
+	{ 0, MPT_UP,	MPT_RQSpare,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=001 PARAMETERS:18 P:16", "RQSpare", "Request: Spare. Available for customisation" },
 	{ 0, MPT_UP,	MPT_RQX,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=010 IDENT2:13 RSVD:5 P:16", "RQX", "Request: Request call cancel / abort transaction" },
 	{ 0, MPT_UP,	MPT_RQT,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=011 IDENT2:13 SD:2 DIV:1 FLAG1:1 FLAG2:1 P:16", "RQT", "Request: Request call diversion" },
 	{ 0, MPT_UP,	MPT_RQE,	"1 PFIX:7 IDENT1:13 1 CAT:3=000 TYPE:2=10 FUNC:3=100 IDENT2:13 D:1 RSVD:1 EXT:1 FLAG1:1 FLAG2:1 P:16", "RQE", "Request: Request emergency call" },
@@ -185,7 +185,7 @@ static struct definitions {
 	{ 0, MPT_DOWN,	MPT_BCAST1,	"1 SYSDEF:5=00001 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 CHAN:10 SPARE:2 RSVD:6 P:16", "BCAST", "Misc: Broadcast message: Withdraw control channel" },
 	{ 0, MPT_DOWN,	MPT_BCAST2,	"1 SYSDEF:5=00010 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 PER:1 IVAL:5 PON:1 ID:1 RSVD:2 SPARE:8 P:16", "BCAST", "Misc: Broadcast message: Specify call maintenance parameter" },
 	{ 0, MPT_DOWN,	MPT_BCAST3,	"1 SYSDEF:5=00011 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 RSVD:4 SPARE:14 P:16", "BCAST", "Misc: Broadcast message: Specify registration parameters" },
-	{ 0, MPT_DOWN,	MPT_BCAST4,	"1 SYSDEF:5=00100 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 CHAN:10 SPARE:2 RSVD:2 ADJSITE:4 P:16", "BCAST", "Misc: Broadcast message: Broadcast adjected site control channel number" },
+	{ 0, MPT_DOWN,	MPT_BCAST4,	"1 SYSDEF:5=00100 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 CHAN:10 SPARE:2 RSVD:2 ADJSITE:4 P:16", "BCAST", "Misc: Broadcast message: Broadcast adjacent site control channel number" },
 	{ 0, MPT_DOWN,	MPT_BCAST5,	"1 SYSDEF:5=00101 SYS:15 1 CAT:3=000 TYPE:2=11 FUNC:3=100 CHAN:10 SPARE:2 RSVD:2 ADJSITE:4 P:16", "BCAST", "Misc: Broadcast message: Vote now advice" },
 	/* Category '001' Messages */
 	{ 0, MPT_DOWN,	MPT_SAMO,	"1 PFIX:7 IDENT1:13 1 CAT:3=001 TYPE:1=0 PARAMETERS:22 P:16", "SAMO", "Sam: Outbound Single Address Message" },
@@ -206,7 +206,7 @@ static struct definitions {
 	{ 0, MPT_BOTH,	MPT_DACKZ,	"1 ATRANS:10 SPRE:10 1 CAT:3=101 KIND:1=0 JOB:4=0100 SX:3 SPRE:7 CAUSE:8 P:16", "DACKZ", "Standard Data Acknowledgement for expedited data" },
 	{ 0, MPT_DOWN,	MPT_DAHY,	"1 TRANS:10 RSVD:10 1 CAT:3=101 KIND:1=0 JOB:4=1000 RSVD:10 SPARE:8 P:16", "DAHY", "Standard Data General ahoy" },
 	{ 0, MPT_DOWN,	MPT_DAHYZ,	"1 SPRE:10 RSVD:10 1 CAT:3=101 KIND:1=0 JOB:4=1100 SX:3 SPRE:7 CAUSE:8 P:16", "DAHYZ", "Standard Data ahoy containing expedited data" },
-	{ 0, MPT_DOWN,	MPT_DAHYX,	"1 PFIX:7 IDENT1:13 1 CAT:3=101 KIND:1=0 JOB:4=1110 I/T:1 RESP:1 SPRE:3 TOC:3 TRANS:10 P:16", "DHAYX", "Standard Data ahoy containing expedited data" },
+	{ 0, MPT_DOWN,	MPT_DAHYX,	"1 PFIX:7 IDENT1:13 1 CAT:3=101 KIND:1=0 JOB:4=1110 I/T:1 RESP:1 SPRE:3 TOC:3 TRANS:10 P:16", "DAHYX", "Standard Data ahoy to close a transaction" },
 	{ 0, MPT_BOTH,	MPT_RLA,	"1 TRANS:10 RSVD:10 1 CAT:3=101 KIND:1=0 JOB:4=1111 RSVD:12 SPARE:6 P:16", "RLA", "Repeat last ACK" },
 	{ 0, MPT_UP,	MPT_DRQG,	"1 TRANS:10 SPARE:7 RSVD:3 1 CAT:3=101 KIND:1=0 JOB:4=1010 RSVD:18 P:16", "DRQG", "Repeat group message" },
 	{ 0, MPT_UP,	MPT_DRQZ,	"1 TRANS:10 SPRE:10 1 CAT:3=101 KIND:1=0 JOB:4=1100 SX:3 SPRE:7 CAUSE:8 P:16", "DRQZ", "Request containing expedited data" },
@@ -218,6 +218,7 @@ static struct definitions {
 	{ 1, MPT_DOWN,	MPT_START_SYNC,	"LET:32=00000000000000000000000000000000 PREAMBLE:16=1010101010101010 1100010011010111", "Startup", "Startup sequence on CC" },
 	{ 0, MPT_DOWN,	MPT_CCSC,	"0 SYS:15 CCS:16 PREAMBLE:16=1010101010101010 P:16", "CCSC/DCSC", "System Identification" },
 	{ 1, MPT_DOWN,	MPT_START_SYNT,	"LET:32=00000000000000000000000000000000 PREAMBLE:16=1010101010101010 0011101100101000", "SYNT", "Startup sequence on TC" },
+	{ 1, MPT_DOWN,	MPT_NEXT_SYNT,	"PREAMBLE:48=101010101010101010101010101010101010101010101010 0011101100101000", "SYNT", "Bit reversals between messages on TC" },
 
 	/* Data codewords following ACKT(QUAL=0) address codeword */
 	{ 1, MPT_DOWN,	MPT_ACKT_DT1,	"0 RSA:1 FCW:2 BCD11:44 P:16", "ACKT Data 1", "Ack: Acknowledge, try on given address; Data Word 1" },
@@ -231,11 +232,11 @@ static struct definitions {
 	/* Data codewords appended to SAMIS, Mode 1 */
 	{ 1, MPT_UP,	MPT_SAMIS_DT,	"0 RSVD:3 BCD11:44 P:16", "SAMIS Data", "Sam: Inbound Solicited Single Address Message; Data Word" },
 	/* Data codeword(s) following HEAD address codeword */
-	{ 1, MPT_DOWN,	MPT_HEAD_DT,	"0 RSA:1 PARAMETERS:46 P:16", "HEAD Data", "Short Data Message Header; Data Word" },
+	{ 1, MPT_BOTH,	MPT_HEAD_DT,	"0 RSA:1 PARAMETERS:46 P:16", "HEAD Data", "Short Data Message Header; Data Word" },
 	/* Data codeword following AHYD address codeword */
 	{ 1, MPT_DOWN,	MPT_AHYD_DT,	"0 FORM:3=000 RSVD:24 PFIX2:7 IDENT2:13 P:16", "AHYD Data", "Availability Check for Standard Data; Data Word" },
 	/* Data codeword following Standard Data Acknowledgement Header SACK */
-	{ 1, MPT_DOWN,	MPT_SACK_DT,	"0 ONES:4 EFLAGS:40 RSVD:3 P:16", "SACK Data", "Standard Data Selective Acknowledgement; Data Word" },
+	{ 1, MPT_BOTH,	MPT_SACK_DT,	"0 ONES:4 EFLAGS:40 RSVD:3 P:16", "SACK Data", "Standard Data Selective Acknowledgement; Data Word" },
 };
 
 static struct mpt1327_defintion {
@@ -418,6 +419,7 @@ static void debug_codeword(const char *prefix, int i, uint64_t bits, int enc)
 	case MPT_START_SYNC:
 	case MPT_CCSC:
 	case MPT_START_SYNT:
+	case MPT_NEXT_SYNT:
 	case MPT_ALH:
 	case MPT_ALHS:
 	case MPT_ALHD:
@@ -559,8 +561,209 @@ int mpt1327_decode_codeword(mpt1327_codeword_t *codeword, int specific, enum mpt
 			codeword->params[mpt1327_definitions[i].params[b]] |= 1;
 	}
 
-	debug_codeword("Receiving", i, bits, 0);
-
 	return 0;
+}
+
+/* Log a codeword that was received, with the bits of its fields */
+void mpt1327_debug_codeword(const mpt1327_codeword_t *codeword, uint64_t bits)
+{
+	debug_codeword("Receiving", codeword->type, bits, 0);
+}
+
+const char *mpt1327_dir_name(enum mpt1327_codeword_dir dir)
+{
+	return (dir == MPT_DOWN) ? "base" : "radio";
+}
+
+int mpt1327_is_sync(uint16_t word)
+{
+	return word == SYNC || word == SYNT || word == SYNC_B || word == SYNT_B;
+}
+
+/* The completion of a CCSC (or DCSC) makes its preamble and check bits the next synchronisation. */
+int mpt1327_is_ccsc(uint64_t bits)
+{
+	return !(bits >> 63) && ((bits >> 16) & 0xffff) == 0xaaaa && mpt1327_is_sync(bits & 0xffff);
+}
+
+/* A system identity code must not make SYNC appear within the 48 information bits of the CCSC (5.1.1). */
+int mpt1327_sys_valid(uint16_t sys)
+{
+	mpt1327_codeword_t codeword;
+	uint64_t bits;
+	int shift;
+
+	memset(&codeword, 0, sizeof(codeword));
+	codeword.type = MPT_CCSC;
+	codeword.params[MPT_SYS] = sys;
+	bits = mpt1327_encode_codeword(&codeword);
+	for (shift = 16; shift <= 48; shift++) {
+		if (((bits >> shift) & 0xffff) == SYNC)
+			return 0;
+	}
+	return 1;
+}
+
+static const char *ident_name(uint64_t ident)
+{
+	switch (ident) {
+	case IDENT_ALLI:
+		return "ALLI";
+	case IDENT_TSCI:
+		return "TSCI";
+	case IDENT_IPFIXI:
+		return "IPFIXI";
+	case IDENT_SDMI:
+		return "SDMI";
+	case IDENT_DIVERTI:
+		return "DIVERTI";
+	case IDENT_INCI:
+		return "INCI";
+	case IDENT_REGI:
+		return "REGI";
+	case IDENT_DNI:
+		return "DNI";
+	case IDENT_PABXI:
+		return "PABXI";
+	case IDENT_PSTNGI:
+		return "PSTNGI";
+	case IDENT_DUMMYI:
+		return "DUMMYI";
+	default:
+		return NULL;
+	}
+}
+
+/* One line with the name of the codeword and its fields. Constants, check bits and reserved fields of 0 are left out. */
+void mpt1327_codeword_text(const mpt1327_codeword_t *codeword, uint64_t bits, char *text, int size)
+{
+	const struct mpt1327_defintion *def = &mpt1327_definitions[codeword->type];
+	const char *name;
+	uint64_t value = 0;
+	int constant = 1;
+	int b, len;
+
+	len = snprintf(text, size, "%s", def->short_name);
+	for (b = 0; b < 64 && len < size; b++) {
+		value = (value << 1) | ((bits >> (63 - b)) & 1);
+		if (!((def->mask >> (63 - b)) & 1))
+			constant = 0;
+		if (b < 63 && def->params[b] == def->params[b + 1])
+			continue;
+		switch (def->params[b]) {
+		case MPT_CONSTANT:
+		case MPT_P:
+		case MPT_CCS:
+			break;
+		case MPT_IDENT1:
+		case MPT_IDENT2:
+			name = ident_name(value);
+			if (name) {
+				len += snprintf(text + len, size - len, " %s=%s", mpt1327_parameter_names[def->params[b]].name, name);
+				break;
+			}
+			/* fall through */
+		default:
+			if (constant || (def->params[b] == MPT_RSVD && !value))
+				break;
+			len += snprintf(text + len, size - len, (def->params[b] == MPT_SYS || value > 99999) ? " %s=0x%" PRIx64 : " %s=%" PRIu64, mpt1327_parameter_names[def->params[b]].name, value);
+		}
+		value = 0;
+		constant = 1;
+	}
+}
+
+/*
+ * Content of short data messages (MPT 1343 14.2.2)
+ *
+ * The first bit of the first and third data codeword is 1 if a control field of 4 bits follows. The rest of
+ * the codewords is one string of bits, a character may start in one codeword and end in the next.
+ */
+
+#define FORMAT_BCD	1	/* 4 bits per character */
+#define FORMAT_ASCII	3	/* 7 bits per character, the first bit of the message is not used */
+
+/* Number of user bits in the data codeword */
+static int data_user_bits(int codeword)
+{
+	return (codeword & 1) ? 46 : 42;
+}
+
+/* Returns the number of data codewords or -EINVAL if the text is too long or has other characters. */
+int mpt1327_text_to_data(const char *text, uint64_t data[4])
+{
+	int len = strlen(text);
+	int num = 0, bits = 0, left, i, b, bit;
+
+	if (!len || len > SHORT_DATA_CHARS)
+		return -EINVAL;
+	for (i = 0; i < len; i++) {
+		if (text[i] < ' ' || text[i] > '~')
+			return -EINVAL;
+	}
+
+	while (bits < 1 + len * 7)
+		bits += data_user_bits(num++);
+	for (i = 0, b = -1; i < num; i++) {
+		data[i] = 0;
+		for (left = data_user_bits(i); left; left--, b++) {
+			bit = (b >= 0 && b < len * 7) ? (text[b / 7] >> (6 - b % 7)) & 1 : 0;
+			data[i] = (data[i] << 1) | bit;
+		}
+	}
+	/* the control field has the format and the flag of the first segment, in the third codeword it is 0 */
+	data[0] |= DATA_ACCESS | ((uint64_t)(FORMAT_ASCII << 1 | 1) << 42);
+	if (num > 2)
+		data[2] |= DATA_ACCESS;
+	return num;
+}
+
+/* The message as text, or as hexadecimal numbers if it has another format. */
+void mpt1327_data_to_text(const uint64_t *data, int num, char text[SHORT_DATA_TEXT])
+{
+	int format = (data[0] >> 43) & 7;
+	int size = (format == FORMAT_BCD) ? 4 : 7;
+	int value = 0, count = (format == FORMAT_ASCII) ? -1 : 0;
+	int len = 0, used = 0;
+	int i, b;
+
+	if (!(data[0] & DATA_ACCESS) || (format != FORMAT_BCD && format != FORMAT_ASCII)) {
+		len = sprintf(text, "0x");
+		for (i = 0; i < num; i++)
+			len += sprintf(text + len, "%s%012" PRIx64, (i) ? " " : "", data[i]);
+		return;
+	}
+
+	text[0] = '\0';
+	for (i = 0; i < num; i++) {
+		for (b = data_user_bits(i) - 1; b >= 0; b--) {
+			if (count < 0) {
+				count = 0;
+				continue;
+			}
+			value = (value << 1) | ((data[i] >> b) & 1);
+			if (++count < size)
+				continue;
+			if (format == FORMAT_BCD) {
+				if (!mpt1327_bcd[value])
+					return;
+				len += sprintf(text + len, "%c", mpt1327_bcd[value]);
+				used = len;
+			} else if (value == '\n')
+				used = len += sprintf(text + len, "\u240a");
+			else if (value == '\r')
+				used = len += sprintf(text + len, "\u240d");
+			else if (value >= ' ' && value <= '~')
+				used = len += sprintf(text + len, "%c", value);
+			else {
+				len += sprintf(text + len, "<0x%02X>", value);
+				if (value)
+					used = len;
+			}
+			value = count = 0;
+		}
+	}
+	/* zeros fill up the last codeword */
+	text[used] = '\0';
 }
 
