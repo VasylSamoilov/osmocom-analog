@@ -531,6 +531,27 @@ static void test_half_close(const char *path)
 	poll_control(2);
 }
 
+/* A connection that sends no request is closed after 30 s */
+static void test_idle(const char *path)
+{
+	int silent, half, asked;
+
+	silent = client(path);
+	half = client(path);
+	asked = client(path);
+	check(send(half, "{\"op\":", 6, MSG_NOSIGNAL) == 6 && strstr(ask(asked, "{\"op\":\"hello\"}"), "\"ok\":true"), "three connections, one has sent a request");
+	poll_control(2900);
+	check(!take(silent)[0] && !is_closed(silent), "29 s without a request: open");
+	poll_control(200);
+	check(!strcmp(take(silent), "{\"event\":\"closing\",\"reason\":\"idle\"}\n") && is_closed(silent), "after 30 s it is told why and closed");
+	check(!strcmp(take(half), "{\"event\":\"closing\",\"reason\":\"idle\"}\n") && is_closed(half), "half a request is no request");
+	check(strstr(ask(asked, "{\"op\":\"hello\"}"), "\"ok\":true") != NULL, "the one that has sent a request stays");
+	close(silent);
+	close(half);
+	close(asked);
+	poll_control(2);
+}
+
 /* The end of the program: what is queued is still sent, the last line says why. The client that reads is
  * a second process, as control_stop() returns only when all is sent or after 0.2 s. */
 static void test_end(const char *path)
@@ -723,6 +744,7 @@ int main(void)
 	test_subscription(fd);
 	test_clients(path);
 	test_half_close(path);
+	test_idle(path);
 	test_tool(path);
 	close(fd);
 	test_end(path);

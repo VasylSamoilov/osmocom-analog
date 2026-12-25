@@ -34,6 +34,7 @@
 #define MAX_CHUNKS	64		/* to one client in one pass */
 #define STREAM_SECONDS	1.0		/* that a reader may be late */
 #define CLOSING_SECONDS	5.0		/* that a client may take for its last lines (s) */
+#define IDLE_SECONDS	30.0		/* a connection that has sent no request is closed after this time (s) */
 #define STOP_SECONDS	0.2		/* that the end of the program waits for all clients together (s) */
 
 /* A component as offered; the number tells it from another one offered later in its place */
@@ -71,6 +72,8 @@ typedef struct client {
 	int		closing;	/* when all output is sent */
 	double		close_at;	/* closing: at this time at the latest */
 	int		eof;		/* the client has closed its sending side */
+	double		since;		/* the time of the connection */
+	int		asked;		/* a request has arrived */
 	unsigned long	events;
 	subscription_t	*subscriptions;
 	int		local;		/* a Unix socket: descriptors can be passed */
@@ -1361,7 +1364,7 @@ static int is_unix(int fd)
 	return getsockopt(fd, SOL_SOCKET, SO_DOMAIN, &domain, &len) == 0 && domain == AF_UNIX;
 }
 
-static void accept_client(void)
+static void accept_client(double now)
 {
 	client_t *client = NULL;
 	json_out_t last = { 0 };
@@ -1389,6 +1392,7 @@ static void accept_client(void)
 	}
 	client->fd = fd;
 	client->local = is_unix(fd);
+	client->since = now;
 	LOGP(DCONTROL, LOGL_DEBUG, "Control socket: client %d connected.\n", (int)(client - clients) + 1);
 }
 
@@ -1537,6 +1541,7 @@ static int receive_input(client_t *client, double now)
 		if (end > line && end[-1] == '\r')
 			end[-1] = '\0';
 		if (*line) {
+			client->asked = 1;
 			if (serve_request(client, line, now) < 0)
 				return -1;
 			requests++;
@@ -1577,7 +1582,7 @@ void control_poll(double now)
 	if (listen_fd < 0 || (now < next_poll && now > next_poll - 2.0 * POLL_INTERVAL))
 		return;
 	next_poll = now + POLL_INTERVAL;
-	accept_client();
+	accept_client(now);
 	for (i = 0; i < MAX_CLIENTS; i++) {
 		client = &clients[i];
 		if (client->fd < 0)
@@ -1585,6 +1590,11 @@ void control_poll(double now)
 		if (receive_input(client, now) < 0) {
 			close_client(client);
 			continue;
+		}
+		if (!client->asked && !client->closing && now - client->since >= IDLE_SECONDS) {
+			LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d has sent no request, closed.\n", i + 1);
+			write_closing(&client->out, "idle");
+			end_client(client, now);
 		}
 		if (client->closing && now >= client->close_at) {
 			LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d has not taken its last answers, closed.\n", i + 1);

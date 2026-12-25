@@ -300,6 +300,7 @@ has no `seq` and no time, and there is no answer to it:
 | `reason` | |
 |---|---|
 | `too many clients` | 16 are connected, this one is refused |
+| `idle` | the connection has sent no request in its first 30 s. One that has sent a request may stay silent as long as it likes |
 | `output not read` | more than 4 MB of answers and events wait for the client. The line that is being sent is completed, the later ones are dropped; the client has 5 s to take the rest |
 | `program ends` | the program ends. What waits for the clients is sent first, for at most 0.2 s for all of them together |
 
@@ -343,7 +344,7 @@ runs on, little endian on PCs and the Raspberry Pi. A client that is too slow fi
 that is higher than expected, the frames between are lost. The program closes the connection when the
 component is gone. Each stream counts as one of the 16 clients.
 
-Limits: 16 clients, 65536 bytes in a request. A client that leaves more than 4 MB of answers unread
+Limits: 16 clients, 65536 bytes in a request, 30 s until the first request. A client that leaves more than 4 MB of answers unread
 is disconnected with `closing`. `protocol` in `hello` is counted up when something is removed or changes its
 meaning; new members and components can appear at any time, so a client ignores what it does not
 know.
