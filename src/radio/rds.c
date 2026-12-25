@@ -13952,6 +13952,55 @@ void rds_decoder_feed_bit(rds_decoder_t *rds, int bit)
 
 static void rds_decoder_reports(rds_decoder_t *rds);
 
+/* A symbol of the bit clock is complete: levels, lock detection, the bit to the block decoder */
+static void rds_decoder_symbol(rds_decoder_t *rds, double bb_i, double bb_q)
+{
+	/* Track integrator dump values */
+	{
+		double abs_int = fabs(rds->integrator);
+		if (abs_int > rds->sig_integrator_peak) rds->sig_integrator_peak = abs_int;
+		rds->sig_integrator_sum += abs_int;
+		rds->sig_dump_count++;
+	}
+	
+	/* Lock detection:
+	 * Track |I| vs |Q| at symbol dumps.
+	 * When locked, I >> Q (signal is on I axis).
+	 * locked = (sumI - sumQ) / sumI >= 0.5 */
+	{
+		rds->lock_sum_i += fabs(bb_i);
+		rds->lock_sum_q += fabs(bb_q);
+		rds->lock_count++;
+		if (rds->lock_count >= 100) {
+			double lock_ratio = (rds->lock_sum_i > 0) ?
+			    (rds->lock_sum_i - rds->lock_sum_q) / rds->lock_sum_i : 0.0;
+			rds->pll_locked = (rds->lock_sum_i > 0 && lock_ratio >= 0.5);
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS LOCK: sumI=%.6f sumQ=%.6f ratio=%.4f (need>=0.5) locked=%d\n",
+					     rds->lock_sum_i, rds->lock_sum_q, lock_ratio, rds->pll_locked);
+			/* Sliding window: decay by half */
+			rds->lock_sum_i *= 0.5;
+			rds->lock_sum_q *= 0.5;
+			rds->lock_count = 50;
+		}
+	}
+
+	if (rds_biphase_decode(rds, rds->integrator)) {
+		/* Got Bit */
+		rds->sig_bits_period++;
+
+		/* its soft value, then the codec: blocks,
+		 * error correction, groups */
+		if (rds->sym_mean <= 0.0)
+			rds->sym_mean = rds->curr_soft;
+		rds->sym_mean += (rds->curr_soft - rds->sym_mean) / 64.0;
+		rds->sym_rel[(rds->bit_time + 1) & 63] = (rds->sym_mean > 0.0) ? rds->curr_soft / rds->sym_mean : 1.0;
+		rds->have_soft = 1;
+		rds_decoder_bit(rds, rds->curr_bit);
+	}
+	rds->integrator = 0;
+}
+
 void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
                          double pilot_phase, double pilot_phasestep)
 {
@@ -14089,50 +14138,7 @@ void rds_decoder_process(rds_decoder_t *rds, sample_t *samples, int num,
 			
 			/* Dump on clock edge */
 			if (lo_clock != rds->prev_clock_bit) {
-				/* Track integrator dump values */
-				{
-					double abs_int = fabs(rds->integrator);
-					if (abs_int > rds->sig_integrator_peak) rds->sig_integrator_peak = abs_int;
-					rds->sig_integrator_sum += abs_int;
-					rds->sig_dump_count++;
-				}
-				
-				/* Lock detection (RdsSurveyor2-style):
-				 * Track |I| vs |Q| at symbol dumps.
-				 * When locked, I >> Q (signal is on I axis).
-				 * locked = (sumI - sumQ) / sumI >= 0.5 */
-				{
-					rds->lock_sum_i += fabs(bb_i);
-					rds->lock_sum_q += fabs(bb_q);
-					rds->lock_count++;
-					if (rds->lock_count >= 100) {
-						double lock_ratio = (rds->lock_sum_i > 0) ?
-						    (rds->lock_sum_i - rds->lock_sum_q) / rds->lock_sum_i : 0.0;
-						rds->pll_locked = (rds->lock_sum_i > 0 && lock_ratio >= 0.5);
-						if (rds->debug)
-							LOGP(DRADIO, LOGL_DEBUG, "RDS LOCK: sumI=%.6f sumQ=%.6f ratio=%.4f (need>=0.5) locked=%d\n",
-								     rds->lock_sum_i, rds->lock_sum_q, lock_ratio, rds->pll_locked);
-						/* Sliding window: decay by half */
-						rds->lock_sum_i *= 0.5;
-						rds->lock_sum_q *= 0.5;
-						rds->lock_count = 50;
-					}
-				}
-
-				if (rds_biphase_decode(rds, rds->integrator)) {
-					/* Got Bit */
-					rds->sig_bits_period++;
-
-					/* its soft value, then the codec: blocks,
-					 * error correction, groups */
-					if (rds->sym_mean <= 0.0)
-						rds->sym_mean = rds->curr_soft;
-					rds->sym_mean += (rds->curr_soft - rds->sym_mean) / 64.0;
-					rds->sym_rel[(rds->bit_time + 1) & 63] = (rds->sym_mean > 0.0) ? rds->curr_soft / rds->sym_mean : 1.0;
-					rds->have_soft = 1;
-					rds_decoder_bit(rds, rds->curr_bit);
-				}
-				rds->integrator = 0;
+				rds_decoder_symbol(rds, bb_i, bb_q);
 			}
 			rds->prev_clock_bit = lo_clock;
 		}
