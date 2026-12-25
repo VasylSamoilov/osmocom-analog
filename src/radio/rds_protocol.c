@@ -3260,6 +3260,476 @@ static int asciig_parse_af(const char *arg, char *out, int out_size)
 }
 
 /* Process a single ASCII G command line (without CR/LF) */
+/* text command PI */
+static void asciig_cmd_pi(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		uint16_t pi = rds_enc_get_pi(enc);
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PI -> %04X\n", pi);
+		tx_printf(srv, "%04X\r\n", pi);
+		return;
+	}
+	unsigned int pi = 0;
+	if (sscanf(val, "%x", &pi) != 1 || pi > RDS_DATA_MASK) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: PI invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_pi(enc, (uint16_t)pi);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: PI=%04X -> +\n", pi);
+	asciig_reply(srv, '+');
+}
+
+/* text command PS */
+static void asciig_cmd_ps(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		char ps[RDS_PS_LENGTH + 1];
+		rds_enc_get_ps(enc, ps, sizeof(ps));
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PS -> \"%s\"\n", ps);
+		tx_printf(srv, "%s\r\n", ps);
+		return;
+	}
+	rds_enc_set_ps(enc, val);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: PS=\"%s\" -> +\n", val);
+	asciig_reply(srv, '+');
+}
+
+/* text command RT1 (RadioText) */
+static void asciig_cmd_rt1(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		char rt[RDS_RT_LENGTH_A + 1];
+		rds_enc_get_rt(enc, rt, sizeof(rt));
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query RT1 -> \"%s\"\n", rt);
+		tx_printf(srv, "%s\r\n", rt);
+		return;
+	}
+	rds_enc_set_rt(enc, val);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: RT1=\"%s\" -> +\n", val);
+	asciig_reply(srv, '+');
+}
+
+/* text command PTY */
+static void asciig_cmd_pty(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		uint8_t pty = rds_enc_get_pty(enc);
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PTY -> %d\n", pty);
+		tx_printf(srv, "%d\r\n", pty);
+		return;
+	}
+	int pty = atoi(val);
+	if (!RDS_VALID_PTY(pty)) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: PTY invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_pty(enc, (uint8_t)pty);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: PTY=%d -> +\n", pty);
+	asciig_reply(srv, '+');
+}
+
+/* text command PTYN */
+static void asciig_cmd_ptyn(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		char ptyn[RDS_PTYN_LENGTH + 1];
+		rds_enc_get_ptyn(enc, ptyn, sizeof(ptyn));
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PTYN -> \"%s\"\n", ptyn);
+		tx_printf(srv, "%s\r\n", ptyn);
+		return;
+	}
+	rds_enc_set_ptyn(enc, val);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: PTYN=\"%s\" -> +\n", val);
+	asciig_reply(srv, '+');
+}
+
+/* text command TP */
+static void asciig_cmd_tp(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query TP -> %d\n", rds_enc_get_tp(enc));
+		tx_printf(srv, "%d\r\n", rds_enc_get_tp(enc));
+		return;
+	}
+	int tp = atoi(val);
+	if (tp < 0 || tp > 1) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: TP invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_tp(enc, tp);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: TP=%d -> +\n", tp);
+	asciig_reply(srv, '+');
+}
+
+/* text command TA */
+static void asciig_cmd_ta(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query TA -> %d\n", rds_enc_get_ta(enc));
+		tx_printf(srv, "%d\r\n", rds_enc_get_ta(enc));
+		return;
+	}
+	int ta = atoi(val);
+	if (ta < 0 || ta > 1) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: TA invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_ta(enc, ta);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: TA=%d -> +\n", ta);
+	asciig_reply(srv, '+');
+}
+
+/* text command MS (Music/Speech) */
+static void asciig_cmd_ms(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query MS -> %d\n", rds_enc_get_ms(enc));
+		tx_printf(srv, "%d\r\n", rds_enc_get_ms(enc));
+		return;
+	}
+	int ms = atoi(val);
+	if (ms < 0 || ms > 1) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: MS invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_ms(enc, ms);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: MS=%d -> +\n", ms);
+	asciig_reply(srv, '+');
+}
+
+/* text command DI (Decoder Information, 4-bit flags) */
+static void asciig_cmd_di(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		int stereo, art, comp, dyn;
+		rds_enc_get_di(enc, &stereo, &art, &comp, &dyn);
+		int di = (dyn << 3) | (comp << 2) | (art << 1) | stereo;
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query DI -> %d\n", di);
+		tx_printf(srv, "%d\r\n", di);
+		return;
+	}
+	int di = atoi(val);
+	/* DI is 4 bits: stereo|artificial_head|compressed|dynamic_pty */
+	if (di < 0 || di > (int)RDS_B2_PAYLOAD_MASK) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: DI invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_di(enc,
+		di & 0x01,        /* stereo */
+		(di >> 1) & 0x01, /* artificial_head */
+		(di >> 2) & 0x01, /* compressed */
+		(di >> 3) & 0x01  /* dynamic_pty */
+	);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: DI=%d -> +\n", di);
+	asciig_reply(srv, '+');
+}
+
+/* text command AF (Alternative Frequencies, Method A) */
+static void asciig_cmd_af(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query AF (not supported)\n");
+		asciig_reply(srv, '!');
+		return;
+	}
+	char af_str[256];
+	if (asciig_parse_af(val, af_str, sizeof(af_str)) < 0 ||
+	    rds_enc_af_set_method_a(enc, af_str) < 0) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: AF invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: AF=\"%s\" -> +\n", val);
+	asciig_reply(srv, '+');
+}
+
+/* text command ECC (Extended Country Code) */
+static void asciig_cmd_ecc(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query ECC -> %02X\n", rds_enc_get_ecc(enc));
+		tx_printf(srv, "%02X\r\n", rds_enc_get_ecc(enc));
+		return;
+	}
+	unsigned int ecc = 0;
+	if (sscanf(val, "%x", &ecc) != 1 || ecc > UINT8_MAX) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: ECC invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_ecc(enc, (uint8_t)ecc);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: ECC=%02X -> +\n", ecc);
+	asciig_reply(srv, '+');
+}
+
+/* text command LIC (Language Identification Code) */
+static void asciig_cmd_lic(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query LIC -> %02X\n", rds_enc_get_language(enc));
+		tx_printf(srv, "%02X\r\n", rds_enc_get_language(enc));
+		return;
+	}
+	unsigned int lic = 0;
+	if (sscanf(val, "%x", &lic) != 1 || lic > UINT8_MAX) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: LIC invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_language(enc, (uint8_t)lic);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: LIC=%02X -> +\n", lic);
+	asciig_reply(srv, '+');
+}
+
+/* text command RTP (RT+ tags: type1,start1,len1,type2,start2,len2) */
+static void asciig_cmd_rtp(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query RTP (not supported)\n");
+		asciig_reply(srv, '!');
+		return;
+	}
+	int ct1 = 0, s1 = 0, l1 = 0, ct2 = 0, s2 = 0, l2 = 0;
+	int parsed = sscanf(val, "%d,%d,%d,%d,%d,%d",
+			    &ct1, &s1, &l1, &ct2, &s2, &l2);
+	/* Validate: content_type 0-63, start 0-63, length 1-64 (IEC 62106-6) */
+	if (parsed < 3 ||
+	    ct1 < RDS_RTPLUS_CT_DUMMY || ct1 > RDS_RTPLUS_CT_GET_DATA ||
+	    s1 < 0 || s1 >= RDS_RT_LENGTH_A ||
+	    l1 < 1 || l1 > RDS_RT_LENGTH_A ||
+	    (parsed >= 6 && (
+	        ct2 < RDS_RTPLUS_CT_DUMMY || ct2 > RDS_RTPLUS_CT_GET_DATA ||
+	        s2 < 0 || s2 >= RDS_RT_LENGTH_A ||
+	        l2 < 1 || l2 > RDS_RT_LENGTH_A))) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: RTP invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	/* If only one tag given, set second to dummy */
+	if (parsed < 6) { ct2 = RDS_RTPLUS_CT_DUMMY; s2 = 0; l2 = 1; }
+	if (rds_enc_rtplus_set_tags(enc,
+				    (uint8_t)ct1, (uint8_t)s1, (uint8_t)l1,
+				    (uint8_t)ct2, (uint8_t)s2, (uint8_t)l2) < 0) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: RTP set_tags failed\n");
+		asciig_reply(srv, '-');
+		return;
+	}
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: RTP=%d,%d,%d,%d,%d,%d -> +\n",
+	     ct1, s1, l1, ct2, s2, l2);
+	asciig_reply(srv, '+');
+}
+
+/* text command RTPRUN (RT+ item running flag) */
+static void asciig_cmd_rtprun(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query RTPRUN (not supported)\n");
+		asciig_reply(srv, '!');
+		return;
+	}
+	int running = atoi(val);
+	if (running < 0 || running > 1) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: RTPRUN invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_rtplus_set_item_running(enc, running);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: RTPRUN=%d -> +\n", running);
+	asciig_reply(srv, '+');
+}
+
+/* text command DPS1 (Dynamic PS) */
+static void asciig_cmd_dps1(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		char dps[256] = "";
+		rds_enc_get_dynamic_ps_text(enc, dps, sizeof(dps));
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query DPS1 -> \"%s\"\n", dps);
+		tx_printf(srv, "%s\r\n", dps);
+		return;
+	}
+	/* Empty string stops dynamic PS */
+	if (*val == '\0') {
+		rds_enc_clear_dynamic_ps(enc);
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: DPS1=\"\" (stop) -> +\n");
+	} else {
+		rds_enc_set_dynamic_ps(enc, val, RDS_DPS_SCROLL,
+				       RDS_DPS_REPEAT_NORMAL, 0);
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: DPS1=\"%s\" -> +\n", val);
+	}
+	asciig_reply(srv, '+');
+}
+
+/* text command PIN (Programme Item Number: DDHHMM) */
+static void asciig_cmd_pin(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		uint8_t day, hour, min;
+		rds_enc_get_pin(enc, &day, &hour, &min);
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PIN -> %02d%02d%02d\n", day, hour, min);
+		tx_printf(srv, "%02d%02d%02d\r\n", day, hour, min);
+		return;
+	}
+	int day = 0, hour = 0, min = 0;
+	if (sscanf(val, "%2d%2d%2d", &day, &hour, &min) != 3 ||
+	    !RDS_VALID_PIN_DAY(day) || !RDS_VALID_HOUR(hour) || !RDS_VALID_MINUTE(min)) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: PIN invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_pin(enc, (uint8_t)day, (uint8_t)hour, (uint8_t)min);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: PIN=%02d%02d%02d -> +\n", day, hour, min);
+	asciig_reply(srv, '+');
+}
+
+/* text command SETSPY (RDS Spy monitoring counter) */
+static void asciig_cmd_setspy(rds_server_t *srv, const char *val)
+{
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query SETSPY -> %d\n", srv->setspy_remaining);
+		tx_printf(srv, "%d\r\n", srv->setspy_remaining);
+		return;
+	}
+	int count = atoi(val);
+	if (count < 0 || count > 255) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: SETSPY invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	srv->setspy_remaining = count;
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: SETSPY=%d -> +\n", count);
+	asciig_reply(srv, '+');
+}
+
+/* text command CT (Clock-Time enable/disable) */
+static void asciig_cmd_ct(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query CT -> %d\n", rds_enc_get_ct_enabled(enc));
+		tx_printf(srv, "%d\r\n", rds_enc_get_ct_enabled(enc));
+		return;
+	}
+	int ct = atoi(val);
+	if (ct < 0 || ct > 1) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: CT invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_ct_enabled(enc, ct);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: CT=%d -> +\n", ct);
+	asciig_reply(srv, '+');
+}
+
+/* text command CTCORR (Clock-Time correction in seconds) */
+static void asciig_cmd_ctcorr(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query CTCORR -> %ld\n", (long)rds_enc_get_ct_correction(enc));
+		tx_printf(srv, "%ld\r\n", (long)rds_enc_get_ct_correction(enc));
+		return;
+	}
+	long corr = atol(val);
+	time_t result = get_time_t() + (time_t)corr;
+	if (result < 0) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: CTCORR=%ld would produce negative timestamp\n", corr);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_ct_correction(enc, (time_t)corr);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: CTCORR=%ld -> +\n", corr);
+	asciig_reply(srv, '+');
+}
+
+/* text command CTOFF (Clock-Time local offset in half-hours, -24..+24) */
+static void asciig_cmd_ctoff(rds_server_t *srv, const char *val)
+{
+	rds_encoder_t *enc = srv->encoder;
+
+	if (!val) {
+		LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query CTOFF -> %d\n", rds_enc_get_ct_local_offset(enc));
+		tx_printf(srv, "%d\r\n", rds_enc_get_ct_local_offset(enc));
+		return;
+	}
+	int off = atoi(val);
+	if (off < -24 || off > 24) {
+		LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: CTOFF invalid arg \"%s\"\n", val);
+		asciig_reply(srv, '-');
+		return;
+	}
+	rds_enc_set_ct_local_offset(enc, (int8_t)off);
+	LOGP(DRADIO, LOGL_INFO, "ASCII-G: CTOFF=%d -> +\n", off);
+	asciig_reply(srv, '+');
+}
+
+/* the text commands that have a function of their own */
+static const struct {
+	const char *name;
+	void (*run)(rds_server_t *srv, const char *val);
+} asciig_commands[] = {
+	{ "PI", asciig_cmd_pi },
+	{ "PS", asciig_cmd_ps },
+	{ "RT1", asciig_cmd_rt1 },
+	{ "PTY", asciig_cmd_pty },
+	{ "PTYN", asciig_cmd_ptyn },
+	{ "TP", asciig_cmd_tp },
+	{ "TA", asciig_cmd_ta },
+	{ "MS", asciig_cmd_ms },
+	{ "DI", asciig_cmd_di },
+	{ "AF", asciig_cmd_af },
+	{ "ECC", asciig_cmd_ecc },
+	{ "LIC", asciig_cmd_lic },
+	{ "RTP", asciig_cmd_rtp },
+	{ "RTPRUN", asciig_cmd_rtprun },
+	{ "DPS1", asciig_cmd_dps1 },
+	{ "PIN", asciig_cmd_pin },
+	{ "SETSPY", asciig_cmd_setspy },
+	{ "CT", asciig_cmd_ct },
+	{ "CTCORR", asciig_cmd_ctcorr },
+	{ "CTOFF", asciig_cmd_ctoff },
+};
+
 static void asciig_process_cmd(rds_server_t *srv, const char *line, int len)
 {
 	rds_encoder_t *enc = srv->encoder;
@@ -3337,351 +3807,11 @@ static void asciig_process_cmd(rds_server_t *srv, const char *line, int len)
 		return;
 	}
 	
-	/* ---- PI ---- */
-	if (strcmp(name, "PI") == 0) {
-		if (!val) {
-			uint16_t pi = rds_enc_get_pi(enc);
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PI -> %04X\n", pi);
-			tx_printf(srv, "%04X\r\n", pi);
+	for (i = 0; i < (int)(sizeof(asciig_commands) / sizeof(asciig_commands[0])); i++) {
+		if (strcmp(name, asciig_commands[i].name) == 0) {
+			asciig_commands[i].run(srv, val);
 			return;
 		}
-		unsigned int pi = 0;
-		if (sscanf(val, "%x", &pi) != 1 || pi > RDS_DATA_MASK) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: PI invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_pi(enc, (uint16_t)pi);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: PI=%04X -> +\n", pi);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- PS ---- */
-	if (strcmp(name, "PS") == 0) {
-		if (!val) {
-			char ps[RDS_PS_LENGTH + 1];
-			rds_enc_get_ps(enc, ps, sizeof(ps));
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PS -> \"%s\"\n", ps);
-			tx_printf(srv, "%s\r\n", ps);
-			return;
-		}
-		rds_enc_set_ps(enc, val);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: PS=\"%s\" -> +\n", val);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- RT1 (RadioText) ---- */
-	if (strcmp(name, "RT1") == 0) {
-		if (!val) {
-			char rt[RDS_RT_LENGTH_A + 1];
-			rds_enc_get_rt(enc, rt, sizeof(rt));
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query RT1 -> \"%s\"\n", rt);
-			tx_printf(srv, "%s\r\n", rt);
-			return;
-		}
-		rds_enc_set_rt(enc, val);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: RT1=\"%s\" -> +\n", val);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- PTY ---- */
-	if (strcmp(name, "PTY") == 0) {
-		if (!val) {
-			uint8_t pty = rds_enc_get_pty(enc);
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PTY -> %d\n", pty);
-			tx_printf(srv, "%d\r\n", pty);
-			return;
-		}
-		int pty = atoi(val);
-		if (!RDS_VALID_PTY(pty)) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: PTY invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_pty(enc, (uint8_t)pty);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: PTY=%d -> +\n", pty);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- PTYN ---- */
-	if (strcmp(name, "PTYN") == 0) {
-		if (!val) {
-			char ptyn[RDS_PTYN_LENGTH + 1];
-			rds_enc_get_ptyn(enc, ptyn, sizeof(ptyn));
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PTYN -> \"%s\"\n", ptyn);
-			tx_printf(srv, "%s\r\n", ptyn);
-			return;
-		}
-		rds_enc_set_ptyn(enc, val);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: PTYN=\"%s\" -> +\n", val);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- TP ---- */
-	if (strcmp(name, "TP") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query TP -> %d\n", rds_enc_get_tp(enc));
-			tx_printf(srv, "%d\r\n", rds_enc_get_tp(enc));
-			return;
-		}
-		int tp = atoi(val);
-		if (tp < 0 || tp > 1) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: TP invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_tp(enc, tp);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: TP=%d -> +\n", tp);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- TA ---- */
-	if (strcmp(name, "TA") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query TA -> %d\n", rds_enc_get_ta(enc));
-			tx_printf(srv, "%d\r\n", rds_enc_get_ta(enc));
-			return;
-		}
-		int ta = atoi(val);
-		if (ta < 0 || ta > 1) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: TA invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_ta(enc, ta);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: TA=%d -> +\n", ta);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- MS (Music/Speech) ---- */
-	if (strcmp(name, "MS") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query MS -> %d\n", rds_enc_get_ms(enc));
-			tx_printf(srv, "%d\r\n", rds_enc_get_ms(enc));
-			return;
-		}
-		int ms = atoi(val);
-		if (ms < 0 || ms > 1) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: MS invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_ms(enc, ms);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: MS=%d -> +\n", ms);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- DI (Decoder Information, 4-bit flags) ---- */
-	if (strcmp(name, "DI") == 0) {
-		if (!val) {
-			int stereo, art, comp, dyn;
-			rds_enc_get_di(enc, &stereo, &art, &comp, &dyn);
-			int di = (dyn << 3) | (comp << 2) | (art << 1) | stereo;
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query DI -> %d\n", di);
-			tx_printf(srv, "%d\r\n", di);
-			return;
-		}
-		int di = atoi(val);
-		/* DI is 4 bits: stereo|artificial_head|compressed|dynamic_pty */
-		if (di < 0 || di > (int)RDS_B2_PAYLOAD_MASK) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: DI invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_di(enc,
-			di & 0x01,        /* stereo */
-			(di >> 1) & 0x01, /* artificial_head */
-			(di >> 2) & 0x01, /* compressed */
-			(di >> 3) & 0x01  /* dynamic_pty */
-		);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: DI=%d -> +\n", di);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- AF (Alternative Frequencies, Method A) ---- */
-	if (strcmp(name, "AF") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query AF (not supported)\n");
-			asciig_reply(srv, '!');
-			return;
-		}
-		char af_str[256];
-		if (asciig_parse_af(val, af_str, sizeof(af_str)) < 0 ||
-		    rds_enc_af_set_method_a(enc, af_str) < 0) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: AF invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: AF=\"%s\" -> +\n", val);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- ECC (Extended Country Code) ---- */
-	if (strcmp(name, "ECC") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query ECC -> %02X\n", rds_enc_get_ecc(enc));
-			tx_printf(srv, "%02X\r\n", rds_enc_get_ecc(enc));
-			return;
-		}
-		unsigned int ecc = 0;
-		if (sscanf(val, "%x", &ecc) != 1 || ecc > UINT8_MAX) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: ECC invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_ecc(enc, (uint8_t)ecc);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: ECC=%02X -> +\n", ecc);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- LIC (Language Identification Code) ---- */
-	if (strcmp(name, "LIC") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query LIC -> %02X\n", rds_enc_get_language(enc));
-			tx_printf(srv, "%02X\r\n", rds_enc_get_language(enc));
-			return;
-		}
-		unsigned int lic = 0;
-		if (sscanf(val, "%x", &lic) != 1 || lic > UINT8_MAX) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: LIC invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_language(enc, (uint8_t)lic);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: LIC=%02X -> +\n", lic);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- RTP (RT+ tags: type1,start1,len1,type2,start2,len2) ---- */
-	if (strcmp(name, "RTP") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query RTP (not supported)\n");
-			asciig_reply(srv, '!');
-			return;
-		}
-		int ct1 = 0, s1 = 0, l1 = 0, ct2 = 0, s2 = 0, l2 = 0;
-		int parsed = sscanf(val, "%d,%d,%d,%d,%d,%d",
-				    &ct1, &s1, &l1, &ct2, &s2, &l2);
-		/* Validate: content_type 0-63, start 0-63, length 1-64 (IEC 62106-6) */
-		if (parsed < 3 ||
-		    ct1 < RDS_RTPLUS_CT_DUMMY || ct1 > RDS_RTPLUS_CT_GET_DATA ||
-		    s1 < 0 || s1 >= RDS_RT_LENGTH_A ||
-		    l1 < 1 || l1 > RDS_RT_LENGTH_A ||
-		    (parsed >= 6 && (
-		        ct2 < RDS_RTPLUS_CT_DUMMY || ct2 > RDS_RTPLUS_CT_GET_DATA ||
-		        s2 < 0 || s2 >= RDS_RT_LENGTH_A ||
-		        l2 < 1 || l2 > RDS_RT_LENGTH_A))) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: RTP invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		/* If only one tag given, set second to dummy */
-		if (parsed < 6) { ct2 = RDS_RTPLUS_CT_DUMMY; s2 = 0; l2 = 1; }
-		if (rds_enc_rtplus_set_tags(enc,
-					    (uint8_t)ct1, (uint8_t)s1, (uint8_t)l1,
-					    (uint8_t)ct2, (uint8_t)s2, (uint8_t)l2) < 0) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: RTP set_tags failed\n");
-			asciig_reply(srv, '-');
-			return;
-		}
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: RTP=%d,%d,%d,%d,%d,%d -> +\n",
-		     ct1, s1, l1, ct2, s2, l2);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- RTPRUN (RT+ item running flag) ---- */
-	if (strcmp(name, "RTPRUN") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query RTPRUN (not supported)\n");
-			asciig_reply(srv, '!');
-			return;
-		}
-		int running = atoi(val);
-		if (running < 0 || running > 1) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: RTPRUN invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_rtplus_set_item_running(enc, running);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: RTPRUN=%d -> +\n", running);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- DPS1 (Dynamic PS) ---- */
-	if (strcmp(name, "DPS1") == 0) {
-		if (!val) {
-			char dps[256] = "";
-			rds_enc_get_dynamic_ps_text(enc, dps, sizeof(dps));
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query DPS1 -> \"%s\"\n", dps);
-			tx_printf(srv, "%s\r\n", dps);
-			return;
-		}
-		/* Empty string stops dynamic PS */
-		if (*val == '\0') {
-			rds_enc_clear_dynamic_ps(enc);
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: DPS1=\"\" (stop) -> +\n");
-		} else {
-			rds_enc_set_dynamic_ps(enc, val, RDS_DPS_SCROLL,
-					       RDS_DPS_REPEAT_NORMAL, 0);
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: DPS1=\"%s\" -> +\n", val);
-		}
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- PIN (Programme Item Number: DDHHMM) ---- */
-	if (strcmp(name, "PIN") == 0) {
-		if (!val) {
-			uint8_t day, hour, min;
-			rds_enc_get_pin(enc, &day, &hour, &min);
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query PIN -> %02d%02d%02d\n", day, hour, min);
-			tx_printf(srv, "%02d%02d%02d\r\n", day, hour, min);
-			return;
-		}
-		int day = 0, hour = 0, min = 0;
-		if (sscanf(val, "%2d%2d%2d", &day, &hour, &min) != 3 ||
-		    !RDS_VALID_PIN_DAY(day) || !RDS_VALID_HOUR(hour) || !RDS_VALID_MINUTE(min)) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: PIN invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_pin(enc, (uint8_t)day, (uint8_t)hour, (uint8_t)min);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: PIN=%02d%02d%02d -> +\n", day, hour, min);
-		asciig_reply(srv, '+');
-		return;
-	}
-	
-	/* ---- SETSPY (RDS Spy monitoring counter) ---- */
-	if (strcmp(name, "SETSPY") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query SETSPY -> %d\n", srv->setspy_remaining);
-			tx_printf(srv, "%d\r\n", srv->setspy_remaining);
-			return;
-		}
-		int count = atoi(val);
-		if (count < 0 || count > 255) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: SETSPY invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		srv->setspy_remaining = count;
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: SETSPY=%d -> +\n", count);
-		asciig_reply(srv, '+');
-		return;
 	}
 
 	/* ---- RESET / INIT — reinitialize encoder state ---- */
@@ -3719,64 +3849,6 @@ static void asciig_process_cmd(rds_server_t *srv, const char *line, int len)
 	/* ---- ECHO — echo mode (no-op, just ack) ---- */
 	if (strcmp(name, "ECHO") == 0) {
 		LOGP(DRADIO, LOGL_INFO, "ASCII-G: ECHO -> +\n");
-		asciig_reply(srv, '+');
-		return;
-	}
-
-	/* ---- CT (Clock-Time enable/disable) ---- */
-	if (strcmp(name, "CT") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query CT -> %d\n", rds_enc_get_ct_enabled(enc));
-			tx_printf(srv, "%d\r\n", rds_enc_get_ct_enabled(enc));
-			return;
-		}
-		int ct = atoi(val);
-		if (ct < 0 || ct > 1) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: CT invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_ct_enabled(enc, ct);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: CT=%d -> +\n", ct);
-		asciig_reply(srv, '+');
-		return;
-	}
-
-	/* ---- CTCORR (Clock-Time correction in seconds) ---- */
-	if (strcmp(name, "CTCORR") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query CTCORR -> %ld\n", (long)rds_enc_get_ct_correction(enc));
-			tx_printf(srv, "%ld\r\n", (long)rds_enc_get_ct_correction(enc));
-			return;
-		}
-		long corr = atol(val);
-		time_t result = get_time_t() + (time_t)corr;
-		if (result < 0) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: CTCORR=%ld would produce negative timestamp\n", corr);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_ct_correction(enc, (time_t)corr);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: CTCORR=%ld -> +\n", corr);
-		asciig_reply(srv, '+');
-		return;
-	}
-
-	/* ---- CTOFF (Clock-Time local offset in half-hours, -24..+24) ---- */
-	if (strcmp(name, "CTOFF") == 0) {
-		if (!val) {
-			LOGP(DRADIO, LOGL_INFO, "ASCII-G: Query CTOFF -> %d\n", rds_enc_get_ct_local_offset(enc));
-			tx_printf(srv, "%d\r\n", rds_enc_get_ct_local_offset(enc));
-			return;
-		}
-		int off = atoi(val);
-		if (off < -24 || off > 24) {
-			LOGP(DRADIO, LOGL_NOTICE, "ASCII-G: CTOFF invalid arg \"%s\"\n", val);
-			asciig_reply(srv, '-');
-			return;
-		}
-		rds_enc_set_ct_local_offset(enc, (int8_t)off);
-		LOGP(DRADIO, LOGL_INFO, "ASCII-G: CTOFF=%d -> +\n", off);
 		asciig_reply(srv, '+');
 		return;
 	}
