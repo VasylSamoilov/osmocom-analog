@@ -49,6 +49,9 @@ dist_www_DATA = \
 	www/style.css \
 	www/app.js \
 	www/forms.js \
+	www/radios.js \
+	www/check.js \
+	www/use.js \
 	www/overview.js \
 	www/values.js \
 	www/start.js
