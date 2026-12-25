@@ -3624,6 +3624,15 @@ static void sdr_close_free(sdr_t *sdr)
 	free(sdr);
 }
 
+/* An IQ file as the TX device: the samples still in the ring are written before the TX thread stops */
+static void sdr_close_drain_tx_file(sdr_t *sdr)
+{
+	while (!sdr->thread_write.exit && !sdr_file_tx_ended() && sdr->thread_write.in != sdr->thread_write.out) {
+		usleep(100);
+		__sync_synchronize();
+	}
+}
+
 void sdr_close(void *inst)
 {
 	sdr_t *sdr = (sdr_t *)inst;
@@ -3634,6 +3643,8 @@ void sdr_close(void *inst)
 		return;
 	if (sdr->threads) {
 		if (sdr->thread_write.running) {
+			if (tx_driver == 8 && !sdr->use_engine)
+				sdr_close_drain_tx_file(sdr);
 			LOGP(DSDR, LOGL_DEBUG, "Thread sending exit!\n");
 			sdr->thread_write.running = 0;
 			while (sdr->thread_write.exit == 0)
