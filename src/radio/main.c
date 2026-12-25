@@ -861,7 +861,7 @@ static void print_help(const char *arg0)
 	printf("        Load TMC event code descriptions from a semicolon-delimited CSV\n");
 	printf("        (docs/rds/tmc_events.csv) for human-readable TMC event names in\n");
 	printf("        the verbose log. Format: Code;Description;...\n");
-	printf("        Source: OSM wiki TMC/Event_Code_List (1552 ALERT-C events).\n");
+	printf("        The file holds the 1552 events of the event list of ISO 14819-2.\n");
 	printf("    --rds-tmc-locations <path>\n");
 	printf("        Load TMC location descriptions for human-readable road names in\n");
 	printf("        the verbose log. Accepts either:\n");

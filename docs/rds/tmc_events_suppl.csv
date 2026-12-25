@@ -105,7 +105,7 @@ Code;Description
 105;observe speed limits
 106;observe recommended speed
 107;snow chains required
-108;snow chains or tyres reqired
+108;snow chains or tyres required
 109;helicopter rescue in progress
 110;several accidents have taken place
 111;drive with extreme caution
@@ -113,7 +113,7 @@ Code;Description
 113;increase normal following distance
 114;do not allow unnecessary gaps
 115;follow the vehicle in front, smoothly
-116;do not slow down unneccessarily
+116;do not slow down unnecessarily
 117;observe signs
 118;use hazard warning lights
 119;no smoking
@@ -170,7 +170,7 @@ Code;Description
 177;from town
 178;on entry into the country
 179;on leaving the country
-180;do not throw out any burning objects
+180;do not throw ought any burning objects
 181;traffic wardens directing traffic
 185;due to falling ice
 191;snow tyres recommended
@@ -211,11 +211,11 @@ Code;Description
 231;sorry for any delay
 232;for roads leading towards
 233;for roads from
-234;we are grateful for your cooperation
-235;Traffic queue length decreasing at an average rate of 10 km/hr
-236;Traffic queue length decreasing at an average rate of 20 km/hr
-237;Traffic queue length decreasing at an average rate of 30 km/hr
-238;Traffic queue length decreasing at an average rate of 40 km/hr
+234;we are grateful for your co-operation
+235;Traffic queue length decreasing at an average rate of 10 km/h
+236;Traffic queue length decreasing at an average rate of 20 km/h
+237;Traffic queue length decreasing at an average rate of 30 km/h
+238;Traffic queue length decreasing at an average rate of 40 km/h
 239;leave your vehicle. Proceed to next save place
 240;for visitors
 241;in the roadworks area
@@ -223,10 +223,10 @@ Code;Description
 243;to
 244;in
 245;Traffic queue length increasing
-246;Traffic queue length increasing at an average rate of 10 km/hr
-247;Traffic queue length increasing at an average rate of 20 km/hr
-248;Traffic queue length increasing at an average rate of 30 km/hr
-249;Traffic queue length increasing at an average rate of 40 km/hr
+246;Traffic queue length increasing at an average rate of 10 km/h
+247;Traffic queue length increasing at an average rate of 20 km/h
+248;Traffic queue length increasing at an average rate of 30 km/h
+249;Traffic queue length increasing at an average rate of 40 km/h
 250;very frequent service
 251;frequent service
 252;fairly frequent service
