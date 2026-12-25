@@ -15,7 +15,7 @@ without it.
 
 | Page | What it is for |
 |---|---|
-| 1 Radios | the devices that are found, and those added by hand (UHD, RTL-SDR, SoapySDR, Raspberry Pi GPIO, IQ file), each as a card: name, arguments, sample rate, clock correction, and gain and antenna for each direction, as the programs take them. An empty field leaves the choice to the device and the program. "Read the radio's parameters" opens the radio for a moment; after it a gain is a number within the radio's range and an antenna one of its list. See "The settings of a radio". |
+| 1 Radios | the devices that are found, and those added by hand (UHD, RTL-SDR, SoapySDR, Raspberry Pi GPIO, IQ file), each as a card: name, arguments, sample rate, clock correction, and gain and antenna for each direction, as the programs take them. An empty field leaves the choice to the device and the program. "Read parameters" opens the radio for a moment; after it a gain is a number within the radio's range and an antenna one of its list. See "The settings of a radio". |
 | 2 Check | starts a receiver that only measures (`osmo-sdr-backend`) on a radio, or on two, one for each direction; or looks at the radio of a running program: spectrum, levels, counters, clock, DC; settings and actions of the `sdr` components; clock calibration with `recalibrate`, its result as a table (clock error in ppm, towers used, stored or not, each carrier measured). |
 | 3 Use | what runs, chosen by task: listen (FM broadcast radio with RDS, pager messages) or run (FM broadcast transmitter with RDS, a pager network, an NMT or AMPS telephone network), and the radio it receives with and sends with. With "From the shared receiver instead" the program takes its samples from a running `osmo-sdr-backend` (the socket that it tells as `client.socket`, its sample rate) in place of a radio of its own. The command that is started is shown, and in one line why it cannot be started. When the program answers, its page opens; when it ends with an error, its last lines are shown at the Start button. |
 | FM radio | each station of `osmoradio`: frequency, level, signal to noise, pilot, stereo; RDS as received (name, text, PI, type, clock, traffic flags, errors); the received audio in the browser with a level meter; receiver settings; for a sent station the RDS that is sent, changeable while it runs. |
@@ -120,7 +120,7 @@ runs (docs/SDR-FRONTENDS.md, "Directions and time stamps"):
     {"probe":{"driver":"uhd","args":"serial=...","duplex":"rx","time_stamps":true,"rx":{"gain_min":0,"gain_max":76,"gain_step":1,"antennas":["TX/RX","RX2"],"rates":[[200000,56000000]]},"tx":null,"clock_sources":["internal","external"]}}
 
 Exit code 0, 1 when the device cannot be opened, 2 when the driver is not built in. The Radios
-page runs it on "Read the radio's parameters", keeps the result with the radio and then takes a gain
+page runs it on "Read parameters", keeps the result with the radio and then takes a gain
 only within its range and an antenna only from the list. No program may use the radio meanwhile.
 
 ## The WebSocket

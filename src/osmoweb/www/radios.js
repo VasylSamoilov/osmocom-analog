@@ -448,7 +448,7 @@ App.pages.radios = (() => {
 		const rate = rateInput(r);
 		const stamps = choiceInput(r, 'timestamps', [['', 'default (on)'], ['1', 'on'], ['0', 'off']]);
 		const both = [field('Sample rate (S/s)', rate, rateHint)];
-		const button = el('button', { onclick: () => probe(r) }, 'Read the radio\'s parameters');
+		const button = el('button', { onclick: () => probe(r) }, 'Read parameters');
 		const state = el('span', { class: 'state', 'data-state': 'parameters' });
 		const failed = el('p', { class: 'bad', 'data-state': 'failed', hidden: true });
 		const rx = sideGroup(r, 'rx'), tx = sideGroup(r, 'tx');
@@ -480,7 +480,7 @@ App.pages.radios = (() => {
 			const has = radioDirections(r);
 
 			button.disabled = busy || !App.connected;
-			setText(state, busy || note === 'Reading ...' ? 'Reading ...' : note ? 'Not read' : r.parameters ? 'Parameters read ' + ageText(r.parameters.at * 1000) : 'Parameters not read');
+			setText(state, busy || note === 'Reading ...' ? 'Reading ...' : note ? 'Not read' : r.parameters ? 'Read ' + ageText(r.parameters.at * 1000) : 'Not read yet');
 			state.title = r.parameters ? when(r.parameters.at) : '';
 			failed.hidden = !note.startsWith('Not read');
 			setText(failed, note.startsWith('Not read') ? note : '');
@@ -533,7 +533,7 @@ App.pages.radios = (() => {
 							el('button', { onclick: () => { addRadio(driver.value, args.value.trim()); args.value = ''; } }, 'Add')),
 						argsHelp)),
 				el('h2', {}, 'Radios picked'),
-				el('p', { class: 'help' }, 'An empty field leaves the choice to the device and the program. "Read the radio\'s parameters" opens the radio for a moment, no program may use it meanwhile; then its gain range, antennas and sample rates are shown here.'),
+				el('p', { class: 'help' }, 'An empty field leaves the choice to the device and the program. "Read parameters" opens the radio for a moment, no program may use it meanwhile; then its gain range, antennas and sample rates are shown here.'),
 				none, picked);
 		},
 		update() {
