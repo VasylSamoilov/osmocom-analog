@@ -3057,6 +3057,7 @@ typedef struct rds_decoder {
 
 	/* TMC service configuration (from 3A ODA system-info variant 0) */
 	uint8_t		tmc_ltn;             /* Location Table Number (0=encrypted, 1-63=national) */
+	uint8_t		tmc_sysinfo;         /* 1 = variant 0 was received: tmc_ltn is valid */
 
 } rds_decoder_t;
 

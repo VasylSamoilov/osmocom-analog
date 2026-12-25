@@ -12561,6 +12561,43 @@ group14_done:
 	; /* Empty statement for label */
 }
 
+/* System information of the traffic message channel: block 3 of the group 3A that announces
+ * it (ISO 14819-1 7.5.2.2, figure 4). Y15-Y14 give the variant.
+ * Variant 0: Y11-Y6 location table number (0: the location codes are encrypted, ISO 14819-6),
+ *   Y5 the other frequencies of the programme carry the service too, Y4 mode of transmission,
+ *   Y3-Y0 message geographical scope: international, national, regional, urban.
+ * Variant 1: Y13-Y12 gap parameter, Y11-Y6 service identifier, Y3-Y0 location table country code.
+ * Variant 2: Y7-Y0 extended country code of the location table. */
+static void rds_tmc_system_info(rds_decoder_t *rds, uint16_t y)
+{
+	/* least number of other groups between two groups 8A (ISO 14819-1 7.5.2.5, table 6) */
+	static const int gap[4] = { 3, 5, 8, 11 };
+
+	switch (y >> 14) {
+	case 0:
+		rds->tmc_ltn = (y >> 6) & 0x3F;
+		rds->tmc_sysinfo = 1;
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO,
+			     "RDS 3A TMC sys-info v0: LTN=%u%s AFI=%d M=%d scope=%c%c%c%c\n",
+			     rds->tmc_ltn, rds->tmc_ltn ? "" : " (encrypted)", (y >> 5) & 1, (y >> 4) & 1,
+			     (y & 8) ? 'I' : '-', (y & 4) ? 'N' : '-', (y & 2) ? 'R' : '-', (y & 1) ? 'U' : '-');
+		break;
+	case 1:
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO,
+			     "RDS 3A TMC sys-info v1: SID=%u gap=%d groups LTCC=%u\n",
+			     (y >> 6) & 0x3F, gap[(y >> 12) & 0x3], y & 0xF);
+		break;
+	case 2:
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 3A TMC sys-info v2: LTECC=%02X\n", y & 0xFF);
+		break;
+	default:
+		break;
+	}
+}
+
 /* group 3A: application identification for open data */
 static void rds_group_oda_announcement(rds_decoder_t *rds)
 {
@@ -12628,47 +12665,10 @@ static void rds_group_oda_announcement(rds_decoder_t *rds)
 			     aid, oda_name,
 			     app_group >> 1, (app_group & 1) ? 'B' : 'A',
 			     oda_message);
-
-			/* TMC system-info: the 3A ODA message field (block C of the
-			 * 3A group) carries TMC service configuration.
-			 * redsea tmc.cc: variant = getBits<2>(message,14).
-			 * Variant 0: LTN=bits[11:6], AFI=bit[5], MGS=bits[3:0]
-			 * Variant 1: SID=bits[11:6], gap=bits[13:12], LTCC/ltecc
-			 * Variant 2: SID=bits[11:6], EncID=bits[5:1], LTN=bits[27:22] */
-			if (aid == RDS_ODA_AID_TMC_ALERT ||
-			    aid == RDS_ODA_AID_TMC_ALERT2) {
-				int tmc_variant = (oda_message >> 14) & 0x3;
-				switch (tmc_variant) {
-				case 0: { /* Service info: LTN, AFI, scope */
-					int ltn = (oda_message >> 6) & 0x3F;
-					int afi = (oda_message >> 5) & 1;
-					int mgs = oda_message & 0xF;
-					rds->tmc_ltn = ltn;
-					LOGP(DRADIO, LOGL_INFO,
-					     "RDS 3A TMC sys-info v0: LTN=%u %s AFI=%d scope=0x%X\n",
-					     ltn, ltn ? "" : "(encrypted)", afi, mgs);
-					break; }
-				case 1: { /* Gap/timing + LTCC */
-					static const int gap_vals[4] = {3,5,8,11};
-					int g    = (oda_message >> 12) & 0x3;
-					int sid  = (oda_message >> 6) & 0x3F;
-					int ltcc = oda_message & 0xF;  /* location table country code */
-					LOGP(DRADIO, LOGL_INFO,
-					     "RDS 3A TMC sys-info v1: SID=%u gap=%d groups LTCC=%u\n",
-					     sid, gap_vals[g], ltcc);
-					break; }
-				case 2: { /* Encrypted service */
-					int sid   = (oda_message >> 6) & 0x3F;
-					int encid = oda_message & 0x1F;
-					LOGP(DRADIO, LOGL_INFO,
-					     "RDS 3A TMC sys-info v2: SID=%u EncID=%u (encrypted)\n",
-					     sid, encid);
-					break; }
-				default:
-					break;
-				}
-			}
 		}
+		if ((aid == RDS_ODA_AID_TMC_ALERT || aid == RDS_ODA_AID_TMC_ALERT2)
+		 && (rds->group_mask & (1<<2)))
+			rds_tmc_system_info(rds, oda_message);
 		} /* else: valid carrier assignment */
 	}
 }
@@ -13087,18 +13087,35 @@ static void rds_tmc_label_text(int label, int value, int names, char *text, size
 	}
 }
 
+/* 1 when the service encrypts its location codes: the system information gives location
+ * table number 0 (ISO 14819-6) */
+static int rds_tmc_encrypted(const rds_decoder_t *rds)
+{
+	return rds->tmc_sysinfo && rds->tmc_ltn == 0;
+}
+
+/* the location code of a first group when it names a foreign location table, else 0 */
+static uint16_t rds_tmc_foreign_table(const rds_decoder_t *rds, uint16_t location)
+{
+	if (rds_tmc_encrypted(rds) || location < TMC_FOREIGN_FIRST || location > TMC_FOREIGN_LAST)
+		return 0;
+	return location;
+}
+
 /* event, location, direction and extent of a message as text. flt is the location code of the
  * first group when it names a foreign location table (ISO 14819-1 6.7.2), else 0; located is 0
  * while the location code of such a message is not yet known. */
-static void rds_tmc_basic_text(const rds_tmc_msg_t *msg, uint16_t flt, int located, char *text, size_t size)
+static void rds_tmc_basic_text(const rds_decoder_t *rds, const rds_tmc_msg_t *msg, uint16_t flt, int located, char *text, size_t size)
 {
 	const char *desc = rds_tmc_event_desc(msg->event);
-	const char *name = flt ? NULL : rds_tmc_location_desc(msg->location);
+	const char *name = (flt || rds_tmc_encrypted(rds)) ? NULL : rds_tmc_location_desc(msg->location);
 
 	snprintf(text, size, "event=%u%s%s%s", msg->event, desc ? " (" : "", desc ? desc : "", desc ? ")" : "");
 	if (located)
 		snprintf(text + strlen(text), size - strlen(text), " loc=%u%s%s%s",
 			 msg->location, name ? " (" : "", name ? name : "", name ? ")" : "");
+	if (rds_tmc_encrypted(rds))
+		snprintf(text + strlen(text), size - strlen(text), " (encrypted)");
 	if (flt)
 		snprintf(text + strlen(text), size - strlen(text), " (location table %u of country %X)",
 			 flt & 0x3F, (flt >> 6) & 0xF);
@@ -13129,8 +13146,8 @@ static void rds_tmc_message_end(rds_decoder_t *rds, int complete)
 	msg.extent    = (c >> 11) & 7;
 	msg.event     = c & 0x07FF;
 	msg.location  = rds->tmc_asm.d_first;
-	if (msg.location >= TMC_FOREIGN_FIRST && msg.location <= TMC_FOREIGN_LAST) {
-		flt = msg.location;
+	flt = rds_tmc_foreign_table(rds, msg.location);
+	if (flt) {
 		msg.location = (uint16_t)rds_tmc_bits(group, 0, 16);
 		pos = 16;
 	}
@@ -13163,7 +13180,7 @@ static void rds_tmc_message_end(rds_decoder_t *rds, int complete)
 			control |= 1 << value;
 		if (label == 9)
 			last_event = value;
-		rds_tmc_label_text(label, value, !flt, item, sizeof(item));
+		rds_tmc_label_text(label, value, !flt && !rds_tmc_encrypted(rds), item, sizeof(item));
 		snprintf(line + strlen(line), sizeof(line) - strlen(line), "; %s", item);
 	}
 	/* a diversion route at the end of a message that lacks its last groups may be cut short */
@@ -13177,7 +13194,7 @@ static void rds_tmc_message_end(rds_decoder_t *rds, int complete)
 	if (rds->verbose || rds->debug) {
 		char basic[400];
 
-		rds_tmc_basic_text(&msg, flt, 1, basic, sizeof(basic));
+		rds_tmc_basic_text(rds, &msg, flt, 1, basic, sizeof(basic));
 		duration = rds_tmc_duration_text((uint16_t)duration_event, msg.dp, (control >> 3) & 1, (control >> 4) & 1);
 		if (msg.dp)
 			snprintf(item, sizeof(item), " duration=%u%s%s%s", msg.dp,
@@ -13214,7 +13231,7 @@ static void rds_tmc_single_group(rds_decoder_t *rds)
 		const char *duration = rds_tmc_duration_text(msg.event, msg.dp, 0, 0);
 		char basic[400];
 
-		rds_tmc_basic_text(&msg, 0, 1, basic, sizeof(basic));
+		rds_tmc_basic_text(rds, &msg, 0, 1, basic, sizeof(basic));
 		LOGP(DRADIO, LOGL_INFO, "RDS 8A TMC: %s%s duration=%u%s%s%s\n", basic,
 		     msg.diversion ? " (diversion)" : "", msg.dp,
 		     duration ? " (" : "", duration ? duration : "", duration ? ")" : "");
@@ -13245,7 +13262,7 @@ static void rds_tmc_first_group(rds_decoder_t *rds)
 	msg.extent    = (b3 >> 11) & 7;
 	msg.event     = b3 & 0x07FF;
 	msg.location  = rds->blocks[3];
-	flt = (msg.location >= TMC_FOREIGN_FIRST && msg.location <= TMC_FOREIGN_LAST) ? msg.location : 0;
+	flt = rds_tmc_foreign_table(rds, msg.location);
 	if (rds->debug)
 		LOGP(DRADIO, LOGL_DEBUG,
 		     "RDS 8A TMC multi-first: event=%u loc=%u dir=%s ext=%u CI=%u\n",
@@ -13254,7 +13271,7 @@ static void rds_tmc_first_group(rds_decoder_t *rds)
 	if (rds->verbose) {
 		char basic[400];
 
-		rds_tmc_basic_text(&msg, flt, !flt, basic, sizeof(basic));
+		rds_tmc_basic_text(rds, &msg, flt, !flt, basic, sizeof(basic));
 		LOGP(DRADIO, LOGL_INFO, "RDS 8A TMC first group: %s\n", basic);
 	}
 	if (rds->sink.tmc)
@@ -15272,14 +15289,16 @@ void rds_decoder_status(const rds_decoder_t *rds)
 	}
 
 	/* TMC service info (if announced via 3A system-info) */
-	if (rds->tmc_ltn > 0 || rds->group_type_counts[8 * 2] > 0) {
+	if (rds->tmc_sysinfo || rds->group_type_counts[8 * 2] > 0) {
 		if (rds->tmc_ltn > 0)
 			LOGP(DRADIO, LOGL_NOTICE, "TMC: LTN=%u (location table)  groups received=%d\n",
 			     rds->tmc_ltn, rds->group_type_counts[8 * 2]);
+		else if (rds->tmc_sysinfo)
+			LOGP(DRADIO, LOGL_NOTICE, "TMC: LTN=0 (encrypted)  groups received=%d\n",
+			     rds->group_type_counts[8 * 2]);
 		else
-			LOGP(DRADIO, LOGL_NOTICE, "TMC: groups received=%d%s\n",
-			     rds->group_type_counts[8 * 2],
-			     rds->tmc_ltn == 0 ? " (LTN not yet announced via 3A)" : "");
+			LOGP(DRADIO, LOGL_NOTICE, "TMC: groups received=%d (LTN not yet announced via 3A)\n",
+			     rds->group_type_counts[8 * 2]);
 	}
 }
 
