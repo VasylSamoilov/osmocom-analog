@@ -9923,6 +9923,152 @@ static void rds_decode_rtplus(rds_decoder_t *rds, const uint16_t *blocks,
 /* Decode eRT ODA group
  * Decodes 128-byte eRT text segments (32 segments x 4 bytes)
  */
+/* The settings of the text from its registration in group 3A: encoding, direction, character table, carrier group */
+static void rds_ert_registration(rds_decoder_t *rds, rds_ert_decoder_t *ert, const rds_oda_app_t *oda)
+{
+	uint16_t msg = oda->message;
+	
+	/* Validate marker bits according to IEC 62106-6 spec:
+	 * b0: encoding (0=UCS-2, 1=UTF-8) - valid values: 0 or 1
+	 * b1: direction (0=LTR) - must be 0 per spec
+	 * b2-b5: chartable - must be RDS_ERT_CHARTABLE_E3 for backwards compatibility
+	 * b6-b15: RFU - must be 0
+	 */
+	uint16_t rfu_bits = msg & RDS_ERT_3A_RFU_MASK;
+	uint8_t direction = (msg & RDS_ERT_3A_DIRECTION_MASK) >> RDS_ERT_3A_DIRECTION_BIT;
+	uint8_t chartable = (msg & RDS_ERT_3A_CHARTABLE_MASK) >> RDS_ERT_3A_CHARTABLE_SHIFT;
+	
+	if (rfu_bits != 0 || direction != 0 || chartable != RDS_ERT_CHARTABLE_E3) {
+		if (rds->verbose || rds->debug) {
+			LOGP(DRADIO, LOGL_NOTICE, "RDS eRT: Unexpected marker bits in 3A message 0x%04X: "
+			     "direction=%d (expected 0), chartable=%d (expected %d=E3), RFU=0x%04X (expected 0x0000)\n",
+			     msg, direction, chartable, RDS_ERT_CHARTABLE_E3, rfu_bits);
+		}
+		if (rds->debug) {
+			LOGP(DRADIO, LOGL_DEBUG, "RDS eRT: Marker bit validation - "
+			     "b0=%d, b1=%d, b2-b5=%d, b6-b15=0x%04X\n",
+			     (msg & RDS_ERT_3A_ENCODING_MASK) >> RDS_ERT_3A_ENCODING_BIT,
+			     direction, chartable, rfu_bits);
+			if (chartable != RDS_ERT_CHARTABLE_E3) {
+				LOGP(DRADIO, LOGL_DEBUG, "RDS eRT: Non-zero chartable value %d received "
+				     "(expected %d=E3). Character mapping not implemented for non-zero chartable values.\n",
+				     chartable, RDS_ERT_CHARTABLE_E3);
+			}
+		}
+	}
+	
+	ert->encoding = (msg & RDS_ERT_3A_ENCODING_MASK) >> RDS_ERT_3A_ENCODING_BIT;
+	ert->direction = direction;  /* Should be 0, but decode what we receive */
+	ert->chartable = chartable;  /* Store raw value as received */
+	ert->carrier_group = oda->carrier_group;
+	ert->registered = 1;
+}
+
+/* The end of the text: a carriage return with all segments up to it, or all 32 segments.
+ * Returns 1 when the text is complete; *text_len is its length in bytes (0: no carriage return yet) */
+static int rds_ert_text_end(const rds_ert_decoder_t *ert, int segments_count, size_t *text_len)
+{
+	/* Detect eRT completion - either received CR terminator or all 32 segments */
+	int ert_complete = 0;
+	
+	/* Find CR terminator position */
+	for (size_t i = 0; i < RDS_ERT_LENGTH; i++) {
+		if (ert->ert[i] == 0x0D) {
+			*text_len = i;
+			/* Check if we have all segments up to and including the CR */
+			int needed_segments = (*text_len + RDS_ERT_BYTES_PER_SEGMENT) / RDS_ERT_BYTES_PER_SEGMENT;
+			int have_all = 1;
+			for (int s = 0; s < needed_segments && s < RDS_ERT_SEGMENTS; s++) {
+				if (!(ert->segments_received & (1U << s))) {
+					have_all = 0;
+					break;
+				}
+			}
+			if (have_all) {
+				ert_complete = 1;
+			}
+			break;
+		}
+	}
+	
+	/* Also complete if all 32 segments received without CR */
+	if (!ert_complete && segments_count == RDS_ERT_SEGMENTS) {
+		ert_complete = 1;
+		*text_len = RDS_ERT_LENGTH;
+	}
+
+	return ert_complete;
+}
+
+/* A complete text kept as the last good one, and its tags taken when all of the text came after them */
+static void rds_ert_keep_complete(rds_decoder_t *rds, rds_ert_decoder_t *ert, int ert_complete, size_t text_len, int segments_count)
+{
+	/* Save last-known-good state when complete */
+	if (ert_complete && (!rds->ert_has_complete || rds->ert_dec_complete.encoding != ert->encoding
+	 || memcmp(rds->ert_dec_complete.ert, ert->ert, sizeof(ert->ert)))) {
+		memcpy(&rds->ert_dec_complete, ert, sizeof(rds_ert_decoder_t));
+		rds->ert_has_complete = 1;
+		rds->ert_plus.text_tag_count = 0;
+		
+		/* Also save eRT+ tags if available */
+		if (rds->ert_plus.tag_count > 0) {
+			memcpy(&rds->ert_plus_complete, &rds->ert_plus, sizeof(rds_rtplus_decoder_t));
+			rds->ert_plus_has_complete = 1;
+		}
+		
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS eRT: Complete reception saved (len=%zu, %d segments)\n",
+			     text_len, segments_count);
+	}
+	
+	/* the tags belong to the text when all of it has come after them */
+	if (ert_complete && rds->ert_plus.tag_count == 2) {
+		uint32_t needed = 0xFFFFFFFFU >> (RDS_ERT_SEGMENTS - 1 - ((text_len < RDS_ERT_LENGTH) ? text_len / RDS_ERT_BYTES_PER_SEGMENT : RDS_ERT_SEGMENTS - 1));
+
+		if ((rds->ert_plus.text_segments & needed) == needed) {
+			memcpy(rds->ert_plus.text_tags, rds->ert_plus.tags, sizeof(rds->ert_plus.text_tags));
+			rds->ert_plus.text_tag_count = 2;
+		}
+	}
+}
+
+/* The log line of the text as far as it is received */
+static void rds_ert_log(rds_decoder_t *rds, const rds_ert_decoder_t *ert, int ert_complete, size_t text_len, int segments_count)
+{
+	char ert_display[513];  /* 128 bytes * 4 bytes UTF-8 max + 1 */
+	size_t display_len = 0;
+	const char *status_str = ert_complete ? "COMPLETE" : "INCOMPLETE";
+	
+	/* Convert eRT to display-safe UTF-8 with sanitization
+	 * Use sanitize_utf8 to replace invalid/incomplete sequences with ? */
+	if (ert->encoding == RDS_ERT_ENCODING_UTF8) {
+		/* UTF-8: sanitize to replace invalid/incomplete sequences */
+		display_len = rds_sanitize_utf8((const char *)ert->ert, 
+		                                 ert_complete ? text_len : RDS_ERT_LENGTH,
+		                                 ert_display, sizeof(ert_display));
+	} else {
+		/* UCS-2: convert to UTF-8 for display */
+		display_len = rds_ucs2_to_utf8(ert->ert, 
+		                                ert_complete ? text_len : RDS_ERT_LENGTH,
+		                                ert_display, sizeof(ert_display));
+	}
+	
+	LOGP(DRADIO, LOGL_INFO, "RDS eRT: seg=%d/%d encoding=%s direction=%s status=%s "
+	     "text_len=%zu text=\"%.*s\"\n",
+	     segments_count, RDS_ERT_SEGMENTS,
+	     ert->encoding == RDS_ERT_ENCODING_UTF8 ? "UTF-8" : "UCS-2",
+	     ert->direction == RDS_ERT_DIR_RTL ? "RTL" : "LTR",
+	     status_str, text_len, (int)display_len, ert_display);
+	
+	/* Debug: Show incomplete reception details */
+	if (rds->debug && !ert_complete) {
+		LOGP(DRADIO, LOGL_DEBUG, "RDS eRT: Incomplete reception - %d/%d segments received, "
+		     "CR terminator: %s\n",
+		     segments_count, RDS_ERT_SEGMENTS,
+		     text_len > 0 ? "found" : "not found");
+	}
+}
+
 static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
                             const uint8_t *status, const rds_oda_app_t *oda)
 {
@@ -9933,44 +10079,8 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 	int c_received = rds_block_received(status[2]), d_received = rds_block_received(status[3]);
 	
 	/* Update registration info from 3A message if available */
-	if (oda) {
-		uint16_t msg = oda->message;
-		
-		/* Validate marker bits according to IEC 62106-6 spec:
-		 * b0: encoding (0=UCS-2, 1=UTF-8) - valid values: 0 or 1
-		 * b1: direction (0=LTR) - must be 0 per spec
-		 * b2-b5: chartable - must be RDS_ERT_CHARTABLE_E3 for backwards compatibility
-		 * b6-b15: RFU - must be 0
-		 */
-		uint16_t rfu_bits = msg & RDS_ERT_3A_RFU_MASK;
-		uint8_t direction = (msg & RDS_ERT_3A_DIRECTION_MASK) >> RDS_ERT_3A_DIRECTION_BIT;
-		uint8_t chartable = (msg & RDS_ERT_3A_CHARTABLE_MASK) >> RDS_ERT_3A_CHARTABLE_SHIFT;
-		
-		if (rfu_bits != 0 || direction != 0 || chartable != RDS_ERT_CHARTABLE_E3) {
-			if (rds->verbose || rds->debug) {
-				LOGP(DRADIO, LOGL_NOTICE, "RDS eRT: Unexpected marker bits in 3A message 0x%04X: "
-				     "direction=%d (expected 0), chartable=%d (expected %d=E3), RFU=0x%04X (expected 0x0000)\n",
-				     msg, direction, chartable, RDS_ERT_CHARTABLE_E3, rfu_bits);
-			}
-			if (rds->debug) {
-				LOGP(DRADIO, LOGL_DEBUG, "RDS eRT: Marker bit validation - "
-				     "b0=%d, b1=%d, b2-b5=%d, b6-b15=0x%04X\n",
-				     (msg & RDS_ERT_3A_ENCODING_MASK) >> RDS_ERT_3A_ENCODING_BIT,
-				     direction, chartable, rfu_bits);
-				if (chartable != RDS_ERT_CHARTABLE_E3) {
-					LOGP(DRADIO, LOGL_DEBUG, "RDS eRT: Non-zero chartable value %d received "
-					     "(expected %d=E3). Character mapping not implemented for non-zero chartable values.\n",
-					     chartable, RDS_ERT_CHARTABLE_E3);
-				}
-			}
-		}
-		
-		ert->encoding = (msg & RDS_ERT_3A_ENCODING_MASK) >> RDS_ERT_3A_ENCODING_BIT;
-		ert->direction = direction;  /* Should be 0, but decode what we receive */
-		ert->chartable = chartable;  /* Store raw value as received */
-		ert->carrier_group = oda->carrier_group;
-		ert->registered = 1;
-	}
+	if (oda)
+		rds_ert_registration(rds, ert, oda);
 	
 	/* Extract segment address (0-31) from Block B */
 	int seg = b2 & RDS_ERT_SEGMENT_MASK;
@@ -10029,99 +10139,14 @@ static void rds_decode_ert(rds_decoder_t *rds, const uint16_t *blocks,
 			segments_count++;
 	}
 	
-	/* Detect eRT completion - either received CR terminator or all 32 segments */
-	int ert_complete = 0;
 	size_t text_len = 0;
-	
-	/* Find CR terminator position */
-	for (size_t i = 0; i < RDS_ERT_LENGTH; i++) {
-		if (ert->ert[i] == 0x0D) {
-			text_len = i;
-			/* Check if we have all segments up to and including the CR */
-			int needed_segments = (text_len + RDS_ERT_BYTES_PER_SEGMENT) / RDS_ERT_BYTES_PER_SEGMENT;
-			int have_all = 1;
-			for (int s = 0; s < needed_segments && s < RDS_ERT_SEGMENTS; s++) {
-				if (!(ert->segments_received & (1U << s))) {
-					have_all = 0;
-					break;
-				}
-			}
-			if (have_all) {
-				ert_complete = 1;
-			}
-			break;
-		}
-	}
-	
-	/* Also complete if all 32 segments received without CR */
-	if (!ert_complete && segments_count == RDS_ERT_SEGMENTS) {
-		ert_complete = 1;
-		text_len = RDS_ERT_LENGTH;
-	}
-	
-	/* Save last-known-good state when complete */
-	if (ert_complete && (!rds->ert_has_complete || rds->ert_dec_complete.encoding != ert->encoding
-	 || memcmp(rds->ert_dec_complete.ert, ert->ert, sizeof(ert->ert)))) {
-		memcpy(&rds->ert_dec_complete, ert, sizeof(rds_ert_decoder_t));
-		rds->ert_has_complete = 1;
-		rds->ert_plus.text_tag_count = 0;
-		
-		/* Also save eRT+ tags if available */
-		if (rds->ert_plus.tag_count > 0) {
-			memcpy(&rds->ert_plus_complete, &rds->ert_plus, sizeof(rds_rtplus_decoder_t));
-			rds->ert_plus_has_complete = 1;
-		}
-		
-		if (rds->verbose)
-			LOGP(DRADIO, LOGL_INFO, "RDS eRT: Complete reception saved (len=%zu, %d segments)\n",
-			     text_len, segments_count);
-	}
-	
-	/* the tags belong to the text when all of it has come after them */
-	if (ert_complete && rds->ert_plus.tag_count == 2) {
-		uint32_t needed = 0xFFFFFFFFU >> (RDS_ERT_SEGMENTS - 1 - ((text_len < RDS_ERT_LENGTH) ? text_len / RDS_ERT_BYTES_PER_SEGMENT : RDS_ERT_SEGMENTS - 1));
+	int ert_complete = rds_ert_text_end(ert, segments_count, &text_len);
 
-		if ((rds->ert_plus.text_segments & needed) == needed) {
-			memcpy(rds->ert_plus.text_tags, rds->ert_plus.tags, sizeof(rds->ert_plus.text_tags));
-			rds->ert_plus.text_tag_count = 2;
-		}
-	}
+	rds_ert_keep_complete(rds, ert, ert_complete, text_len, segments_count);
 
 	/* Display eRT status and text (verbose/debug logging) */
-	if (rds->verbose || rds->debug) {
-		char ert_display[513];  /* 128 bytes * 4 bytes UTF-8 max + 1 */
-		size_t display_len = 0;
-		const char *status_str = ert_complete ? "COMPLETE" : "INCOMPLETE";
-		
-		/* Convert eRT to display-safe UTF-8 with sanitization
-		 * Use sanitize_utf8 to replace invalid/incomplete sequences with ? */
-		if (ert->encoding == RDS_ERT_ENCODING_UTF8) {
-			/* UTF-8: sanitize to replace invalid/incomplete sequences */
-			display_len = rds_sanitize_utf8((const char *)ert->ert, 
-			                                 ert_complete ? text_len : RDS_ERT_LENGTH,
-			                                 ert_display, sizeof(ert_display));
-		} else {
-			/* UCS-2: convert to UTF-8 for display */
-			display_len = rds_ucs2_to_utf8(ert->ert, 
-			                                ert_complete ? text_len : RDS_ERT_LENGTH,
-			                                ert_display, sizeof(ert_display));
-		}
-		
-		LOGP(DRADIO, LOGL_INFO, "RDS eRT: seg=%d/%d encoding=%s direction=%s status=%s "
-		     "text_len=%zu text=\"%.*s\"\n",
-		     segments_count, RDS_ERT_SEGMENTS,
-		     ert->encoding == RDS_ERT_ENCODING_UTF8 ? "UTF-8" : "UCS-2",
-		     ert->direction == RDS_ERT_DIR_RTL ? "RTL" : "LTR",
-		     status_str, text_len, (int)display_len, ert_display);
-		
-		/* Debug: Show incomplete reception details */
-		if (rds->debug && !ert_complete) {
-			LOGP(DRADIO, LOGL_DEBUG, "RDS eRT: Incomplete reception - %d/%d segments received, "
-			     "CR terminator: %s\n",
-			     segments_count, RDS_ERT_SEGMENTS,
-			     text_len > 0 ? "found" : "not found");
-		}
-	}
+	if (rds->verbose || rds->debug)
+		rds_ert_log(rds, ert, ert_complete, text_len, segments_count);
 }
 
 /* Decode a complete group */
