@@ -129,7 +129,7 @@ static void wav_header(FILE *fp, int rate, int channels, uint64_t frames)
 }
 
 /* <part's start, UTC>Z-<message number>; a part of the same message keeps the number */
-/* a time to whole ms (all of a message's times: the name, start, start_unix agree) */
+/* a time to whole ms (all of a message's times: the name, start and end agree) */
 static long long to_ms(double t)
 {
 	return (long long)llround(t * 1000.0);
@@ -254,21 +254,10 @@ static void trim(msgrec_t *m)
 	free(names);
 }
 
-static void iso_time(double t, char *out, size_t len)
-{
-	long long ms = to_ms(t);
-	time_t s = (time_t)(ms / 1000);
-	struct tm tm;
-
-	gmtime_r(&s, &tm);
-	snprintf(out, len, "%04d-%02d-%02dT%02d:%02d:%02d.%03dZ", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min,
-		 tm.tm_sec, (int)(ms % 1000));
-}
-
 /* the open part ends: kept (renamed, its JSON) or deleted (too short) */
 static int close_part(msgrec_t *m, const char *fields, int more)
 {
-	char wav[MSGREC_NAME_MAX + 16], json[MSGREC_NAME_MAX + 16], tmp_json[MSGREC_NAME_MAX + 16], t0[96], t1[96];
+	char wav[MSGREC_NAME_MAX + 16], json[MSGREC_NAME_MAX + 16], tmp_json[MSGREC_NAME_MAX + 16];
 	double len = m->frames / m->rate, start = m->part_start;
 	FILE *fp;
 	int rc = 0;
@@ -293,14 +282,12 @@ static int close_part(msgrec_t *m, const char *fields, int more)
 	snprintf(tmp_json, sizeof(tmp_json), "%s/.%s.json", m->st.dir, m->st.name);
 	if (rc == 0 && rename(m->tmp_wav, wav) < 0)
 		rc = -errno;
-	iso_time(start, t0, sizeof(t0));
-	iso_time(start + len, t1, sizeof(t1));
 	fp = (rc == 0) ? fopen(tmp_json, "w") : NULL;
 	if (fp) {
 		fprintf(fp, "{\n  \"program\": \"%s\",\n  \"message\": %lu,\n  \"part\": %d,\n  \"more\": %s,\n", m->program ? m->program : "",
 			m->number, m->part, more ? "true" : "false");
-		fprintf(fp, "  \"start\": \"%s\",\n  \"end\": \"%s\",\n  \"start_unix\": %lld.%03lld,\n  \"duration_s\": %.3f,\n", t0, t1,
-			to_ms(start) / 1000, to_ms(start) % 1000, len);
+		fprintf(fp, "  \"start\": %lld.%03lld,\n  \"end\": %lld.%03lld,\n  \"duration_s\": %.3f,\n", to_ms(start) / 1000,
+			to_ms(start) % 1000, to_ms(start + len) / 1000, to_ms(start + len) % 1000, len);
 		fprintf(fp, "  \"audio\": \"%s.wav\",\n  \"sample_rate\": %d,\n  \"channels\": %d", m->st.name, (int)m->rate, m->channels);
 		if (fields && fields[0])
 			fprintf(fp, ",\n  %s", fields);

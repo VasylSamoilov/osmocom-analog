@@ -132,7 +132,8 @@ int main(int argc, char **argv)
 	if (fp)
 		fclose(fp);
 	printf("%s", buf);
-	check(strstr(buf, "\"start\": \"2001-09-09T01:46:40.250Z\"") && strstr(buf, "\"duration_s\": 1.500") &&
+	check(strstr(buf, "\"start\": 1000000000.250,") && strstr(buf, "\"end\": 1000000001.750,") && !strstr(buf, "start_unix")
+	      && !strstr(buf, "Z\",") && strstr(buf, "\"duration_s\": 1.500") &&
 	      strstr(buf, "\"ctcss_hz\": 88.5") && strstr(buf, "\"audio\": \"20010909T014640.250Z-000001.wav\""), "JSON: start, duration, the caller's fields, audio");
 
 	/* too short: deleted */

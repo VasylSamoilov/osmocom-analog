@@ -11,6 +11,8 @@
  *   <dir>/<UTC time>-<seq>.wav   e.g. 20261201T153012.345Z-000001.wav
  *   <dir>/<UTC time>-<seq>.json
  *
+ * In the JSON start and end are seconds since 1970 (UTC), to the ms.
+ *
  * Single thread: the caller's DSP thread (the audio goes through stdio's buffer).
  */
 

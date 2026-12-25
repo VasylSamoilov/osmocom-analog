@@ -455,16 +455,12 @@ void pocsag_msg_receive(const char *channel, uint32_t ric, enum pocsag_function 
 	int msg_len = message ? strlen(message) : 0;
 	char text[256 + msg_len], *p;
 	struct timeval tv;
-	struct tm *tm;
 
 	osmo_gettimeofday(&tv, NULL);
-	tm = localtime(&tv.tv_sec);
 
-	sprintf(text, "%04d-%02d-%02d %02d:%02d:%02d.%03d @%s %d%s,%s,%d,%s",
-		tm->tm_year + 1900, tm->tm_mon + 1, tm->tm_mday,
-		tm->tm_hour, tm->tm_min, tm->tm_sec, (int)(tv.tv_usec / 10000.0),
-		channel, ric, pocsag_function_name[function], pocsag_msg_type_name(msg_type),
-		baudrate, (polarity < 0) ? "normal" : "inverted");
+	/* the line starts with the time it was received: seconds since 1970, to the ms */
+	sprintf(text, "%lld.%03d @%s %d%s,%s,%d,%s", (long long)tv.tv_sec, (int)(tv.tv_usec / 1000), channel, ric,
+		pocsag_function_name[function], pocsag_msg_type_name(msg_type), baudrate, (polarity < 0) ? "normal" : "inverted");
 	p = strchr(text, '\0');
 
 	if (message && message[0]) {

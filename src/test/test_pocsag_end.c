@@ -19,9 +19,12 @@ void print_help(const char __attribute__((unused)) *arg0) {}
 static pocsag_t tx, rx;
 static int received, fails;
 
-int msg_receive(const char __attribute__((unused)) *text)
+static char first_line[256];
+
+int msg_receive(const char *text)
 {
-	received++;
+	if (!received++)
+		snprintf(first_line, sizeof(first_line), "%s", text);
 	return 0;
 }
 
@@ -89,6 +92,15 @@ int main(void)
 		run("a carrier below", polarity, -1.0, 0.0);
 		run("a carrier with noise", polarity, -1.0, 0.1);
 		run("noise", polarity, 0.0, 2.0);
+	}
+	{
+		char *end;
+		double at = strtod(first_line, &end);
+		int ok = at > 1.0e9 && end > first_line && !strncmp(end, " @1 ", 4) && strchr(first_line, '.') && end - strchr(first_line, '.') == 4;
+
+		if (!ok)
+			fails++;
+		printf("%s  a received message's line starts with seconds since 1970, to the ms: %s\n", ok ? "ok  " : "FAIL", first_line);
 	}
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
