@@ -94,6 +94,7 @@ typedef struct soapy_instance {
 	int			tx_samps_per_buff;
 	int			rx_samps_per_buff;
 	int			networked;	/* reached over the network: its transport delay is not known */
+	enum sdr_duplex		duplex;
 	pthread_mutex_t		timestamp_mutex;
 	double			ppm_manual_rx;	/* correction of the RX frequencies, ppm */
 	double			ppm_manual_tx;	/* correction of the TX frequencies, ppm */
@@ -399,6 +400,47 @@ static int soapy_tune(soapy_instance_t *inst, int direction, double frequency)
 	return 0;
 }
 
+/* Does the open radio have the directions that are used? With TX only, *rx_frequency is set to 0 where the
+ * RX stream gives the TX no time: the radio has no time stamps, or cannot receive while it sends.
+ * The TX is then paced by the device, which takes samples as it sends them. Returns 0, or -ENOTSUP */
+static int soapy_check_directions(soapy_instance_t *inst, size_t channel, const char *device_args, const char *stream_args, double tx_frequency, double *rx_frequency)
+{
+	int rx_channels = (int)SoapySDRDevice_getNumChannels(inst->sdr, SOAPY_SDR_RX);
+	int tx_channels = (int)SoapySDRDevice_getNumChannels(inst->sdr, SOAPY_SDR_TX);
+	const soapy_instance_t *other = tx_frequency ? soapy_rx_inst : soapy_tx_inst;
+	int timed;
+
+	inst->duplex = sdr_duplex(rx_channels, tx_channels, SoapySDRDevice_getFullDuplex(inst->sdr, SOAPY_SDR_RX, channel));
+	if (tx_frequency && !tx_channels) {
+		LOGP(DSOAPY, LOGL_ERROR, "This radio has no transmitter. Use another radio to send (--sdr-tx-soapy, --sdr-tx-device-args ...), or receive only.\n");
+		return -ENOTSUP;
+	}
+	if (tx_frequency && *rx_frequency && sdr_config && sdr_config->rx_clock_only) {
+		/* SoapyPlutoSDR gives time stamps only with this argument, and tells it once the stream is set up */
+		timed = SoapySDRDevice_hasHardwareTime(inst->sdr, "") || strstr(device_args, "timestamp_every") || strstr(stream_args, "timestamp_every");
+		if (inst->duplex == SDR_DUPLEX_FULL && timed) {
+			LOGP(DSOAPY, LOGL_NOTICE, "TX only (-T): the RX stream stays as the clock of the time-stamped TX; nothing is received.\n");
+		} else {
+			LOGP(DSOAPY, LOGL_NOTICE, "TX only (-T): no RX stream, this radio %s.\n",
+			     timed ? "does not receive while it sends" : "has no time stamps");
+			sdr_config->rx_clock_only = 0;
+			sdr_config->tx_only = 1;
+			*rx_frequency = 0.0;
+		}
+	}
+	if (*rx_frequency && !rx_channels) {
+		LOGP(DSOAPY, LOGL_ERROR, "This radio has no receiver. Use another radio to receive (--sdr-rx-soapy, --sdr-rx-device-args ...), or send only.\n");
+		return -ENOTSUP;
+	}
+	/* one radio given for both directions is the same device of SoapySDR */
+	if (inst->duplex == SDR_DUPLEX_HALF && ((tx_frequency && *rx_frequency) || (other && other->sdr == inst->sdr))) {
+		LOGP(DSOAPY, LOGL_ERROR, "This radio is half duplex: it cannot send and receive at the same time, as is needed here. "
+		     "Use a second radio for one direction (--sdr-tx-soapy --sdr-tx-device-args ... with --sdr-rx-soapy --sdr-rx-device-args ...), or send only or receive only.\n");
+		return -ENOTSUP;
+	}
+	return 0;
+}
+
 int soapy_open(size_t channel, const char *_device_args, const char *_stream_args, const char *_tune_args, const char *tx_antenna, const char *rx_antenna, const char *clock_source, double tx_frequency, double rx_frequency, double lo_offset, double rate, double tx_gain, double rx_gain, double tx_bandwidth, double rx_bandwidth, int timestamps)
 {
 	double got_rate, got_gain, got_bandwidth;
@@ -566,6 +608,13 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 			soapy_close();
 			return -EINVAL;
 		}
+	}
+
+	rc = soapy_check_directions(inst, channel, _device_args, _stream_args, tx_frequency, &rx_frequency);
+	if (rc < 0) {
+		assign_instance_for_cleanup(inst, tx_frequency, rx_frequency);
+		soapy_close();
+		return rc;
 	}
 
 	/* PPM frequency correction: the requested frequency is scaled, as with
@@ -1240,6 +1289,20 @@ int soapy_networked(int tx)
 	const soapy_instance_t *inst = tx ? soapy_tx_inst : soapy_rx_inst;
 
 	return inst && inst->networked;
+}
+
+/* what the device of that direction can do */
+enum sdr_duplex soapy_duplex(int tx)
+{
+	const soapy_instance_t *inst = tx ? soapy_tx_inst : soapy_rx_inst;
+
+	return inst ? inst->duplex : SDR_DUPLEX_NONE;
+}
+
+/* 1: the driver's time stamps are used */
+int soapy_time_stamps_used(void)
+{
+	return soapy_rx_inst && soapy_rx_inst->use_time_stamps && soapy_rx_inst->hw_time > 0 && !soapy_rx_inst->software_clock;
 }
 
 int soapy_send(float *buff, int num)

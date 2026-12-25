@@ -156,6 +156,12 @@ noinst_PROGRAMS += test_sdr_control
 CHECK_RUNS += test_sdr_control
 endif
 
+# a SoapySDR driver for the test, in a directory of its own: SoapySDR loads all that is in one
+if HAVE_SOAPY
+noinst_PROGRAMS += test_sdr_duplex soapy/duplextest.so
+CHECK_RUNS += test_sdr_duplex
+endif
+
 if HAVE_RTLSDR
 noinst_PROGRAMS += test_sdr_rate
 CHECK_RUNS += test_sdr_rate
@@ -1320,6 +1326,42 @@ test_sdr_control_LDADD = \
 	$(RPITX_LIBS) \
 	-lpthread \
 	-lm
+
+test_sdr_duplex_SOURCES = test_sdr_duplex.c
+test_sdr_duplex_CPPFLAGS = $(AM_CPPFLAGS) $(SOAPY_CFLAGS)
+
+test_sdr_duplex_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libchannels/libchannels.a \
+	$(top_builddir)/src/libsample/libsample.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libwave/libwave.a \
+	$(top_builddir)/src/liboptions/liboptions.a \
+	$(top_builddir)/src/libdisplay/libdisplay.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libam/libam.a \
+	$(top_builddir)/src/libemphasis/libemphasis.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	$(UHD_LIBS) \
+	$(SOAPY_LIBS) \
+	$(RPITX_LIBS) \
+	-lpthread \
+	-lm
+
+soapy_duplextest_so_SOURCES = soapy/duplextest.cpp
+soapy_duplextest_so_CPPFLAGS = -Wall -Wextra -g $(all_includes)
+soapy_duplextest_so_CXXFLAGS = $(AM_CXXFLAGS) -fPIC
+soapy_duplextest_so_LDFLAGS = -shared
+soapy_duplextest_so_LDADD = $(SOAPY_LIBS)
 
 test_sdr_rate_SOURCES = test_sdr_rate.c
 

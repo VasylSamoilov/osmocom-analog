@@ -46,6 +46,39 @@ host rate. A channel near the edge gets aliases, and a filter bank on the
 host cannot remove them: once a signal has folded into the stream, it
 sits on the same frequency as the wanted one.
 
+## Directions and time stamps
+
+What each radio can do, from the source of its driver (read 2026-12-25; the lines move with the
+versions), not measured on the radios. "Hardware time" is what the driver answers; libsdr uses the time stamps only after it has seen that they follow the samples.
+
+| Device | Directions | At the same time | Hardware time | Connection | Source |
+|---|---|---|---|---|---|
+| USRP, `--sdr-uhd` | by its daughterboards | taken as full, UHD does not tell; the XCVR2450 is half duplex by its documentation (`host/docs/devices/dboards.dox`) | yes | USB (B series), network (`addr`) | UHD `uhd/usrp/multi_usrp.h` |
+| USRP, SoapyUHD | same | full (SoapySDR's own answer) | yes | same | SoapyUHD `SoapyUHDDevice.cpp:910` |
+| LimeSDR | RX and TX | full | yes | USB, PCIe | LimeSuite `SoapyLMS7/Settings.cpp:133`, `:138`, `:634` |
+| bladeRF | RX and TX | full | yes | USB | SoapyBladeRF `bladeRF_Settings.cpp:194`, `:199`, `:901` |
+| PlutoSDR | RX and TX | full | no | USB (`uri=usb:`), network (`uri=ip:` or `hostname=`), on the radio (`uri=local:`) | SoapyPlutoSDR `PlutoSDR_Settings.cpp:19-26`, `:128`, `:133` |
+| PlutoSDR, driver builds with `timestamp_every` | RX and TX | full | only with that argument and a firmware that has it | same | the arguments of such a build |
+| HackRF | RX and TX | **half**: starting one stops the other | no | USB | SoapyHackRF `HackRF_Settings.cpp:158`, `:164`, `HackRF_Streaming.cpp:280` |
+| RTL-SDR, SoapySDR | RX | - | says yes (a count of what was read) | USB | SoapyRTLSDR `Settings.cpp:160`, `:584` |
+| RTL-SDR, `--sdr-rx-rtl` | RX | - | no | USB | librtlsdr |
+| Airspy | RX | - | no | USB | SoapyAirspy `Settings.cpp:120` |
+| Red Pitaya | RX and TX | full (SoapySDR's own answer) | no | network | SoapyRedPitaya `SoapyRedPitaya.cpp` |
+| Raspberry Pi pin, rpitx | TX | - | no | - | `src/libsdr/rpitx.c` |
+
+What libsdr does with it, when the device is open:
+
+- A program that sends and receives is refused on a half duplex radio: it needs a second radio for
+  one direction (`--sdr-tx-...` with `--sdr-rx-...`), or `-T` or `-R` alone where it has them. The
+  same for a direction that the radio does not have, and for `osmo-sdr-backend`.
+- TX only (`-T`): the RX stream runs along as the clock of the TX only if the radio is full duplex
+  and has hardware time. Without time stamps the blocking write paces the TX at the device's sample
+  clock and an RX stream would add nothing but load on the bus, so it is not started.
+
+`osmo-sdr-list --probe` gives `duplex` and `time_stamps` (`null` for the PlutoSDR when the driver
+says no, see the table); a running program has `sdr/rx.duplex`, `sdr/tx.duplex` and
+`sdr.timestamps_used` on its control socket.
+
 ## How aliases, images and the DC get into the stream
 
 These mechanisms apply to every device.

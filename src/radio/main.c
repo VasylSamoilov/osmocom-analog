@@ -3269,6 +3269,11 @@ static void main_directions(int *any_rx, int *any_tx)
 		*any_rx |= stations[si].rx;
 		*any_tx |= stations[si].tx;
 	}
+	if ((sdr_config->rtl && *any_tx && !sdr_config->tx_file) || (sdr_config->rpitx && *any_rx && !sdr_config->rx_file)) {
+		fprintf(stderr, "%s: use another radio to %s.\n", sdr_config->rtl ? "An RTL-SDR only receives" : "rpitx only sends",
+			sdr_config->rtl ? "send" : "receive");
+		exit(EXIT_FAILURE);
+	}
 	if (*any_rx && !*any_tx) {
 		if (sdr_config->tx_only) {
 			fprintf(stderr, "Conflicting options: --rx cannot be combined with --sdr-tx-only\n");

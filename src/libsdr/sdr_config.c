@@ -1932,19 +1932,24 @@ void sdr_config_directions(int tx, int rx)
 }
 
 /* sdr_open() calls it, the devices chosen (sdr_configure()) */
-void sdr_config_apply_directions(void)
+int sdr_config_apply_directions(void)
 {
 	if (!sdr_config || !sdr_config->dir_given)
-		return;
+		return 0;
+	if ((sdr_config->rtl && sdr_config->dir_tx && !sdr_config->tx_file) || (sdr_config->rpitx && sdr_config->dir_rx && !sdr_config->rx_file)) {
+		LOGP(DSDR, LOGL_ERROR, "%s, but the program is to %s. Use another radio for this, or change -T / -R.\n",
+		     sdr_config->rtl ? "An RTL-SDR only receives" : "rpitx only sends", sdr_config->rtl ? "send" : "receive");
+		return -1;
+	}
 	/* given (--sdr-tx-only / --sdr-rx-only) or the IQ file device's: they win */
 	if (sdr_config->tx_only || sdr_config->rx_only)
-		return;
+		return 0;
 	if (sdr_config->dir_tx && sdr_config->dir_rx)
-		return;
+		return 0;
 	if (sdr_config->dir_rx) {
 		sdr_config->rx_only = 1;
 		LOGP(DSDR, LOGL_NOTICE, "RX only (-R): no TX device.\n");
-		return;
+		return 0;
 	}
 	/* TX only: the TX takes its time from the RX stream where it is time
 	 * stamped (uhd/soapy_get_tosend()); without the stream it falls back to
@@ -1952,11 +1957,14 @@ void sdr_config_apply_directions(void)
 	if (!sdr_config->backend && !sdr_config->split_mode && sdr_config->timestamps
 	 && (sdr_config->uhd || sdr_config->soapy) && !sdr_config->tx_file && !sdr_config->rx_file) {
 		sdr_config->rx_clock_only = 1;
-		LOGP(DSDR, LOGL_NOTICE, "TX only (-T): the RX stream stays as the clock of the time-stamped TX; nothing is received.\n");
-		return;
+		/* SoapySDR: decided when the device is open (soapy_open()) */
+		if (sdr_config->uhd)
+			LOGP(DSDR, LOGL_NOTICE, "TX only (-T): the RX stream stays as the clock of the time-stamped TX; nothing is received.\n");
+		return 0;
 	}
 	sdr_config->tx_only = 1;
 	LOGP(DSDR, LOGL_NOTICE, "TX only (-T): no RX device.\n");
+	return 0;
 }
 
 /**

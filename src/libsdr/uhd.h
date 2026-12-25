@@ -2,6 +2,7 @@
 #define UHD_H
 
 #include "sdr_config.h"
+#include "sdr_duplex.h"
 
 int uhd_open(size_t channel, const char *_device_args, const char *_stream_args, const char *_tune_args, const char *tx_antenna, const char *rx_antenna, const char *clock_source, double tx_frequency, double rx_frequency, double lo_offset, double rate, double tx_gain, double rx_gain, double tx_bandwidth, double rx_bandwidth, int timestamps);
 int uhd_start(void);
@@ -12,6 +13,8 @@ int uhd_get_tosend(int buffer_size);
 int uhd_get_tx_mtu(void);
 int uhd_get_rx_mtu(void);
 int uhd_tx_device_paced(void);
+enum sdr_duplex uhd_duplex(int tx);
+int uhd_time_stamps_used(void);
 /* exit code of a program whose TX writes failed too long (the transport
  * is broken; a new start checks the device and resets it) */
 #define UHD_EXIT_TX_DEAD	3

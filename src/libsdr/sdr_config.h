@@ -139,7 +139,7 @@ typedef struct sdr_rate_info {
 } sdr_rate_info_t;
 
 typedef enum {
-	SDR_MODE_SINGLE,	/* Single device, full duplex (default) */
+	SDR_MODE_SINGLE,	/* Single device (default) */
 	SDR_MODE_SPLIT,		/* Separate TX and RX devices */
 	SDR_MODE_TX_ONLY,	/* TX device only */
 	SDR_MODE_RX_ONLY	/* RX device only */
@@ -155,12 +155,14 @@ int sdr_config_handle_options(int short_option, int argi, char **argv);
 int sdr_configure(int samplerate);
 /* The program's directions (a pager's -T / -R), before sdr_open(): RX only
  * opens no TX device; TX only opens no RX device, except where the TX is
- * time stamped (UHD, SoapySDR, one device): there the RX stream stays as
- * the TX's clock and nothing is received (no channels, no demodulator).
- * --sdr-tx-only / --sdr-rx-only given, or the IQ file device's own
- * direction, win. */
+ * time stamped (one device: UHD, or SoapySDR with a full duplex radio that
+ * has hardware time): there the RX stream stays as the TX's clock and
+ * nothing is received (no channels, no demodulator). --sdr-tx-only /
+ * --sdr-rx-only given, or the IQ file device's own direction, win.
+ * sdr_config_apply_directions(): -1 with a message if the radio does not
+ * have a direction that the program uses. */
 void sdr_config_directions(int tx, int rx);
-void sdr_config_apply_directions(void);
+int sdr_config_apply_directions(void);
 sdr_mode_t sdr_get_mode(void);
 /* what the device of a direction carries (sdr_lo.h): by the API and the device args */
 struct sdr_device_rule;

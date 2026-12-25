@@ -68,6 +68,7 @@ typedef struct uhd_instance {
 	time_t			tx_time_secs;
 	double			tx_time_fract_sec;
 	int			tx_timestamps;
+	enum sdr_duplex		duplex;
 	int			software_clock;
 	struct timespec		software_base_ts;
 	double			ppm_tx;		/* PPM correction to apply to TX frequencies */
@@ -501,6 +502,7 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 	uhd_tune_result_t	tune_result;
 	uhd_stream_args_t	stream_args;
 	size_t tx_samps_per_buff, rx_samps_per_buff;
+	size_t rx_channels = 0, tx_channels = 0;
 	uhd_instance_t *inst;
 
 	/* Allocate a new instance and zero-initialize */
@@ -525,6 +527,18 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 		uhd_tx_inst = uhd_rx_inst = inst;
 		uhd_close();
 		return -EIO;
+	}
+
+	/* UHD does not tell whether a daughterboard does both directions at the same time: taken as full duplex */
+	if (!uhd_usrp_get_rx_num_channels(inst->usrp, &rx_channels) && !uhd_usrp_get_tx_num_channels(inst->usrp, &tx_channels)) {
+		inst->duplex = sdr_duplex((int)rx_channels, (int)tx_channels, 1);
+		if ((tx_frequency && !tx_channels) || (rx_frequency && !rx_channels)) {
+			LOGP(DUHD, LOGL_ERROR, "This radio has no %s. Use another radio for this direction (--sdr-tx-uhd, --sdr-tx-device-args, --sdr-rx-uhd, --sdr-rx-device-args ...), or the other direction only (--sdr-rx-only, --sdr-tx-only).\n",
+			     (tx_frequency && !tx_channels) ? "transmitter" : "receiver");
+			uhd_tx_inst = uhd_rx_inst = inst;
+			uhd_close();
+			return -ENOTSUP;
+		}
 	}
 
 	/* clock source */
@@ -2031,6 +2045,22 @@ int uhd_receive(float *buff, int max)
 	}
 
 	return count;
+}
+
+/* what the device of that direction can do */
+enum sdr_duplex uhd_duplex(int tx)
+{
+	const uhd_instance_t *inst = tx ? uhd_tx_inst : uhd_rx_inst;
+
+	return inst ? inst->duplex : SDR_DUPLEX_NONE;
+}
+
+/* 1: the TX is time stamped; without a TX: the samples received have the device's time */
+int uhd_time_stamps_used(void)
+{
+	if (uhd_tx_inst && uhd_tx_inst->tx_streamer)
+		return uhd_tx_inst->tx_timestamps && !uhd_tx_inst->software_clock;
+	return uhd_rx_inst && uhd_rx_inst->rx_dev_valid;
 }
 
 /* The device time of the next TX sample (time stamped TX only): 0, or -1 */

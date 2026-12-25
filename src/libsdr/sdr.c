@@ -37,6 +37,7 @@ extern char *program_invocation_short_name;	/* glibc */
 #include <osmocom/core/timer.h>
 #include "../libmobile/sender.h"
 #include "sdr_config.h"
+#include "sdr_duplex.h"
 #include "sdr.h"
 #include "sdr_status.h"
 #include "sdr_file.h"
@@ -1754,7 +1755,8 @@ static int sdr_open_devices(sdr_t *sdr, double actual_tx_center, double actual_r
 				return -1;
 			if (actual_tx_center != 0.0)
 				tx_driver = 2;
-			if (actual_rx_center != 0.0)
+			/* soapy_open() leaves the RX out where it would only be the TX's clock and gives no time */
+			if (actual_rx_center != 0.0 && !sdr_config->tx_only)
 				rx_driver = 2;
 		}
 #endif
@@ -2149,7 +2151,8 @@ void *sdr_open(int direction, const char *audiodev, double *tx_frequency, double
 	sdr_lo_refused = 0;
 	sdr_lo_retry = 0;
 	/* the program's -T / -R (sdr_config_directions()) */
-	sdr_config_apply_directions();
+	if (sdr_config_apply_directions() < 0)
+		return NULL;
 #ifdef HAVE_SOAPY
 	soapy_lo_dropped_clear();
 #endif
@@ -4677,6 +4680,49 @@ static const char *driver_name(int driver)
 	return NULL;
 }
 
+/* What the device of a direction can do, NULL: no radio, or not known */
+static const char *driver_duplex(int driver, int tx)
+{
+	enum sdr_duplex duplex = SDR_DUPLEX_NONE;
+
+	(void)tx;
+	switch (driver) {
+#ifdef HAVE_UHD
+	case 1:
+		duplex = uhd_duplex(tx);
+		break;
+#endif
+#ifdef HAVE_SOAPY
+	case 2:
+		duplex = soapy_duplex(tx);
+		break;
+#endif
+	case 3:
+		duplex = SDR_DUPLEX_TX;
+		break;
+	case 4:
+		duplex = SDR_DUPLEX_RX;
+		break;
+	}
+	return (duplex == SDR_DUPLEX_NONE) ? NULL : sdr_duplex_name(duplex);
+}
+
+static int time_stamps_used(void)
+{
+	int driver = tx_driver ? tx_driver : rx_driver;
+
+#ifdef HAVE_UHD
+	if (driver == 1)
+		return uhd_time_stamps_used();
+#endif
+#ifdef HAVE_SOAPY
+	if (driver == 2)
+		return soapy_time_stamps_used();
+#endif
+	(void)driver;
+	return 0;
+}
+
 struct sdr_client *sdr_get_client(void *inst)
 {
 	sdr_t *sdr = (sdr_t *)inst;
@@ -4702,12 +4748,15 @@ int sdr_get_state(void *inst, sdr_state_t *state)
 		state->tx.centre = sdr->client.tx_centre;
 	} else {
 		state->rx.used = rx_driver != 0;
+		state->time_stamps = time_stamps_used();
 		state->rx.driver = driver_name(rx_driver);
+		state->rx.duplex = driver_duplex(rx_driver, 0);
 		state->rx.centre = rx_centre;
 		state->rx.lo_offset = sdr->lo_rx.lo_offset;
 		state->rx.rate = sdr->rx_rate;
 		state->tx.used = tx_driver != 0;
 		state->tx.driver = driver_name(tx_driver);
+		state->tx.duplex = driver_duplex(tx_driver, 1);
 		state->tx.centre = tx_centre;
 		state->tx.lo_offset = sdr->lo_tx.lo_offset;
 		state->tx.rate = sdr->tx_rate;

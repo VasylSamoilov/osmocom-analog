@@ -67,6 +67,7 @@ extra/cnetz_memory_card_generator
 
 # Test executables
 src/test/test_*
+src/test/soapy/duplextest.so
 
 installiere_es.sh
 jolly.sh

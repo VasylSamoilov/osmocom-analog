@@ -78,8 +78,8 @@ A name is one thing in its component: a counter beside an event of the same matt
 
 | component | what |
 |---|---|
-| `sdr` | the backend's socket, time stamps, filter bank; state, DSP rate, number of channels; `reset_counters` |
-| `sdr/rx`, `sdr/tx` | file or device arguments, rate, gain, bandwidth, antenna, correction; driver, centre, oscillator, lost samples |
+| `sdr` | the backend's socket, time stamps, filter bank; state, DSP rate, number of channels, whether the device's time stamps are in use (`timestamps_used`); `reset_counters` |
+| `sdr/rx`, `sdr/tx` | file or device arguments, rate, gain, bandwidth, antenna, correction; driver, what the radio can do (`duplex`: `rx`, `tx`, `half`, `full`), centre, oscillator, lost samples |
 | `sdr/rx/level`, `sdr/tx/level` | peak, rms, clipping, DC and noise of the last second |
 | `sdr/rx/ch<n>`, `sdr/tx/ch<n>` | frequency, level, offset, deviation, carrier on |
 | `sdr/rpitx` | with rpitx: drive level, keying, ratio of two carriers |

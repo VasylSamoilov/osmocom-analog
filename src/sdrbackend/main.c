@@ -215,6 +215,10 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "Give the centre frequencies (--tx and / or --rx), use '-h' for help.\n");
 		return 1;
 	}
+	if (sdr_config->rtl && tx_centre != 0.0 && !sdr_config->tx_file) {
+		fprintf(stderr, "An RTL-SDR only receives: leave --tx out, or give a radio to send with (--sdr-tx-...).\n");
+		return 1;
+	}
 	if (dsp_rate <= 0 || nmax < 1 || nmax > SDR_ENGINE_MAX_CHAN || buffer_ms < 5) {
 		fprintf(stderr, "--dsp-rate, --channels (1..%d) or --buffer (>= 5 ms) out of range.\n", SDR_ENGINE_MAX_CHAN);
 		return 1;

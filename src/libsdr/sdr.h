@@ -169,6 +169,7 @@ void sdr_server_poll(void *inst);
 typedef struct sdr_direction_state {
 	int		used;
 	const char	*driver;	/* "uhd", "soapy", "rpitx", "rtl", "file", "backend" */
+	const char	*duplex;	/* the device: "rx", "tx", "half", "full"; NULL: not known */
 	double		centre;		/* middle of the stream (Hz), without the upconverter */
 	double		band;		/* programs that take the whole band: its middle (Hz), else 0 */
 	double		lo_offset;	/* of the local oscillator from the centre (Hz) */
@@ -181,6 +182,7 @@ typedef struct sdr_state {
 	int		dsp_rate;	/* of the channels (S/s) */
 	int		channels;
 	int		filter_bank;	/* the channels are split by a filter bank */
+	int		time_stamps;	/* the device's time stamps are in use */
 	/* since sdr_open() */
 	unsigned long	rx_overflows;	/* times that received samples were lost */
 	unsigned long	tx_underflows, tx_seq_errors, tx_time_errors;	/* the device's events */

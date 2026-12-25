@@ -49,7 +49,7 @@ typedef struct device_cfg {
 } device_cfg_t;
 
 typedef struct device_status {
-	int	state, dsp_rate, channels, filter_bank_used;
+	int	state, dsp_rate, channels, filter_bank_used, timestamps_used;
 } device_status_t;
 
 static const char *const filter_bank_names[] = { "auto", "off", "on", NULL };
@@ -69,6 +69,7 @@ static const control_field_t device_fields[] = {
 	FIELD(device_status_t, dsp_rate, CONTROL_INT, "S/s", "sample rate of the channels"),
 	FIELD(device_status_t, channels, CONTROL_INT, NULL, "0: the program takes the whole band"),
 	FIELD(device_status_t, filter_bank_used, CONTROL_BOOL, NULL, "the filter bank is in use"),
+	FIELD(device_status_t, timestamps_used, CONTROL_BOOL, NULL, "the device's time stamps are in use"),
 	{ .name = NULL }
 };
 
@@ -91,6 +92,7 @@ static void device_get_status(void __attribute__((unused)) *obj, void *status)
 	s->dsp_rate = state.dsp_rate;
 	s->channels = state.channels;
 	s->filter_bank_used = state.filter_bank;
+	s->timestamps_used = state.time_stamps;
 }
 
 static int device_reset_counters(void __attribute__((unused)) *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
@@ -125,7 +127,7 @@ typedef struct direction_cfg {
 } direction_cfg_t;
 
 typedef struct direction_status {
-	const char	*driver;
+	const char	*driver, *duplex;
 	double		centre, band, lo, usable, gain_used, gain_min, gain_max, bandwidth_used;
 	char		antenna_used[64], antennas[600];	/* antennas: as JSON */
 	int		stream_rate;
@@ -166,6 +168,7 @@ static const control_option_t tx_options[] = DIRECTION_OPTIONS("tx");
 
 #define DIRECTION_FIELDS \
 	FIELD(direction_status_t, driver, CONTROL_TEXT, NULL, "uhd, soapy, rpitx, rtl, file or backend"), \
+	FIELD(direction_status_t, duplex, CONTROL_TEXT, NULL, "what the radio can do: rx, tx, half (one direction at a time) or full; unknown with a file or a backend"), \
 	FIELD(direction_status_t, centre, CONTROL_DOUBLE, "Hz", "middle of the stream"), \
 	FIELD(direction_status_t, band, CONTROL_DOUBLE, "Hz", "middle of what the program takes of it; unknown with channels"), \
 	FIELD(direction_status_t, lo, CONTROL_DOUBLE, "Hz", "where the local oscillator is"), \
@@ -489,6 +492,7 @@ static void direction_get_status(void *obj, void *status)
 	sdr_get_state(instance, &state);
 	d = obj ? &state.tx : &state.rx;
 	s->driver = d->driver;
+	s->duplex = d->duplex;
 	s->centre = d->centre;
 	s->band = (d->band != 0.0) ? d->band : NAN;
 	/* a file has none, the one of a backend is not known here */
