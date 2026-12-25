@@ -8,7 +8,8 @@
  * FFT-based spectral measurement (same algorithm as scan):
  *   - Signal power: FFT at registered frequencies (±20 kHz integration)
  *   - Noise floor: minimum power across offset frequencies (skip ±100 kHz DC)
- *   - Output: dBFS values, caller computes SNR = signal - noise
+ *   - Output: dBFS (0 dBFS = a complex carrier of amplitude 1.0), the power
+ *     inside the 40 kHz window; caller computes SNR = signal - noise
  *
  * CPU cost: ~0.05ms per FFT, negligible even at 20 Msps.
  *
@@ -446,8 +447,7 @@ static void spectral_process_fft(sdr_spectral_t *sp)
 			double im = sp->_fft_q[wb];
 			power_sum += re * re + im * im;
 		}
-		double avg_power = power_sum / (2 * half_bins + 1);
-		sp->_power_acc[i] += avg_power;
+		sp->_power_acc[i] += power_sum;
 		sp->_power_cnt[i]++;
 	}
 
@@ -465,9 +465,8 @@ static void spectral_process_fft(sdr_spectral_t *sp)
 			double im = sp->_fft_q[b];
 			power_sum += re * re + im * im;
 		}
-		double avg_power = power_sum / (2 * half_bins + 1);
-		if (avg_power < min_power)
-			min_power = avg_power;
+		if (power_sum < min_power)
+			min_power = power_sum;
 	}
 
 	/* Measure negative frequencies (bins N/2+1 to N-1) */
@@ -478,9 +477,8 @@ static void spectral_process_fft(sdr_spectral_t *sp)
 			double im = sp->_fft_q[b];
 			power_sum += re * re + im * im;
 		}
-		double avg_power = power_sum / (2 * half_bins + 1);
-		if (avg_power < min_power)
-			min_power = avg_power;
+		if (power_sum < min_power)
+			min_power = power_sum;
 	}
 
 	if (min_power < 1e29) {
@@ -533,10 +531,6 @@ void sdr_spectral_feed_iq(const float *iq_buf, int count)
  */
 static void spectral_snapshot(sdr_spectral_t *sp)
 {
-	const int N = SDR_SPECTRAL_FFT_SIZE;
-	/* FFT normalization: the C fft_process divides by N, so to get
-	 * proper dBFS we add 20*log10(N) back. */
-	double fft_norm = 20.0 * log10((double)N);
 	int i;
 
 	if (!sp->enabled || sp->_fft_count == 0)
@@ -546,7 +540,7 @@ static void spectral_snapshot(sdr_spectral_t *sp)
 	if (sp->_noise_cnt > 0) {
 		double avg_noise = sp->_noise_acc / sp->_noise_cnt;
 		sp->noise_floor_dbfs = (avg_noise > 1e-30)
-			? 10.0 * log10(avg_noise) + fft_norm : -120.0;
+			? 10.0 * log10(avg_noise) : -120.0;
 		sp->noise_floor_valid = 1;
 	}
 
@@ -555,7 +549,7 @@ static void spectral_snapshot(sdr_spectral_t *sp)
 		if (sp->_power_cnt[i] > 0) {
 			double avg_power = sp->_power_acc[i] / sp->_power_cnt[i];
 			sp->freq[i].power_dbfs = (avg_power > 1e-30)
-				? 10.0 * log10(avg_power) + fft_norm : -120.0;
+				? 10.0 * log10(avg_power) : -120.0;
 			sp->freq[i].valid = 1;
 		}
 	}

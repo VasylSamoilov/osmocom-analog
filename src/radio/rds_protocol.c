@@ -4775,16 +4775,10 @@ static void scan_measure(rds_server_t *srv, double center_hz, int sdr_rate, doub
 			double im = srv->scan_fft_q[wb];
 			power_sum += re * re + im * im;
 		}
-		int nbins = 2 * half_bins + 1;
-		/* Accumulate linear power for averaging — convert to dBFS only
-		 * at the end to avoid log-domain averaging errors.
-		 * Normalise by nbins to get mean power per bin, then apply the
-		 * FFT normalisation correction (20*log10(N) for a forward FFT
-		 * that divides by N).  N=4096 → +72.2 dB offset. */
-		double linear_power = power_sum / nbins;
-
-		/* Accumulate linear power for averaging across frames */
-		srv->scan_power_acc[idx] += linear_power;
+		/* The power inside the window, linear: 1.0 is a carrier of
+		 * amplitude 1.0 (0 dBFS). Averaged across frames, converted
+		 * to dBFS only at the end. */
+		srv->scan_power_acc[idx] += power_sum;
 		srv->scan_power_cnt[idx]++;
 
 		/* Mark as measured after enough frames */
@@ -4792,8 +4786,8 @@ static void scan_measure(rds_server_t *srv, double center_hz, int sdr_rate, doub
 			srv->scan_measured[idx] = 1;
 			srv->scan_points_done++;
 			double dbfs_now = (srv->scan_power_acc[idx] / srv->scan_power_cnt[idx] > 1e-30)
-				? (10.0 * log10(srv->scan_power_acc[idx] / srv->scan_power_cnt[idx]) + 20.0 * log10(SCAN_FFT_SIZE))
-				: (-120.0 + 20.0 * log10(SCAN_FFT_SIZE));
+				? 10.0 * log10(srv->scan_power_acc[idx] / srv->scan_power_cnt[idx])
+				: -120.0;
 			LOGP(DRADIO, LOGL_DEBUG,
 			     "XDR-GTK: Scan point %d kHz = %.1f dBFS (center=%.0f Hz)\n",
 			     freq_khz, dbfs_now, center_hz);
@@ -4810,11 +4804,9 @@ static void scan_report(rds_server_t *srv)
 	for (int i = 0; i < npts; i++) {
 		if (srv->scan_measured[i] && srv->scan_power_cnt[i] > 0) {
 			double avg_linear = srv->scan_power_acc[i] / srv->scan_power_cnt[i];
-			dbfs_vals[i] = (avg_linear > 1e-30)
-				? (10.0 * log10(avg_linear) + 20.0 * log10(SCAN_FFT_SIZE))
-				: (-120.0 + 20.0 * log10(SCAN_FFT_SIZE));
+			dbfs_vals[i] = (avg_linear > 1e-30) ? 10.0 * log10(avg_linear) : -120.0;
 		} else {
-			dbfs_vals[i] = -120.0 + 20.0 * log10(SCAN_FFT_SIZE);
+			dbfs_vals[i] = -120.0;
 		}
 	}
 

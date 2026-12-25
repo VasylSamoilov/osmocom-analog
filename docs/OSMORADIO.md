@@ -221,6 +221,26 @@ Measured:
 | Closing in a 30 dB/s fade | 540 ms |
 | Real airband recording (sigidwiki AM IQ, 64 kS/s, 8-bit) | carrier-to-noise 40–45 dB; its 2.5 s carrier gap silent (full scale before); clipped samples 0 (868 before); the start no longer full scale |
 
+## Received level
+
+Levels in dBFS count from a carrier that fills the IQ samples (amplitude 1.0):
+it reads 0 dBFS. The receiver measures a station in two ways:
+
+- **In its spectrum** (broadcast FM, the station's IQ rate 240 kS/s): the
+  power inside ±20 kHz around the station. White noise reads its power in
+  these 40 kHz: noise of −40 dBFS over 480 kS/s reads −50.8 dBFS. The noise
+  floor is the lowest such 40 kHz beside the station (steps of 100 kHz), so
+  it may lie on the slope of the station's channel filter.
+- **Over its whole band** (the IQ samples after the channel filter).
+
+| Where | What it shows |
+|---|---|
+| rigctl `l STRENGTH` | dBFS: the power in the spectrum's 40 kHz; in AM (IQ rate 15 kS/s, no spectrum) the power of the whole band |
+| rigctl `\get_dcd` | 1 while `l STRENGTH` is above `L SQL` (dBFS, −150 at the start) |
+| control socket `sdr/rx/ch<n>/receiver` | `level`: the power of the whole band (dBFS); `snr`: the station above the noise floor (dB) |
+| XDR-GTK signal (`S`) | FM: an estimate in dBf from the whole band's power and the carrier to noise ratio, not from the spectrum |
+| XDR-GTK scan (`U`) | per point: the power in 40 kHz above the lowest point within ±1 MHz (dB) |
+
 ## Audio levels
 
 `--audio-level auto | two-way | full-scale` (default auto).

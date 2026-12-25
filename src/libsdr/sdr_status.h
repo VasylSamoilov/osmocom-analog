@@ -74,7 +74,7 @@ typedef struct sdr_tx_status {
 /* Per-frequency spectral measurement result */
 typedef struct sdr_spectral_freq {
 	double		frequency;	/* registered frequency in Hz */
-	double		power_dbfs;	/* signal power in dBFS (±20 kHz window) */
+	double		power_dbfs;	/* power inside the ±20 kHz window (dBFS) */
 	int		valid;		/* set after first measurement */
 } sdr_spectral_freq_t;
 
@@ -89,7 +89,7 @@ typedef struct sdr_spectral {
 	sdr_spectral_freq_t freq[SDR_SPECTRAL_MAX_FREQ];
 	int		num_freq;
 
-	/* Global noise floor (from off-signal bins) */
+	/* Global noise floor: the lowest power inside a ±20 kHz window beside the centre (dBFS) */
 	double		noise_floor_dbfs;
 	int		noise_floor_valid;
 
@@ -271,6 +271,10 @@ const sdr_status_t *sdr_status_get(void);
  *
  * Configure once at startup, then feed IQ samples continuously.
  * Results are updated on each snapshot interval.
+ *
+ * Levels are in dBFS: 0 dBFS is a complex carrier of amplitude 1.0. A level
+ * is the power inside a window of ±20 kHz (40 kHz), so white noise of the
+ * power P over the whole sample rate reads P + 10 log10(40 kHz / rate).
  */
 
 /* Configure spectral measurement.
@@ -301,8 +305,8 @@ void sdr_spectral_clear_freq(void);
 void sdr_spectral_feed_iq(const float *iq_buf, int count);
 
 /* Query results (valid after snapshot) */
-double sdr_spectral_get_noise_floor(void);	/* global noise floor in dBFS */
-double sdr_spectral_get_power(int idx);		/* power at registered freq in dBFS */
+double sdr_spectral_get_noise_floor(void);	/* noise floor in 40 kHz (dBFS) */
+double sdr_spectral_get_power(int idx);		/* power in 40 kHz at registered freq (dBFS) */
 double sdr_spectral_get_snr(int idx);		/* SNR at registered freq in dB */
 int    sdr_spectral_is_valid(void);		/* 1 if measurements available */
 
