@@ -4372,6 +4372,19 @@ static uint64_t encode_fvc_word1(amps_t *amps)
 	return word;
 }
 
+/* The words that carry the elements of a Charging Rate Indication: 4 digits each, 6 digits a word */
+static int fvc_cri_words(int elements)
+{
+	return (elements * 4 + 5) / 6;
+}
+
+/* The words that carry the rows of a Total Charging Information: rows 1 and 2 in the first,
+ * row 3 and half of row 4 in the second, the rest of row 4 in the third */
+static int fvc_tci_words(int rows)
+{
+	return (rows <= 2) ? 1 : rows - 1;
+}
+
 /* word 2 of an Alert With Info: how many words follow and what they are */
 static uint64_t encode_fvc_alert_info(amps_t *amps)
 {
@@ -4387,13 +4400,13 @@ static uint64_t encode_fvc_alert_info(amps_t *amps)
 			amps->tx_fvc_send = 0;
 	} else if (amps->tx_fvc_ordq == 1) {
 		/* ORDQ=1: CRI (Charging Rate Indication) */
-		rl_w = (amps->tx_fvc_cri_elements + 1) / 2 + 1; /* CRI words needed */
+		rl_w = fvc_cri_words(amps->tx_fvc_cri_elements);
 		word = amps_encode_word2_alert_with_info_cri(rl_w, amps->tx_fvc_callerid_signal);
 		if (amps->tx_fvc_cri_elements == 0)
 			amps->tx_fvc_send = 0;
 	} else if (amps->tx_fvc_ordq == 2) {
 		/* ORDQ=2: TCI (Total Charging Information) */
-		rl_w = (amps->tx_fvc_tci_rows + 1) / 2 + 1; /* TCI words needed */
+		rl_w = fvc_tci_words(amps->tx_fvc_tci_rows);
 		word = amps_encode_word2_alert_with_info_tci(rl_w, amps->tx_fvc_callerid_signal);
 		if (amps->tx_fvc_tci_rows == 0)
 			amps->tx_fvc_send = 0;
@@ -4417,13 +4430,13 @@ static uint64_t encode_fvc_flash_info(amps_t *amps)
 			amps->tx_fvc_send = 0;
 	} else if (amps->tx_fvc_ordq == 1) {
 		/* ORDQ=1: CRI (Charging Rate Indication) */
-		rl_w = (amps->tx_fvc_cri_elements + 1) / 2 + 1;
+		rl_w = fvc_cri_words(amps->tx_fvc_cri_elements);
 		word = amps_encode_word2_flash_with_info_cri(rl_w);
 		if (amps->tx_fvc_cri_elements == 0)
 			amps->tx_fvc_send = 0;
 	} else if (amps->tx_fvc_ordq == 2) {
 		/* ORDQ=2: TCI (Total Charging Information) */
-		rl_w = (amps->tx_fvc_tci_rows + 1) / 2 + 1;
+		rl_w = fvc_tci_words(amps->tx_fvc_tci_rows);
 		word = amps_encode_word2_flash_with_info_tci(rl_w);
 		if (amps->tx_fvc_tci_rows == 0)
 			amps->tx_fvc_send = 0;
@@ -4464,42 +4477,32 @@ static uint64_t encode_fvc_cri(amps_t *amps)
 	case 0: /* Word 3: E1 and E2 partial */
 		word = amps_encode_word3_cri(cri[3], cri[2], cri[1], cri[0],
 		                              cri[7], cri[6]);
-		if (amps->tx_fvc_cri_elements <= 2)
-			amps->tx_fvc_send = 0;
 		break;
 	case 1: /* Word 4: E2 partial and E3 */
 		word = amps_encode_word4_cri(cri[5], cri[4], cri[11], cri[10],
 		                              cri[9], cri[8]);
-		if (amps->tx_fvc_cri_elements <= 4)
-			amps->tx_fvc_send = 0;
 		break;
 	case 2: /* Word 5: E4 and E5 partial */
 		word = amps_encode_word5_cri(cri[15], cri[14], cri[13], cri[12],
 		                              cri[19], cri[18]);
-		if (amps->tx_fvc_cri_elements <= 6)
-			amps->tx_fvc_send = 0;
 		break;
 	case 3: /* Word 6: E5 partial and E6 */
 		word = amps_encode_word6_cri(cri[17], cri[16], cri[23], cri[22],
 		                              cri[21], cri[20]);
-		if (amps->tx_fvc_cri_elements <= 6)
-			amps->tx_fvc_send = 0;
 		break;
 	case 4: /* Word 7: E7 and E8 partial */
 		word = amps_encode_word7_cri(cri[27], cri[26], cri[25], cri[24],
 		                              cri[31], cri[30]);
-		if (amps->tx_fvc_cri_elements <= 8)
-			amps->tx_fvc_send = 0;
 		break;
 	case 5: /* Word 8: E8 partial */
 		word = amps_encode_word8_cri(cri[29], cri[28]);
-		amps->tx_fvc_send = 0;
 		break;
 	default:
-		amps->tx_fvc_send = 0;
 		word = 0;
 		break;
 	}
+	if (cri_word + 1 >= fvc_cri_words(amps->tx_fvc_cri_elements))
+		amps->tx_fvc_send = 0;
 
 	return word;
 }
@@ -4518,24 +4521,20 @@ static uint64_t encode_fvc_tci(amps_t *amps)
 		tci1 = ((tci[0] & 0x0F) << 3) | ((tci[1] & 0x0E) >> 1);
 		tci5 = (tci[1] & 0x01);
 		word = amps_encode_word3_tci(tci1, tci5, tci[7], tci[6], tci[5], tci[4]);
-		if (amps->tx_fvc_tci_rows <= 2)
-			amps->tx_fvc_send = 0;
 		break;
 	case 1: /* Word 4: Row 3 and Row 4 partial */
 		word = amps_encode_word4_tci(tci[11], tci[10], tci[9], tci[8],
 		                              tci[15], tci[14]);
-		if (amps->tx_fvc_tci_rows <= 4)
-			amps->tx_fvc_send = 0;
 		break;
 	case 2: /* Word 5: Row 4 partial */
 		word = amps_encode_word5_tci(tci[13], tci[12]);
-		amps->tx_fvc_send = 0;
 		break;
 	default:
-		amps->tx_fvc_send = 0;
 		word = 0;
 		break;
 	}
+	if (tci_word + 1 >= fvc_tci_words(amps->tx_fvc_tci_rows))
+		amps->tx_fvc_send = 0;
 
 	return word;
 }
