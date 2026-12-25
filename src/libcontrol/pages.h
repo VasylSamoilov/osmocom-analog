@@ -38,6 +38,7 @@ typedef struct page_info {
 	double	due_at;			/* the moment it may be sent, s since 1970 as get_time(); 0: at once */
 	double	due;			/* a system that counts its own time (counts_due): s until it may be sent, 0: at once */
 	double	queued_at;		/* the moment it was given, filled in by pages.c */
+	const char *text;		/* filled in by pages.c, NULL: none */
 } page_info_t;
 
 /* Part of the program's message, all fields zero at first */
@@ -48,6 +49,7 @@ typedef struct page {
 	void			*msg;
 	double			queued_at;	/* s since 1970 */
 	double			due_at;		/* the last moment the system gave, 0: none */
+	char			*text;		/* UTF-8, NULL: none or not known */
 	control_component_t	c;
 	char			path[56];
 } page_t;
@@ -82,7 +84,9 @@ typedef struct pages {
 /* All of these run in the main loop. Without pages_open() messages only get their number. */
 int pages_open(const char *network, const pages_ops_t *ops);
 int pages_add(page_t *page, void *msg);		/* returns the number of the message */
-/* The message is now another structure: it keeps its number and time */
+/* The text of a message that was added, UTF-8 as it was given; len: its bytes, -1: all. It is copied, up to a NUL. */
+void pages_text(page_t *page, const char *text, int len);
+/* The message is now another structure: it keeps its number, time and text */
 void pages_move(page_t *to, page_t *from, void *msg);
 void pages_sent(page_t *page);			/* one transmission is done */
 void pages_remove(page_t *page);

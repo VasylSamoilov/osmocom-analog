@@ -160,12 +160,14 @@ int main(void)
 	frame(1);
 	check(n && flex.msg_list->total_fragments == 2 && is(n, "state", "\"sending\"") && is(n, "sent", "0"), "one of two frames keeps its number");
 	check(strstr(cancel(n), "EBUSY") != NULL, "it is not cancelled between them");
+	snprintf(args, sizeof(args), "{\"op\":\"get\",\"addr\":\"flex/queue/%d.text\"}", n);
+	check(strstr(ask(args), text) != NULL, "nor loses its text");
 	frame(1);
 	check(is(n, "state", "\"waiting\"") && is(n, "sent", "1") && is(n, "due", "18.75") && is(0, "sent_count", "4"), "sent once");
 	check(strstr(cancel(n), "\"ok\":true") && !flex.msg_list && is(0, "waiting", "0"), "then it is");
 
 	n = page("\"to\":\"1234567 1234569\",\"text\":\"group\"");
-	check(n && is(n, "to", "\"tempgroup of 2\"") && is(0, "waiting", "1"), "a group is one message");
+	check(n && is(n, "to", "\"tempgroup of 2\"") && is(n, "text", "\"group\"") && is(0, "waiting", "1"), "a group is one message");
 	check(strstr(cancel(n), "EBUSY") != NULL, "that is not cancelled");
 	for (i = 0; i < 20 && flex.msg_list; i++)
 		frame(1);

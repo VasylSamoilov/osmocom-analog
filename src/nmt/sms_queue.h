@@ -35,7 +35,7 @@ typedef struct nmt_sms {
 /* Take a message: at least one try, and then again until it is older than keep (s).
  * With keep 0 it is refused if the first try is not possible now.
  * The number of the message, or -errno with the reason in why */
-int nmt_sms_add(const char *to, const char *from, enum number_type from_type, const char *text, int len,
+int nmt_sms_add(const char *to, const char *from, enum number_type from_type, const char *text, int len, const char *shown,
 		double keep, double interval, char *why, size_t size);
 /* The codes of a text in UTF-8 and <0xNN>: their number. A character without a code is '?' and logged,
  * or with strict refused: -EINVAL with the reason in why */

@@ -288,7 +288,7 @@ static void test_queue(void)
 
 	CHECK(strstr(send_sms("\"to\":\"5123456\",\"from\":\"767\",\"text\":\"one [1]\",\"interval\":60"), "\"msg\":2"), "a message is taken");
 	CHECK(strstr(send_sms("\"to\":\"5123456\",\"text\":\"two\""), "\"msg\":3") && is("nmt/sms/queue.waiting", "2")
-	   && is("nmt/sms/queue/2.state", "\"sending\"") && is("nmt/sms/queue/3.state", "\"waiting\""), "a second one waits for the first");
+	   && is("nmt/sms/queue/2.text", "\"one [1]\"") && is("nmt/sms/queue/2.state", "\"sending\"") && is("nmt/sms/queue/3.state", "\"waiting\""), "a second one waits for the first");
 	CHECK(strstr(ask("{\"op\":\"do\",\"addr\":\"nmt/sms/queue/2.cancel\"}"), "EBUSY"), "while the MS is paged it cannot be cancelled");
 	trans = get_transaction_list();
 	CHECK(trans && trans->sms && trans->sms->len == 9 && !memcmp(trans->sms->text, "one \x1b<1\x1b>", 9), "its codes");

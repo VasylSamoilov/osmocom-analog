@@ -4084,7 +4084,7 @@ inval:
 	printf("SMS sending '%s' -> '%s': %s\n", caller_id, number, message);
 
 	msg_len = nmt_sms_encode(message, msg_bytes, sizeof(msg_bytes), 0, why, sizeof(why));
-	if (nmt_sms_add(number, caller_id, caller_type, msg_bytes, msg_len, 0.0, NMT_SMS_INTERVAL, why, sizeof(why)) < 0)
+	if (nmt_sms_add(number, caller_id, caller_type, msg_bytes, msg_len, message, 0.0, NMT_SMS_INTERVAL, why, sizeof(why)) < 0)
 		LOGP(DNMT, LOGL_NOTICE, "SMS delivery failed: %s\n", why);
 }
 

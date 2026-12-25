@@ -3133,6 +3133,7 @@ typedef struct rds_page {
 	uint32_t	address;	/* 0-999999 */
 	enum rds_paging_msg_type type;	/* NUM10 and NUM18: by the number of digits */
 	const char	*text;		/* digits, or characters in the code of the pager; not used with TONE */
+	const char	*shown;		/* the text in UTF-8 for the control socket, NULL: text read with table E.1 */
 	int		sends;		/* transmissions, 1-15 */
 	double		interval;	/* s between them */
 	uint8_t		tonetype;	/* 0-7 */

@@ -1665,6 +1665,7 @@ int rds_tx_app_page(rds_tx_app_t *app, const rds_page_t *page, char *why, size_t
 	uint8_t opc = page->opc;
 	rds_paging_queue_t *q = &app->paging_queue;
 	rds_paging_msg_t *msg;
+	char shown[RDS_PAGING_DISP_SIZE];
 	int rc = 0, intl, groups;
 
 	if (!app->enc) {
@@ -1792,6 +1793,14 @@ int rds_tx_app_page(rds_tx_app_t *app, const rds_page_t *page, char *why, size_t
 	msg->app = app;
 	msg->priority = page->priority;
 	rc = pages_queue_add(&app->pages, &msg->page, msg);
+	if (page->shown) {
+		pages_text(&msg->page, page->shown, -1);
+	} else if (type == RDS_PAGING_ALPHA) {
+		rds_text_to_display((const uint8_t *)text, len, shown, sizeof(shown));
+		pages_text(&msg->page, shown, -1);
+	} else {
+		pages_text(&msg->page, text, len);
+	}
 	rds_paging_enqueue(q, msg);
 	rds_enc_paging_kick(app->enc);
 	return rc;

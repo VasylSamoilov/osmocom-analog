@@ -828,6 +828,7 @@ int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length,
 	}
 
 	msg = pocsag_msg_create(pocsag, 0, ric, function, type, message, length, speed, polarity, page->priority);
+	pages_text(&msg->page, text, text_length);
 	msg->retransmit_max = page->repeat;
 	msg->retransmit_interval = page->interval;
 	msg->send_delay = page->delay;

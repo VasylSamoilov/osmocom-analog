@@ -91,7 +91,7 @@ int main(void)
 	check(strstr(page("\"to\":\"12\""), "EINVAL") && strstr(page("\"to\":\"100025/1\""), "illegal GSC code"), "addresses that do not exist");
 	check(strstr(page("\"to\":\"123456\",\"text\":\"Gr\303\274n\""), "no code in codepage") != NULL, "a character that the codepage does not have");
 	check(strstr(page("\"to\":\"123456\",\"type\":\"voice\",\"text\":\"/nonexistent\""), "EINVAL") != NULL, "a voice message without its file");
-	check(is(".waiting", "3") && is("/1.to", "\"123456/2\"") && is("/2.to", "\"123456/3\""), "three in the queue");
+	check(is(".waiting", "3") && is("/1.to", "\"123456/2\"") && is("/1.text", "\"Hello\"") && is("/3.text", "null") && is("/2.to", "\"123456/3\""), "three in the queue");
 
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"golay/queue/3.cancel\"}"), "\"ok\":true") && gsc.normal_count == 1 && gsc.priority_count == 1, "one is cancelled");
 	get_bit(&gsc);

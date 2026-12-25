@@ -3565,6 +3565,7 @@ int golay_page(const char *address, enum gsc_msg_type type, const char *text, in
 	msg->priority = priority;
 	msg->polarity = polarity;
 	scheduler_enqueue(gsc, msg);
+	pages_text(&msg->page, text, -1);
 	LOGP(DGOLAY, LOGL_INFO, "Message %d queued for '%s' (priority=%d, polarity=%.1f, type=%d).\n",
 	     msg->page.id, address, priority, polarity, type);
 	return msg->page.id;

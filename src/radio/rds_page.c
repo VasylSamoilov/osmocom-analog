@@ -289,7 +289,7 @@ int rds_page_run(rds_tx_app_t *app, const void *args, json_out_t *result, char *
 	const rds_page_args_t *a = args;
 	char text[RDS_PAGING_MSG_MAX + 2];
 	rds_page_t page = {
-		.type = page_type_values[a->type], .text = text, .sends = a->repeat + 1, .interval = a->interval,
+		.type = page_type_values[a->type], .text = text, .shown = a->text, .sends = a->repeat + 1, .interval = a->interval,
 		.tonetype = a->tonetype, .ni = a->ni, .country_code = a->cc, .opc = a->opc,
 		.priority = (a->priority == PAGE_PRIORITY_HIGH),
 	};

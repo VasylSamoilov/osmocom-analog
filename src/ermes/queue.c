@@ -526,6 +526,7 @@ static void append(ermes_queue_t *queue, ermes_msg_t *m)
 	ermes_msg_t **mp;
 
 	m->id = pages_add(&m->entry, m);
+	pages_text(&m->entry, m->text, -1);
 	for (mp = &queue->head; *mp; mp = &(*mp)->next)
 		;
 	*mp = m;

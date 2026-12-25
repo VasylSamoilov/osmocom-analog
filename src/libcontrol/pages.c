@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include <strings.h>
 #include <errno.h>
@@ -23,6 +24,7 @@ static const char *const states[] = { "waiting", "sending", "waiting_for_carrier
 #define PAGE_FIELDS \
 	{ .name = "to", .type = CONTROL_STRING, .offset = offsetof(page_info_t, address), .help = "the pager" }, \
 	FIELD(page_info_t, type, CONTROL_STRING, NULL, NULL), \
+	FIELD(page_info_t, text, CONTROL_TEXT, NULL, "as it was given, unknown: it has none"), \
 	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(page_info_t, state), .choices = states }, \
 	FIELD(page_info_t, sent, CONTROL_INT, NULL, "transmissions done"), \
 	FIELD(page_info_t, repeat, CONTROL_INT, NULL, "transmissions planned after the first one")
@@ -55,6 +57,7 @@ static void page_get_status(void *obj, void *status)
 		page->due_at = info->due_at;
 	info->due_at = (page->due_at > 0.0) ? page->due_at : NAN;
 	info->queued_at = page->queued_at;
+	info->text = page->text;
 }
 
 static int run_cancel(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
@@ -243,6 +246,18 @@ int pages_add(page_t *page, void *msg)
 	return pages_queue_add(&network_queue, page, msg);
 }
 
+void pages_text(page_t *page, const char *text, int len)
+{
+	if (!page->id || !page->in->ops || !text)
+		return;
+	free(page->text);
+	page->text = (len < 0) ? strdup(text) : strndup(text, len);
+	if (page->text && !page->text[0]) {
+		free(page->text);
+		page->text = NULL;
+	}
+}
+
 void pages_move(page_t *to, page_t *from, void *msg)
 {
 	if (!from->id)
@@ -253,6 +268,8 @@ void pages_move(page_t *to, page_t *from, void *msg)
 	to->queued_at = from->queued_at;
 	to->due_at = from->due_at;
 	to->msg = msg;
+	to->text = from->text;
+	from->text = NULL;
 	from->id = 0;
 	offer(to);
 }
@@ -280,6 +297,8 @@ void pages_remove(page_t *page)
 	if (!page->id)
 		return;
 	withdraw(page);
+	free(page->text);
+	page->text = NULL;
 	page->id = 0;
 	page->in->waiting--;
 }

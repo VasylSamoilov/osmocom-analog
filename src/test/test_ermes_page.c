@@ -106,6 +106,7 @@ int main(void)
 	check(strstr(page("\"to\":\"100\",\"text\":\"Hello\""), "\"result\":{\"msg\":1}") != NULL, "a message is taken");
 	m = ermes_queue.head;
 	check(m && m->page.local_address == 100 && m->page.category == ERMES_CAT_ALPHA && !strcmp(m->text, "Hello"), "one with a text is alphanumeric");
+	check(is("/1.text", "\"Hello\""), "its text in the queue");
 	check(strstr(page("\"to\":\"200\",\"type\":\"numeric\",\"text\":\"12\",\"priority\":\"high\",\"repeat\":2,\"interval\":30,\"alert\":3,\"urgent\":true"), "\"msg\":2") != NULL, "one with everything");
 	m = m->next;
 	check(strstr(ask("{\"op\":\"list\",\"addr\":\"ermes\"}"), "\"choices\":[\"default\",\"low\",\"normal\",\"high\"]") != NULL, "the words of the priority");

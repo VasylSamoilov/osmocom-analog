@@ -128,7 +128,7 @@ int main(void)
 	check(strstr(page("\"to\":\"200\",\"text\":\"Gr\303\274n\""), "no code in codepage") != NULL, "a character that the codepage does not have");
 	check(strstr(page("\"to\":\"200\",\"text\":\"12x\",\"type\":\"numeric\""), "EINVAL") != NULL, "letters in a numeric message");
 	check(is(".waiting", "2") && is(".taken", "2"), "two in the queue");
-	check(is("/1.to", "\"1234567B\"") && is("/1.type", "\"alpha\"") && is("/1.state", "\"waiting\"") && is("/1.due_at", "null"), "the first one waits");
+	check(is("/1.to", "\"1234567B\"") && is("/1.type", "\"alpha\"") && is("/1.text", "\"Two\\u000alines, \\\"quoted\\\"\"") && is("/2.text", "\"Gr\303\274\303\237e\"") && is("/1.state", "\"waiting\"") && is("/1.due_at", "null"), "the first one waits");
 	check(strstr(ask("{\"op\":\"list\",\"addr\":\"pocsag/queue/1\"}"), "\"choices\":[\"waiting\",\"sending\",\"waiting_for_carrier\"]") != NULL, "the states are single words");
 	check(fabs(moment("/1.queued_at")) < 3.0 && fabs(moment("/2.due_at") - 3600.0) < 3.0, "the moments: when it was given, when it may be sent");
 	check(strstr(ask("{\"op\":\"list\",\"addr\":\"pocsag/queue/2\"}"), "{\"name\":\"due_at\",\"type\":\"time\"") && !strstr(answer, "\"name\":\"due\"")
@@ -174,7 +174,7 @@ int main(void)
 		ask("{\"op\":\"subscribe\",\"addr\":\"pocsag/queue\",\"every\":1000}");
 		got = page("\"to\":\"203\",\"text\":\"x\",\"repeat\":1,\"interval\":60");
 		added = strstr(got, "{\"event\":\"added\",\"addr\":\"pocsag/queue/5\",");
-		check(strstr(got, "\"result\":{\"msg\":5}}\n") && added > got && strstr(added, "\"state\":\"waiting\",\"sent\":0,\"repeat\":1,")
+		check(strstr(got, "\"result\":{\"msg\":5}}\n") && added > got && strstr(added, "\"text\":\"x\",\"state\":\"waiting\",\"sent\":0,\"repeat\":1,")
 		   && strstr(added, "\"kind\":\"message\"") && !strstr(added + 2, "\"event\""), "a message is taken: the answer, then one added with its kind and values");
 		check(strstr(ask("{\"op\":\"hello\"}"), "\"root\":\"pocsag\",\"kind\":\"pager\",\"has\":[\"queue\"],") && strstr(answer, "\"messages\":1000}"), "hello: a pager with a queue and its size");
 		for (i = 0; i < 1000 && !pocsag.current_msg; i++)

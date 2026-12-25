@@ -108,7 +108,7 @@ static void timeout(void *data)
 		again(sms, (rc == -CAUSE_BUSY) ? BUSY_INTERVAL : sms->interval);
 }
 
-int nmt_sms_add(const char *to, const char *from, enum number_type from_type, const char *text, int len,
+int nmt_sms_add(const char *to, const char *from, enum number_type from_type, const char *text, int len, const char *shown,
 		double keep, double interval, char *why, size_t size)
 {
 	nmt_sms_t *sms, **link;
@@ -152,6 +152,7 @@ int nmt_sms_add(const char *to, const char *from, enum number_type from_type, co
 		return (rc == -CAUSE_BUSY) ? -EBUSY : -EAGAIN;
 	}
 	pages_queue_add(&queue, &sms->page, sms);
+	pages_text(&sms->page, shown, -1);
 	i = sms->page.id;
 	if (rc < 0)
 		again(sms, (rc == -CAUSE_BUSY) ? BUSY_INTERVAL : interval);
@@ -297,7 +298,7 @@ static int run_send(void __attribute__((unused)) *obj, const void *args, json_ou
 	rc = nmt_sms_encode(a->text, text, sizeof(text), 1, why, len);
 	if (rc < 0)
 		return rc;
-	rc = nmt_sms_add(a->to, a->from, a->from[0] ? from_type_values[a->from_type] : TYPE_NOTAVAIL, text, rc, a->keep, a->interval, why, len);
+	rc = nmt_sms_add(a->to, a->from, a->from[0] ? from_type_values[a->from_type] : TYPE_NOTAVAIL, text, rc, a->text, a->keep, a->interval, why, len);
 	if (rc < 0)
 		return rc;
 	json_integer(result, "msg", rc);
