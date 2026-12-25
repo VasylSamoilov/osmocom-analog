@@ -3827,12 +3827,132 @@ void sdr_set_channel_tap(void (*tap)(int channel, const float *iq, int num))
 	channel_tap = tap;
 }
 
+/* The channels of a read: each one from the SDR rate IQ (or the engine's rows), demodulated, its levels measured.
+ * Returns the samples per channel */
+static int sdr_read_channels(sdr_t *sdr, sample_t **samples, int num, int channels, double *rf_level_db, float *lin, int take, int all_in)
+{
+	int count = 0, c, s;
+
+	int rows = 0;
+
+	/* engine mode: the rows the device RX thread made, all channels */
+	if (sdr->use_engine) {
+		double now = get_time();
+
+		rows = sdr_port_read(sdr->port, sdr->eng_i, sdr->eng_q, num);
+		if (all_in && rows < num)
+			rx_file_drained = 1;
+		/* the engine's faults, once a second when they change */
+		if (now - sdr->eng_report >= 1.0) {
+			long missing = sdr->port->view->tx_missing, dropped = sdr->port->view->rx_dropped;
+
+			if (missing != sdr->eng_missing || dropped != sdr->eng_dropped)
+				LOGP(DSDR, LOGL_ERROR, "Filter bank engine: TX rows missing %ld, RX rows dropped %ld in the last %.1f s (total %ld / %ld)\n",
+				     missing - sdr->eng_missing, dropped - sdr->eng_dropped, now - sdr->eng_report, missing, dropped);
+			sdr->eng_missing = missing;
+			sdr->eng_dropped = dropped;
+			sdr->eng_report = now;
+		}
+	}
+	for (c = 0; c < channels; c++) {
+		sdr_chan_t *ch = &sdr->chan[c];
+		int n;
+
+		if (sdr->use_engine) {
+			n = rows;
+			memcpy(sdr->ch_i, sdr->eng_i[c], n * sizeof(*sdr->ch_i));
+			memcpy(sdr->ch_q, sdr->eng_q[c], n * sizeof(*sdr->ch_q));
+		} else
+			n = channelizer_rx_process(&ch->rx_ch, lin, take, num, sdr->ch_i, sdr->ch_q);
+		if (c == 0)
+			count = n;
+		else if (n != count)
+			LOGP(DSDR, LOGL_ERROR, "RX channelizers out of step (%d / %d samples), please fix!\n", n, count);
+		for (s = 0; s < n; s++) {
+			sdr->modbuff[2 * s] = sdr->ch_i[s];
+			sdr->modbuff[2 * s + 1] = sdr->ch_q[s];
+		}
+		if (channel_tap)
+			channel_tap(c, sdr->modbuff, n);
+		if (rf_level_db)
+			rf_level_db[c] = NAN;
+		if (ch->am)
+			am_demodulate_complex(&ch->am_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q, sdr->modbuff_carrier);
+		else {
+			fm_demodulate_complex(&ch->fm_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q);
+			if (ch->rx_off_sum)
+				rx_off_feed(ch, samples[c], n);
+		}
+		sender_t *sender = get_sender_by_empfangsfrequenz(ch->rx_frequency);
+		if (!sender || !n)
+			continue;
+		double min, max, avg;
+		avg = 0.0;
+		for (s = 0; s < n; s++) {
+			/* average the square length of vector */
+			avg += sdr->modbuff_I[s] * sdr->modbuff_I[s] + sdr->modbuff_Q[s] * sdr->modbuff_Q[s];
+		}
+		avg = sqrt(avg / (double)n); /* RMS */
+		avg = log10(avg) * 20;
+		display_measurements_update(ch->dmp_rf_level, avg, 0.0);
+		if (rf_level_db)
+			rf_level_db[c] = avg;
+		if (!ch->am) {
+			min = 0.0;
+			max = 0.0;
+			avg = 0.0;
+			for (s = 0; s < n; s++) {
+				avg += samples[c][s];
+				if (s == 0 || samples[c][s] > max)
+					max = samples[c][s];
+				if (s == 0 || samples[c][s] < min)
+					min = samples[c][s];
+			}
+			avg /= (double)n;
+			display_measurements_update(ch->dmp_freq_offset, avg / 1000.0, 0.0);
+			/* use half min and max, because we want the deviation above/below (+-) center frequency. */
+			display_measurements_update(ch->dmp_deviation, min / 2.0 / 1000.0, max / 2.0 / 1000.0);
+			sdr_status_rx_chan_update(c, rf_level_db ? rf_level_db[c] : avg, avg, max - min, ch->rx_frequency);
+		}
+	}
+
+	return count;
+}
+
+/* A read without channels: the whole band as interleaved float. Returns the samples */
+static int sdr_read_band(sdr_t *sdr, sample_t **samples, int num, float *lin, int take)
+{
+	int count, s;
+
+	/* channels = 0: the whole band, interleaved float to the caller */
+	float *o = (float *)samples;
+
+	if (sdr->band_client) {
+		/* on the backend: the channel's rows */
+		count = sdr->port->n_rx ? sdr_port_read(sdr->port, sdr->eng_i, sdr->eng_q, num) : 0;
+		for (s = 0; s < count; s++) {
+			o[2 * s] = sdr->eng_i[0][s];
+			o[2 * s + 1] = sdr->eng_q[0][s];
+		}
+	} else if (sdr->band_rx_pass) {
+		/* in the caller's buffer already */
+		count = take;
+	} else {
+		count = channelizer_rx_process(&sdr->band_rx, lin, take, num, sdr->ch_i, sdr->ch_q);
+		for (s = 0; s < count; s++) {
+			o[2 * s] = sdr->ch_i[s];
+			o[2 * s + 1] = sdr->ch_q[s];
+		}
+	}
+
+	return count;
+}
+
 int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_level_db)
 {
 	sdr_t *sdr = (sdr_t *)inst;
 	float *lin = sdr->rx_lin;
 	int count = 0, avail, need, take, used = 0, out, all_in;
-	int c, s;
 
 	/* on a backend: once a second, is it still there? Gone: the program
 	 * ends (-EPERM: the sender loop quits) */
@@ -3912,111 +4032,10 @@ int sdr_read(void *inst, sample_t **samples, int num, int channels, double *rf_l
 	}
 	used = take;
 
-	if (channels) {
-		int rows = 0;
-
-		/* engine mode: the rows the device RX thread made, all channels */
-		if (sdr->use_engine) {
-			double now = get_time();
-
-			rows = sdr_port_read(sdr->port, sdr->eng_i, sdr->eng_q, num);
-			if (all_in && rows < num)
-				rx_file_drained = 1;
-			/* the engine's faults, once a second when they change */
-			if (now - sdr->eng_report >= 1.0) {
-				long missing = sdr->port->view->tx_missing, dropped = sdr->port->view->rx_dropped;
-
-				if (missing != sdr->eng_missing || dropped != sdr->eng_dropped)
-					LOGP(DSDR, LOGL_ERROR, "Filter bank engine: TX rows missing %ld, RX rows dropped %ld in the last %.1f s (total %ld / %ld)\n",
-					     missing - sdr->eng_missing, dropped - sdr->eng_dropped, now - sdr->eng_report, missing, dropped);
-				sdr->eng_missing = missing;
-				sdr->eng_dropped = dropped;
-				sdr->eng_report = now;
-			}
-		}
-		for (c = 0; c < channels; c++) {
-			sdr_chan_t *ch = &sdr->chan[c];
-			int n;
-
-			if (sdr->use_engine) {
-				n = rows;
-				memcpy(sdr->ch_i, sdr->eng_i[c], n * sizeof(*sdr->ch_i));
-				memcpy(sdr->ch_q, sdr->eng_q[c], n * sizeof(*sdr->ch_q));
-			} else
-				n = channelizer_rx_process(&ch->rx_ch, lin, take, num, sdr->ch_i, sdr->ch_q);
-			if (c == 0)
-				count = n;
-			else if (n != count)
-				LOGP(DSDR, LOGL_ERROR, "RX channelizers out of step (%d / %d samples), please fix!\n", n, count);
-			for (s = 0; s < n; s++) {
-				sdr->modbuff[2 * s] = sdr->ch_i[s];
-				sdr->modbuff[2 * s + 1] = sdr->ch_q[s];
-			}
-			if (channel_tap)
-				channel_tap(c, sdr->modbuff, n);
-			if (rf_level_db)
-				rf_level_db[c] = NAN;
-			if (ch->am)
-				am_demodulate_complex(&ch->am_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q, sdr->modbuff_carrier);
-			else {
-				fm_demodulate_complex(&ch->fm_demod, samples[c], n, sdr->modbuff, sdr->modbuff_I, sdr->modbuff_Q);
-				if (ch->rx_off_sum)
-					rx_off_feed(ch, samples[c], n);
-			}
-			sender_t *sender = get_sender_by_empfangsfrequenz(ch->rx_frequency);
-			if (!sender || !n)
-				continue;
-			double min, max, avg;
-			avg = 0.0;
-			for (s = 0; s < n; s++) {
-				/* average the square length of vector */
-				avg += sdr->modbuff_I[s] * sdr->modbuff_I[s] + sdr->modbuff_Q[s] * sdr->modbuff_Q[s];
-			}
-			avg = sqrt(avg / (double)n); /* RMS */
-			avg = log10(avg) * 20;
-			display_measurements_update(ch->dmp_rf_level, avg, 0.0);
-			if (rf_level_db)
-				rf_level_db[c] = avg;
-			if (!ch->am) {
-				min = 0.0;
-				max = 0.0;
-				avg = 0.0;
-				for (s = 0; s < n; s++) {
-					avg += samples[c][s];
-					if (s == 0 || samples[c][s] > max)
-						max = samples[c][s];
-					if (s == 0 || samples[c][s] < min)
-						min = samples[c][s];
-				}
-				avg /= (double)n;
-				display_measurements_update(ch->dmp_freq_offset, avg / 1000.0, 0.0);
-				/* use half min and max, because we want the deviation above/below (+-) center frequency. */
-				display_measurements_update(ch->dmp_deviation, min / 2.0 / 1000.0, max / 2.0 / 1000.0);
-				sdr_status_rx_chan_update(c, rf_level_db ? rf_level_db[c] : avg, avg, max - min, ch->rx_frequency);
-			}
-		}
-	} else {
-		/* channels = 0: the whole band, interleaved float to the caller */
-		float *o = (float *)samples;
-
-		if (sdr->band_client) {
-			/* on the backend: the channel's rows */
-			count = sdr->port->n_rx ? sdr_port_read(sdr->port, sdr->eng_i, sdr->eng_q, num) : 0;
-			for (s = 0; s < count; s++) {
-				o[2 * s] = sdr->eng_i[0][s];
-				o[2 * s + 1] = sdr->eng_q[0][s];
-			}
-		} else if (sdr->band_rx_pass) {
-			/* in the caller's buffer already */
-			count = take;
-		} else {
-			count = channelizer_rx_process(&sdr->band_rx, lin, take, num, sdr->ch_i, sdr->ch_q);
-			for (s = 0; s < count; s++) {
-				o[2 * s] = sdr->ch_i[s];
-				o[2 * s + 1] = sdr->ch_q[s];
-			}
-		}
-	}
+	if (channels)
+		count = sdr_read_channels(sdr, samples, num, channels, rf_level_db, lin, take, all_in);
+	else
+		count = sdr_read_band(sdr, samples, num, lin, take);
 
 	/* the ring advances by what the channelizers took */
 	sdr->thread_read.out = (sdr->thread_read.out + 2 * used) % sdr->thread_read.buffer_size;
