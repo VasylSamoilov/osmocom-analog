@@ -436,24 +436,9 @@ int main_mobile_number_ask(const char *number, const char *what)
 	return 0;
 }
 
-void main_mobile_print_help(const char *arg0, const char *ext_usage)
+/* Help text of the sound card options */
+static void print_help_sound(void)
 {
-	printf("Usage: %s -k <kanal/channel> %s[options] [station_id]\n", arg0, ext_usage);
-	printf("\nGlobal options:\n");
-	/*      -                                                                             - */
-	printf(" -h --help\n");
-	printf("        This help\n");
-	printf(" --config [~/]<path to config file>\n");
-	printf("        Give a config file to use. If it starts with '~/', path is at home dir.\n");
-	printf("        Each line in config file is one option, '-' or '--' must not be given!\n");
-	printf("        Default: '%s'\n", selected_config_file);
-	printf(" --no-config\n");
-	printf("        Even if a config file exists, don't use it.\n");
-	logging_print_help();
-	printf(" -k --kanal <channel>|list\n");
-	printf(" -k --channel <channel>|list\n");
-	printf("        Channel (German = Kanal) number of \"Sender\" (German = Transceiver)\n");
-	printf("        Use 'list' to show all channels. (Not supported by all applications.)\n");
 	printf(" -a --audio-device hw:<card>,<device>[/hw:<card>,<rec-device>]\n");
 	printf("        Sound card and device number (default = '%s')\n", dsp_device[0]);
 	printf("        You may specify a different recording device by using '/'.\n");
@@ -485,6 +470,11 @@ void main_mobile_print_help(const char *arg0, const char *ext_usage)
 	printf("    --tx-gain <dB>\n");
 	printf("        Raise/lower transmitters's RX level by given gain in dB.\n");
 	printf("        (Works with sound card only.)\n");
+}
+
+/* Help text of the call, console and control options */
+static void print_help_calls(void)
+{
 	printf(" -e --echo-test\n");
 	printf("        Use echo test, to send back audio from mobile phone's microphone to\n");
 	printf("        the speaker. (German: 'Blasprobe').\n");
@@ -528,6 +518,52 @@ void main_mobile_print_help(const char *arg0, const char *ext_usage)
 	printf("        Loopback test: 1 = internal | 2 = external | 3 = echo\n");
 	printf(" -r --realtime <prio>\n");
 	printf("        Set prio: 0 to disable, 99 for maximum (default = %d)\n", rt_prio);
+}
+
+/* Help text of the echo suppressor options */
+static void print_help_echo_suppressor(void)
+{
+	printf("    --echo-suppressor | --no-echo-suppressor\n");
+	printf("        Enable (default) or disable the echo suppressor: while the far end talks, the audio of the\n");
+	printf("        phone is attenuated, unless it is louder than an echo can be (the near end breaks in).\n");
+	printf("    --echo-threshold <dB>\n");
+	printf("        Set threshold for direction detection (default: %.1f dB).\n", echo_suppressor_config.threshold_db);
+	printf("    --echo-attenuation <dB>\n");
+	printf("        Set attenuation depth when suppressing (default: %.1f dB).\n", echo_suppressor_config.attenuation_db);
+	printf("    --echo-hangover <ms>\n");
+	printf("        Set hangover time to prevent rapid switching (default: %d ms).\n", echo_suppressor_config.hangover_ms);
+	printf("    --echo-double-talk <dB>\n");
+	printf("        The phone's side is speech, no echo, from so far below the other side; 0: never\n");
+	printf("        (default: %.1f dB).\n", echo_suppressor_config.doubletalk_threshold_db);
+	printf("    --echo-delay <ms>\n");
+	printf("        Set SDR roundtrip delay for echo detection (default: 160, max: %d).\n", ECHO_DELAY_MAX_MS);
+	printf("        Use this in SDR environments where echo arrives delayed.\n");
+	printf("        Typical values: 100-200ms for PlutoSDR, 50-100ms for LimeSDR.\n");
+	printf("        Without this option, the delay is measured during the call and used.\n");
+	printf("    --echo-stats\n");
+	printf("        Enable statistics logging for echo suppressor (debugging).\n");
+}
+
+void main_mobile_print_help(const char *arg0, const char *ext_usage)
+{
+	printf("Usage: %s -k <kanal/channel> %s[options] [station_id]\n", arg0, ext_usage);
+	printf("\nGlobal options:\n");
+	/*      -                                                                             - */
+	printf(" -h --help\n");
+	printf("        This help\n");
+	printf(" --config [~/]<path to config file>\n");
+	printf("        Give a config file to use. If it starts with '~/', path is at home dir.\n");
+	printf("        Each line in config file is one option, '-' or '--' must not be given!\n");
+	printf("        Default: '%s'\n", selected_config_file);
+	printf(" --no-config\n");
+	printf("        Even if a config file exists, don't use it.\n");
+	logging_print_help();
+	printf(" -k --kanal <channel>|list\n");
+	printf(" -k --channel <channel>|list\n");
+	printf("        Channel (German = Kanal) number of \"Sender\" (German = Transceiver)\n");
+	printf("        Use 'list' to show all channels. (Not supported by all applications.)\n");
+	print_help_sound();
+	print_help_calls();
 	printf("    --fast-math\n");
 	printf("        Use fast math approximation for slow CPU / ARM based systems.\n");
 	printf("    --write-rx-wave <file>\n");
@@ -554,25 +590,7 @@ void main_mobile_print_help(const char *arg0, const char *ext_usage)
 	printf("    --tone-timeout <seconds>\n");
 	printf("        But at most this long; tones sent by the network are waited for this long\n");
 	printf("        (default: %.0f).\n", call_tone_timeout);
-	printf("    --echo-suppressor | --no-echo-suppressor\n");
-	printf("        Enable (default) or disable the echo suppressor: while the far end talks, the audio of the\n");
-	printf("        phone is attenuated, unless it is louder than an echo can be (the near end breaks in).\n");
-	printf("    --echo-threshold <dB>\n");
-	printf("        Set threshold for direction detection (default: %.1f dB).\n", echo_suppressor_config.threshold_db);
-	printf("    --echo-attenuation <dB>\n");
-	printf("        Set attenuation depth when suppressing (default: %.1f dB).\n", echo_suppressor_config.attenuation_db);
-	printf("    --echo-hangover <ms>\n");
-	printf("        Set hangover time to prevent rapid switching (default: %d ms).\n", echo_suppressor_config.hangover_ms);
-	printf("    --echo-double-talk <dB>\n");
-	printf("        The phone's side is speech, no echo, from so far below the other side; 0: never\n");
-	printf("        (default: %.1f dB).\n", echo_suppressor_config.doubletalk_threshold_db);
-	printf("    --echo-delay <ms>\n");
-	printf("        Set SDR roundtrip delay for echo detection (default: 160, max: %d).\n", ECHO_DELAY_MAX_MS);
-	printf("        Use this in SDR environments where echo arrives delayed.\n");
-	printf("        Typical values: 100-200ms for PlutoSDR, 50-100ms for LimeSDR.\n");
-	printf("        Without this option, the delay is measured during the call and used.\n");
-	printf("    --echo-stats\n");
-	printf("        Enable statistics logging for echo suppressor (debugging).\n");
+	print_help_echo_suppressor();
 #ifdef HAVE_SDR
     if (allow_sdr) {
 	printf("    --limesdr\n");
