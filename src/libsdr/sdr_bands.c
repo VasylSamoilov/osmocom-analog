@@ -19,6 +19,7 @@
 #include <errno.h>
 #include <math.h>
 #include <time.h>
+#include <unistd.h>
 #include "sdr_bands.h"
 
 static double now(void)
@@ -148,6 +149,9 @@ int sdr_band_read(sdr_bands_t *b, int band, float *iq, int num)
 	}
 	if (!d->port->n_rx)
 		return 0;
+	/* an IQ file read fast: the whole block, not what the ring holds by now */
+	while (b->engine && sdr_ring_fill(&d->port->rx) < num && b->engine->rx_more)
+		usleep(100);
 	pi[0] = d->i;
 	pq[0] = d->q;
 	count = sdr_port_read(d->port, pi, pq, num);

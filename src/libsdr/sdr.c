@@ -3391,6 +3391,7 @@ static void *sdr_read_child(void *arg)
 		if (rx_driver == 8 && sdr_file_rx_ended() && !rx_file_all_in) {
 			__sync_synchronize();
 			rx_file_all_in = 1;
+			sdr->engine.rx_more = 0;
 		}
 
 		/* the host clock: the samples of this read (and those lost before it) */
@@ -3545,6 +3546,7 @@ int sdr_start(void *inst)
 		if (rx_driver != 0) {
 			sdr->thread_read.running = 1;
 			sdr->thread_read.exit = 0;
+			sdr->engine.rx_more = (rx_driver == 8 && sdr_file_fast());
 			rc = pthread_create(&tid, NULL, sdr_read_child, inst);
 			if (rc < 0) {
 				sdr->thread_read.running = 0;
@@ -4614,6 +4616,14 @@ int sdr_get_tosend(void *inst, int buffer_size)
 			LOGP(DSDR, LOGL_NOTICE, "TX pacing: device sample clock (send backpressure), ring target %d samples (%.1f ms)\n",
 			     buffer_size, 1000.0 * buffer_size / sdr->samplerate);
 			logged = 1;
+		}
+		/* an IQ file written fast: whole buffers, each after the TX thread has taken the last */
+		if (tx_driver == 8 && sdr_file_fast()) {
+			while (fill > 0 && !sdr->thread_write.exit && !sdr_file_tx_ended()) {
+				usleep(50);
+				__sync_synchronize();
+				fill = (sdr->thread_write.in - sdr->thread_write.out + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
+			}
 		}
 		/* the ring holds SDR rate samples */
 		count = buffer_size - (int)ceil(fill / 2 * ratio);
