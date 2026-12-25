@@ -964,6 +964,107 @@ static int scan_point_khz(const rds_server_t *srv, int point)
 	return srv->scan_first_khz + point * srv->scan_spacing_khz;
 }
 
+/* A receiver setting that is only passed on: acknowledged, and the callback told */
+static void xdr_cmd_setting(rds_server_t *srv, char c, const char *arg)
+{
+	if (*arg) {
+		int val = atoi(arg);
+		
+		/* During post-login sync window: client sends its saved settings,
+		 * but we want it to adopt our current state instead.
+		 * Echo back acknowledgment without acting on the command. */
+		if (srv->login_tune_grace_us && time_us() < srv->login_tune_grace_us) {
+			if (c == 'D' && srv->deemphasis >= 0) {
+				/* For de-emphasis, send our actual value */
+				LOGP(DRADIO, LOGL_INFO, "XDR-GTK: Ignoring %s, reply: %s\n",
+				     xdr_cmd_fmt(c, val, arg), xdr_cmd_fmt(c, srv->deemphasis, NULL));
+				tx_printf(srv, "D%d\n", srv->deemphasis);
+			} else {
+				/* Echo back same value to acknowledge */
+				LOGP(DRADIO, LOGL_INFO, "XDR-GTK: Ignoring %s, reply: %s\n",
+				     xdr_cmd_fmt(c, val, arg), xdr_cmd_fmt(c, val, arg));
+				if (c == 'G' && strlen(arg) == 2 && arg[0] >= '0' && arg[0] <= '1' && arg[1] >= '0' && arg[1] <= '1')
+					tx_printf(srv, "G%02d\n", val);
+				else if (c == 'G')
+					tx_printf(srv, "G%d\n", val);
+				else
+					tx_printf(srv, "%c%d\n", c, val);
+			}
+			return;
+		}
+		
+		/* Normal command processing */
+		LOGP(DRADIO, LOGL_INFO, "XDR-GTK: %s [not wired]\n", xdr_cmd_fmt(c, val, arg));
+		
+		/* Echo back in appropriate format */
+		if (c == 'G') {
+			if (strlen(arg) == 2 && arg[0] >= '0' && arg[0] <= '1' && arg[1] >= '0' && arg[1] <= '1')
+				tx_printf(srv, "G%02d\n", val);
+			else
+				tx_printf(srv, "G%d\n", val);
+		} else {
+			tx_printf(srv, "%c%d\n", c, val);
+		}
+		
+		/* Notify callback */
+		if (srv->setting_cb) {
+			char name[2] = { c, '\0' };
+			srv->setting_cb(name, val, srv->cb_arg);
+		}
+	}
+}
+
+/* A scan command: a parameter, or the start */
+static void xdr_cmd_scan(rds_server_t *srv, const char *arg)
+{
+	/* Spectral scan commands (XDR-GTK scan dialog):
+	 *   Sa<freq>   - scan start frequency (kHz)
+	 *   Sb<freq>   - scan stop frequency (kHz)
+	 *   Sc<step>   - scan step (kHz)
+	 *   Sf<filter> - filter index (XDR mode)
+	 *   Sw<bw>     - bandwidth (kHz)
+	 *   Sz<ant>    - antenna index
+	 *   S          - start single-pass scan
+	 *   Sm         - start continuous scan */
+	if (!*arg) {
+		scan_start(srv, 0);
+	} else if (*arg == 'm') {
+		scan_start(srv, 1);
+	} else {
+		/* Scan parameter subcommands */
+		int val = atoi(arg + 1);
+		switch (*arg) {
+		case 'a':
+			srv->scan_start_khz = val;
+			LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan start=%d kHz\n", val);
+			break;
+		case 'b':
+			srv->scan_stop_khz = val;
+			LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan stop=%d kHz\n", val);
+			break;
+		case 'c':
+			srv->scan_step_khz = val;
+			LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan step=%d kHz\n", val);
+			break;
+		case 'f':
+			srv->scan_filter = val;
+			LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan filter=%d\n", val);
+			break;
+		case 'w':
+			srv->scan_bw_khz = val;
+			LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan bw=%d kHz\n", val);
+			break;
+		case 'z':
+			srv->scan_antenna = val;
+			LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan antenna=%d\n", val);
+			break;
+		default:
+			LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Unknown scan param 'S%s'\n", arg);
+			break;
+		}
+	}
+}
+
 /* Process single XDR-GTK command line */
 static void xdr_process_cmd(rds_server_t *srv, const char *cmd, int len)
 {
@@ -1055,51 +1156,7 @@ static void xdr_process_cmd(rds_server_t *srv, const char *cmd, int len)
 	case 'Y':  /* Volume */
 	case 'Z':  /* Antenna */
 	case 'Q':  /* Squelch */
-		if (*arg) {
-			int val = atoi(arg);
-			
-			/* During post-login sync window: client sends its saved settings,
-			 * but we want it to adopt our current state instead.
-			 * Echo back acknowledgment without acting on the command. */
-			if (srv->login_tune_grace_us && time_us() < srv->login_tune_grace_us) {
-				if (c == 'D' && srv->deemphasis >= 0) {
-					/* For de-emphasis, send our actual value */
-					LOGP(DRADIO, LOGL_INFO, "XDR-GTK: Ignoring %s, reply: %s\n",
-					     xdr_cmd_fmt(c, val, arg), xdr_cmd_fmt(c, srv->deemphasis, NULL));
-					tx_printf(srv, "D%d\n", srv->deemphasis);
-				} else {
-					/* Echo back same value to acknowledge */
-					LOGP(DRADIO, LOGL_INFO, "XDR-GTK: Ignoring %s, reply: %s\n",
-					     xdr_cmd_fmt(c, val, arg), xdr_cmd_fmt(c, val, arg));
-					if (c == 'G' && strlen(arg) == 2 && arg[0] >= '0' && arg[0] <= '1' && arg[1] >= '0' && arg[1] <= '1')
-						tx_printf(srv, "G%02d\n", val);
-					else if (c == 'G')
-						tx_printf(srv, "G%d\n", val);
-					else
-						tx_printf(srv, "%c%d\n", c, val);
-				}
-				break;
-			}
-			
-			/* Normal command processing */
-			LOGP(DRADIO, LOGL_INFO, "XDR-GTK: %s [not wired]\n", xdr_cmd_fmt(c, val, arg));
-			
-			/* Echo back in appropriate format */
-			if (c == 'G') {
-				if (strlen(arg) == 2 && arg[0] >= '0' && arg[0] <= '1' && arg[1] >= '0' && arg[1] <= '1')
-					tx_printf(srv, "G%02d\n", val);
-				else
-					tx_printf(srv, "G%d\n", val);
-			} else {
-				tx_printf(srv, "%c%d\n", c, val);
-			}
-			
-			/* Notify callback */
-			if (srv->setting_cb) {
-				char name[2] = { c, '\0' };
-				srv->setting_cb(name, val, srv->cb_arg);
-			}
-		}
+		xdr_cmd_setting(srv, c, arg);
 		break;
 		
 	case 'I':
@@ -1165,52 +1222,7 @@ static void xdr_process_cmd(rds_server_t *srv, const char *cmd, int len)
 		break;
 
 	case 'S':
-		/* Spectral scan commands (XDR-GTK scan dialog):
-		 *   Sa<freq>   - scan start frequency (kHz)
-		 *   Sb<freq>   - scan stop frequency (kHz)
-		 *   Sc<step>   - scan step (kHz)
-		 *   Sf<filter> - filter index (XDR mode)
-		 *   Sw<bw>     - bandwidth (kHz)
-		 *   Sz<ant>    - antenna index
-		 *   S          - start single-pass scan
-		 *   Sm         - start continuous scan */
-		if (!*arg) {
-			scan_start(srv, 0);
-		} else if (*arg == 'm') {
-			scan_start(srv, 1);
-		} else {
-			/* Scan parameter subcommands */
-			int val = atoi(arg + 1);
-			switch (*arg) {
-			case 'a':
-				srv->scan_start_khz = val;
-				LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan start=%d kHz\n", val);
-				break;
-			case 'b':
-				srv->scan_stop_khz = val;
-				LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan stop=%d kHz\n", val);
-				break;
-			case 'c':
-				srv->scan_step_khz = val;
-				LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan step=%d kHz\n", val);
-				break;
-			case 'f':
-				srv->scan_filter = val;
-				LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan filter=%d\n", val);
-				break;
-			case 'w':
-				srv->scan_bw_khz = val;
-				LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan bw=%d kHz\n", val);
-				break;
-			case 'z':
-				srv->scan_antenna = val;
-				LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Scan antenna=%d\n", val);
-				break;
-			default:
-				LOGP(DRADIO, LOGL_DEBUG, "XDR-GTK: Unknown scan param 'S%s'\n", arg);
-				break;
-			}
-		}
+		xdr_cmd_scan(srv, arg);
 		break;
 
 	default:
