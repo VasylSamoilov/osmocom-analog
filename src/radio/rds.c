@@ -10804,12 +10804,8 @@ static void rds_group_basic_tuning(rds_decoder_t *rds, int version, int tp, int 
 	}
 	rds->di_status = rds->block_status[1];
 	
-	/* ============================================================
-	 * AF Method A Decode (NEW - dedicated structure with PI tracking)
-	 * ============================================================
-	 * PI-change detection: clear AF list when station changes.
-	 * Only update slots when Block C is valid/corrected.
-	 * ============================================================ */
+	/* The list of alternative frequencies of method A: cleared when the
+	 * station changes, filled only from a valid or corrected block C */
 	if (version == 0 && (rds->group_mask & (1<<2)))
 		rds_0a_af(rds);
 	
@@ -11272,7 +11268,7 @@ static void rds_group_radiotext(rds_decoder_t *rds, int version)
 			if (rds->verbose)
 				LOGP(DRADIO, LOGL_NOTICE, "RDS 2B: PI mismatch in Block C (got %04X, expected %04X)\n",
 				     b3, rds->pi);
-			/* We could reject the group here, but for now we just log it */
+			/* A mismatch is only logged, the group is used */
 		}
 		
 		int pos = seg * 2;
@@ -12166,7 +12162,7 @@ static void rds_14a_variant(rds_decoder_t *rds, rds_eon_entry_t *eon, uint16_t o
 			eon->ps[pos+1] = b3 & 0xFF;
 			eon->ps_segments |= (1 << usage);
 
-			/* Update legacy fields */
+			/* The same of the other network received last */
 			rds->on_ps[pos]   = eon->ps[pos];
 			rds->on_ps[pos+1] = eon->ps[pos+1];
 			rds->on_ps_segments = eon->ps_segments;
@@ -12277,7 +12273,7 @@ static void rds_14a_variant(rds_decoder_t *rds, rds_eon_entry_t *eon, uint16_t o
 			eon->ta = on_ta;
 			eon->enable_flags |= RDS_EON_FLAG_PTY;
 
-			/* Update legacy fields */
+			/* The same of the other network received last */
 			rds->on_pty = on_pty;
 			rds->on_ta = on_ta;
 
@@ -12296,7 +12292,7 @@ static void rds_14a_variant(rds_decoder_t *rds, rds_eon_entry_t *eon, uint16_t o
 			eon->pin_hour = (b3 >> 6) & 0x1F;
 			eon->pin_minute = b3 & 0x3F;
 
-			/* Update legacy field */
+			/* The same of the other network received last */
 			rds->on_pin = b3;
 
 			if (rds->verbose)
@@ -12371,7 +12367,7 @@ static void rds_group_eon(rds_decoder_t *rds, int version)
 	eon->last_update = rds->groups_received;
 	eon->groups++;
 	
-	/* Update legacy single-slot fields */
+	/* The other network received last */
 	rds->on_pi = on_pi;
 	rds->on_tp = tp_on;
 
@@ -12964,8 +12960,7 @@ static void rds_decode_group(rds_decoder_t *rds)
 	uint16_t b3 = rds->blocks[2];
 	uint16_t b4 = rds->blocks[3];
 
-	/* Use table-driven decoder for field extraction and logging (NMT-style)
-	 * This populates a frame structure using field definition tables */
+	/* The fields of the group by the field definition tables, into a frame */
 	rds_frame_t frame;
 	rds_group_decode(rds->blocks, rds->block_status, &frame, rds->debug, 0);
 	
