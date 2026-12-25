@@ -136,13 +136,18 @@ function takeProbe(child, id) {
 	});
 }
 
+/* A sample rate with its unit */
+function rateText(rate) {
+	return rate >= 1e6 ? Number((rate / 1e6).toFixed(3)) + ' MS/s' : Number((rate / 1e3).toFixed(2)) + ' kS/s';
+}
+
 /* What is known of one direction of a radio, in words */
 function limitsText(name, l) {
 	if (!l) return name + ': none';
 	const parts = [];
 	if (l.gain_min != null) parts.push('gain ' + l.gain_min + ' to ' + l.gain_max + ' dB');
 	if (l.antennas.length) parts.push('antennas ' + l.antennas.join(', '));
-	if (l.rates.length) parts.push('rates ' + l.rates.map(r => r[0] === r[1] ? r[0] : r[0] + ' to ' + r[1]).join(', ') + ' S/s');
+	if (l.rates.length) parts.push('rate ' + rateText(Math.min(...l.rates.map(r => r[0]))) + ' to ' + rateText(Math.max(...l.rates.map(r => r[1]))));
 	return name + ': ' + (parts.join('; ') || 'nothing told');
 }
 
@@ -235,8 +240,8 @@ App.pages.radios = (() => {
 		const l = r.limits;
 		inputs[k].button.disabled = busy || !App.connected;
 		setText(inputs[k].note, Radios.notes[r.id] || (l
-			? 'Read ' + when(l.at) + '. ' + limitsText('Receive', l.rx) + '. ' + limitsText('Transmit', l.tx) + '.'
-				+ (l.clock_sources.length ? ' Clock sources: ' + l.clock_sources.join(', ') + '.' : '')
+			? limitsText('RX', l.rx) + '\n' + limitsText('TX', l.tx)
+				+ (l.clock_sources.length ? '\nClock: ' + l.clock_sources.join(', ') : '') + '\nRead ' + when(l.at)
 			: 'Not read yet: gains and antennas are free text.'));
 		return inputs[k];
 	}
@@ -266,7 +271,7 @@ App.pages.radios = (() => {
 			findButton = el('button', { class: 'primary', onclick: find }, 'Find devices');
 			message = el('span', { class: 'state' });
 			found = keyedTable(['Device', 'Driver', 'Arguments', '']);
-			picked = keyedTable(['Name', 'Driver', 'Device arguments / files', 'Rate (S/s)', 'RX gain (dB)', 'TX gain (dB)', 'RX antenna', 'TX antenna', 'ppm', 'More options', 'Limits', '']);
+			picked = keyedTable(['Name', 'Driver', 'Device arguments / files', 'Rate, RX and TX (S/s)', 'RX gain (dB)', 'TX gain (dB)', 'RX antenna', 'TX antenna', 'ppm', 'More options', 'Limits', '']);
 			main.append(
 				el('p', { class: 'steps' }, 'Pick the radios here, check them on page 2, then choose on page 3 what runs on them.'),
 				el('h2', {}, 'Devices found'),

@@ -52,3 +52,4 @@ label.wide { flex: 1 1 100%; }
 table.facts { width: auto; }
 table.facts th { padding-right: 24px; }
 div.limits { min-width: 260px; }
+div.limits .help { white-space: pre-line; }

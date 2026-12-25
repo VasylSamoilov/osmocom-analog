@@ -20,6 +20,7 @@ typedef struct sdr_limits {
 	int	antenna_count;
 	double	rate_min[SDR_FORM_RANGES], rate_max[SDR_FORM_RANGES];	/* samples a second */
 	int	rate_count;
+	int	rates_joined;		/* more than fit: one range from the lowest to the highest */
 } sdr_limits_t;
 
 typedef struct sdr_probe {
@@ -46,7 +47,7 @@ void sdr_form_rtl(json_out_t *out, int index, const char *name, const char *manu
 
 /* A name into a list of names, if there is room and it is not empty */
 void sdr_form_add_name(char names[][SDR_FORM_NAME_BYTES], int *count, const char *name);
-/* A range of sample rates into the limits, if there is room */
+/* A range of sample rates into the limits; more than fit become one range from the lowest to the highest */
 void sdr_form_add_rate(sdr_limits_t *limits, double min, double max);
 /* The limits of a device: {"probe":{"driver","args","rx":{...},"tx":{...},"clock_sources":[...]}} */
 void sdr_form_probe(json_out_t *out, const char *driver, const char *args, const sdr_probe_t *probe);

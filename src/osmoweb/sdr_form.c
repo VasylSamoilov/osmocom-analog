@@ -107,8 +107,21 @@ void sdr_form_add_name(char names[][SDR_FORM_NAME_BYTES], int *count, const char
 
 void sdr_form_add_rate(sdr_limits_t *limits, double min, double max)
 {
-	if (limits->rate_count >= SDR_FORM_RANGES)
+	int i;
+
+	if (limits->rate_count >= SDR_FORM_RANGES) {
+		for (i = 1; i < limits->rate_count; i++) {
+			limits->rate_min[0] = fmin(limits->rate_min[0], limits->rate_min[i]);
+			limits->rate_max[0] = fmax(limits->rate_max[0], limits->rate_max[i]);
+		}
+		limits->rate_count = 1;
+		limits->rates_joined = 1;
+	}
+	if (limits->rates_joined) {
+		limits->rate_min[0] = fmin(limits->rate_min[0], min);
+		limits->rate_max[0] = fmax(limits->rate_max[0], max);
 		return;
+	}
 	limits->rate_min[limits->rate_count] = min;
 	limits->rate_max[limits->rate_count++] = max;
 }

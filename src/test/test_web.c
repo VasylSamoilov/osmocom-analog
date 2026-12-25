@@ -214,8 +214,8 @@ static void test_sdr_form(void)
 	for (i = 0; i < SDR_FORM_RANGES + 4; i++)
 		sdr_form_add_rate(&probe.tx, 1000.0 * i, 1000.0 * i);
 	sdr_form_probe(&out, "soapy", "driver=null", &probe);
-	check(probe.tx.antenna_count == SDR_FORM_NAMES && probe.tx.rate_count == SDR_FORM_RANGES && strstr(out.text, "\"tx\":{\"antennas\":[\"A\","),
-		"names and rates beyond the room are left out; an unknown gain range is not written");
+	check(probe.tx.antenna_count == SDR_FORM_NAMES && strstr(out.text, "\"tx\":{\"antennas\":[\"A\",") && strstr(out.text, "\"rates\":[[0,19000]]"),
+		"names beyond the room are left out, rates become one range; an unknown gain range is not written");
 	json_free(&out);
 }
 
