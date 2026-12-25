@@ -4951,6 +4951,11 @@ static int flex_rx_decode_address(flex_t *flex, const flex_phase_data_t *ph, cha
 	/* The value of the word tells the kind of address (STD-43A Table 3.8.1-1) */
 	page->aw_base = ph->words[page->addr_idx];
 	page->aw_type = flex_classify_addr_word(page->aw_base);
+	if (page->aw_type == FLEX_ADDR_UNKNOWN) {
+		LOGP_CHAN(DDSP, LOGL_DEBUG, "RX: Phase %c addr[%d] invalid address word aw=0x%05X.\n",
+			  phase_name, page->addr_idx, page->aw_base);
+		return 1;
+	}
 	page->is_long = flex_addr_is_long(page->aw_base);
 	page->grp_tag[0] = '\0';
 	if (page->aw_type == FLEX_ADDR_TEMPORARY)
@@ -5068,6 +5073,12 @@ static void flex_rx_decode_addresses(flex_t *flex, flex_phase_data_t *ph, char p
 		rc = flex_rx_decode_address(flex, ph, phase_name, voffset, &page);
 		if (rc < 0)
 			break;
+		/* an invalid address word makes no page; a vector word at its place is passed over */
+		if (rc > 0 && page.aw_type == FLEX_ADDR_UNKNOWN) {
+			if (used < vector_words)
+				used++;
+			continue;
+		}
 		if (rc > 0) {
 			flex_rx_log_address(flex, ph, phase_name, &page);
 			if (used >= vector_words) {
