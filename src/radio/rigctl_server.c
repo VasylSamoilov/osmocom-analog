@@ -1320,14 +1320,14 @@ static int process_short_command(rigctl_server_t *srv, rigctl_client_t *c, char 
 		cmd_dump_caps(srv, c);
 		return 1;
 	case 'd':
-		/* the DCS code sent (Hamlib: its octal digits as a number), 0 none */
+		/* the DCS code sent (its octal digits as a number), 0 none */
 		cmd_get_subaud(srv, c, 1, 0);
 		return 1;
 	case 'D':
 		cmd_set_subaud(srv, c, 1, 0, nargs > 1 ? args[1] : NULL);
 		return 1;
 	case 'c':
-		/* the CTCSS tone sent (Hamlib: tenths of Hz), 0 none */
+		/* the CTCSS tone sent (tenths of Hz), 0 none */
 		cmd_get_subaud(srv, c, 0, 0);
 		return 1;
 	case 'C':

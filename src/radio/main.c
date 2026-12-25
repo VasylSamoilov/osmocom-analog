@@ -2254,7 +2254,7 @@ static int station_init_rds_servers(station_t *s)
 		if (s->xdr_gtk_password)
 			rds_server_set_password(&s->xdr_srv, s->xdr_gtk_password);
 		s->xdr_srv.freq_khz = (int)(s->frequency / 1000.0);
-		/* Tell XDR-GTK our de-emphasis setting: 0=50µs (EU), 1=75µs (US) */
+		/* The client is told the de-emphasis: 0 = 50 uS, 1 = 75 uS */
 		if (s->time_constant_us == 50.0)
 			rds_server_set_deemphasis(&s->xdr_srv, 0);
 		else if (s->time_constant_us == 75.0)
@@ -2335,7 +2335,7 @@ static int station_init_rigctl(station_t *s, void *sdr)
 		 *       Also need to update stored ranges on retune if SDR has tunable
 		 *       front-end filters. Account for upconverter offsets which
 		 *       may differ for RX and TX directions (e.g., transverter).
-		 *       Hamlib supports separate rx_range_list and tx_range_list.
+		 *       The protocol has separate rx_range_list and tx_range_list.
 		 *       IMPORTANT: Never query hardware from subroutines! Query once
 		 *       during SDR setup/startup/retune and store results for later use. */
 		if (sdr) {

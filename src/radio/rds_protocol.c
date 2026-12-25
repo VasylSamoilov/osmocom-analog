@@ -970,9 +970,8 @@ static void xdr_cmd_setting(rds_server_t *srv, char c, const char *arg)
 	if (*arg) {
 		int val = atoi(arg);
 		
-		/* During post-login sync window: client sends its saved settings,
-		 * but we want it to adopt our current state instead.
-		 * Echo back acknowledgment without acting on the command. */
+		/* Right after the login the client sends its saved settings: they are
+		 * acknowledged and not applied, the client takes the receiver's state */
 		if (srv->login_tune_grace_us && time_us() < srv->login_tune_grace_us) {
 			if (c == 'D' && srv->deemphasis >= 0) {
 				/* For de-emphasis, send our actual value */
@@ -1017,7 +1016,7 @@ static void xdr_cmd_setting(rds_server_t *srv, char c, const char *arg)
 /* A scan command: a parameter, or the start */
 static void xdr_cmd_scan(rds_server_t *srv, const char *arg)
 {
-	/* Spectral scan commands (XDR-GTK scan dialog):
+	/* Spectral scan commands:
 	 *   Sa<freq>   - scan start frequency (kHz)
 	 *   Sb<freq>   - scan stop frequency (kHz)
 	 *   Sc<step>   - scan step (kHz)

@@ -2109,7 +2109,7 @@ static void rds_preset_open_data(const rds_preset_t *p, rds_encoder_t *enc)
 	
 	/* Update RT+ (RadioText Plus) Configuration
 	 *
-	 * RT and RT+ are independent. RT is already set above.
+	 * RT and RT+ are independent.
 	 * Per IEC 62106-6 A.5: 3A announces AID=0x4BD7 on carrier group,
 	 * carrier group carries toggle + running + 2 tags. */
 	if (p->rtplus.enabled) {
@@ -2172,8 +2172,6 @@ static void rds_preset_open_data(const rds_preset_t *p, rds_encoder_t *enc)
 		rds_enc_ertplus_clear_tags(enc);
 	}
 	
-	/* (the eRT from segment 0: rds_enc_restart above) */
-
 	/* Update eRT (Enhanced RadioText) Configuration */
 	if (p->ert.enabled && p->ert.text) {
 		/* Register eRT ODA */
