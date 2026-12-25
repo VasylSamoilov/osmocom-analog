@@ -13635,6 +13635,110 @@ static void rds_block_lost(rds_decoder_t *rds, int valid_syndrome, uint16_t offs
 static void rds_block_next(rds_decoder_t *rds);
 static int rds_slip_block_a(const rds_decoder_t *rds, uint32_t reg);
 
+/* Not in sync: every bit is looked at as the end of a block; in sync after enough blocks at the same place */
+static void rds_decoder_search(rds_decoder_t *rds)
+{
+	/* Search Mode: Check every bit for valid syndrome */
+	uint16_t block_index;
+	if (rds_check_syndrome(rds->shift_reg, &block_index)) {
+		/* Valid syndrome found. Track it for multi-hit confirmation. */
+		int offset = rds->bit_time % 26;
+		int pseudo_block = ((rds->bit_time / 26) + 4 - block_index) % 4;
+
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS SYNC: Hit at offset=%d pseudo=%d block=%c\n",
+				offset, pseudo_block, 'A'+block_index);
+
+		/* Age out old hits */
+		if (rds->sync_hit_time[offset][pseudo_block] < rds->bit_time - SYNC_CONFIRM_BITS) {
+			rds->sync_hits[offset][pseudo_block] = 0;
+			rds->sync_types[offset][pseudo_block] = 0;
+		}
+
+		/* Record this hit */
+		rds->sync_hits[offset][pseudo_block]++;
+		rds->sync_hit_time[offset][pseudo_block] = rds->bit_time;
+		rds->sync_types[offset][pseudo_block] |= 1 << block_index;
+
+		/* Enough hits, and from at least two different blocks of
+		 * the group (Annex C.1.1) */
+		if (rds->sync_hits[offset][pseudo_block] > SYNC_THRESHOLD
+		 && (rds->sync_types[offset][pseudo_block] & (rds->sync_types[offset][pseudo_block] - 1))) {
+			rds->synced = 1;
+			rds->block_idx = (block_index + 1) & 0x03;
+			rds->errors = 0;
+			rds->blocks_in_group = 0;
+			rds->group_error_count = 0;
+			rds->blocks_received++;
+			rds->group_mask = (1 << block_index);
+			rds->nb_ok = 1;
+			rds->nb_unsync = 0;
+			rds->bit_count_in_block = 0;
+
+			uint16_t data = (rds->shift_reg >> 10) & 0xFFFF;
+			rds->blocks[block_index] = data;
+			rds->blocks_ok++;
+			rds->prev_wrong_offset = 0;
+			rds->pending_flip = 0;
+			rds->block_hist = 0;
+			rds->block_hist_n = 0;
+			/* this group's status: the blocks before it not
+			 * received, it valid (no other group's left over) */
+			memset(rds->block_status, RDS_STATUS_NONE, sizeof(rds->block_status));
+			rds->block_status[block_index] = RDS_STATUS_VALID;
+
+			LOGP(DRADIO, LOGL_NOTICE, "RDS SYNC: Acquired at offset %c (hits=%d)\n",
+				'A'+block_index, rds->sync_hits[offset][pseudo_block]);
+
+			/* Clear sync hit array */
+			memset(rds->sync_hits, 0, sizeof(rds->sync_hits));
+			memset(rds->sync_hit_time, 0, sizeof(rds->sync_hit_time));
+			memset(rds->sync_types, 0, sizeof(rds->sync_types));
+		}
+	}
+}
+
+/* A block that does not check: error correction towards the expected offset. Returns 1 when it is lost */
+static int rds_block_correct(rds_decoder_t *rds)
+{
+	int lost = 0;
+
+	/* Mismatch or Invalid - Try FEC */
+	uint32_t corrected_block;
+	/* block 3: offset word C in a version A group, C' in a version B group
+	 * (bit B0 of block B, received before it); the table of C' is index 4 */
+	int fec_offset = rds->block_idx;
+	if (rds->block_idx == 2 &&
+	    (rds->group_mask & (1 << 1)) &&
+	    (rds->blocks[1] & RDS_B2_VERSION_MASK))
+		fec_offset = 4; /* C' table */
+	static const uint16_t want_syndrome[5] = { RDS_SYNDROME_A, RDS_SYNDROME_B, RDS_SYNDROME_C, RDS_SYNDROME_D, RDS_SYNDROME_Cp };
+	int flip_last = 0;
+	int ok;
+
+	/* demodulated bits: by their soft values; bitstream input: the
+	 * burst table */
+	if (rds->have_soft) {
+		ok = rds_soft_correct(rds, rds->shift_reg, want_syndrome[fec_offset], &corrected_block, &flip_last);
+		if (ok)
+			rds->pending_flip = flip_last;
+	} else
+		ok = rds_correct_errors(rds->shift_reg, fec_offset, &corrected_block);
+	if (ok) {
+		/* FEC succeeded */
+		rds->blocks[rds->block_idx] = (corrected_block >> 10) & 0xFFFF;
+		rds->group_mask |= (1 << rds->block_idx);
+		rds->block_status[rds->block_idx] = RDS_STATUS_CORRECTED;
+		rds->blocks_ok++;
+		rds->nb_ok++;
+		rds->errors = 0;
+		rds->sig_blocks_fec_period++;
+	} else
+		lost = 1;
+
+	return lost;
+}
+
 static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 {
 	rds_bit_received(rds, bit);
@@ -13645,64 +13749,7 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 	rds->bit_time++;
 
 	if (!rds->synced) {
-		/* Search Mode: Check every bit for valid syndrome */
-		uint16_t block_index;
-		if (rds_check_syndrome(rds->shift_reg, &block_index)) {
-			/* Valid syndrome found. Track it for multi-hit confirmation. */
-			int offset = rds->bit_time % 26;
-			int pseudo_block = ((rds->bit_time / 26) + 4 - block_index) % 4;
-
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS SYNC: Hit at offset=%d pseudo=%d block=%c\n",
-					offset, pseudo_block, 'A'+block_index);
-
-			/* Age out old hits */
-			if (rds->sync_hit_time[offset][pseudo_block] < rds->bit_time - SYNC_CONFIRM_BITS) {
-				rds->sync_hits[offset][pseudo_block] = 0;
-				rds->sync_types[offset][pseudo_block] = 0;
-			}
-
-			/* Record this hit */
-			rds->sync_hits[offset][pseudo_block]++;
-			rds->sync_hit_time[offset][pseudo_block] = rds->bit_time;
-			rds->sync_types[offset][pseudo_block] |= 1 << block_index;
-
-			/* Enough hits, and from at least two different blocks of
-			 * the group (Annex C.1.1) */
-			if (rds->sync_hits[offset][pseudo_block] > SYNC_THRESHOLD
-			 && (rds->sync_types[offset][pseudo_block] & (rds->sync_types[offset][pseudo_block] - 1))) {
-				rds->synced = 1;
-				rds->block_idx = (block_index + 1) & 0x03;
-				rds->errors = 0;
-				rds->blocks_in_group = 0;
-				rds->group_error_count = 0;
-				rds->blocks_received++;
-				rds->group_mask = (1 << block_index);
-				rds->nb_ok = 1;
-				rds->nb_unsync = 0;
-				rds->bit_count_in_block = 0;
-
-				uint16_t data = (rds->shift_reg >> 10) & 0xFFFF;
-				rds->blocks[block_index] = data;
-				rds->blocks_ok++;
-				rds->prev_wrong_offset = 0;
-				rds->pending_flip = 0;
-				rds->block_hist = 0;
-				rds->block_hist_n = 0;
-				/* this group's status: the blocks before it not
-				 * received, it valid (no other group's left over) */
-				memset(rds->block_status, RDS_STATUS_NONE, sizeof(rds->block_status));
-				rds->block_status[block_index] = RDS_STATUS_VALID;
-
-				LOGP(DRADIO, LOGL_NOTICE, "RDS SYNC: Acquired at offset %c (hits=%d)\n",
-					'A'+block_index, rds->sync_hits[offset][pseudo_block]);
-
-				/* Clear sync hit array */
-				memset(rds->sync_hits, 0, sizeof(rds->sync_hits));
-				memset(rds->sync_hit_time, 0, sizeof(rds->sync_hit_time));
-				memset(rds->sync_types, 0, sizeof(rds->sync_types));
-			}
-		}
+		rds_decoder_search(rds);
 		return;
 	}
 
@@ -13766,41 +13813,7 @@ static void rds_decoder_bit(rds_decoder_t *rds, int bit)
 		 * place, corrected as before (random errors: as often right). */
 		lost = 1;
 	} else {
-		/* Mismatch or Invalid - Try FEC */
-		uint32_t corrected_block;
-		/* For block 3 (block_idx 2) the offset word is C for a
-		 * version-A group and C' for a version-B group. The group
-		 * version is bit B0 of block B's group-type field, and block B
-		 * has already been received this group, so select the correct
-		 * FEC table (index 4 = C') instead of guessing. */
-		int fec_offset = rds->block_idx;
-		if (rds->block_idx == 2 &&
-		    (rds->group_mask & (1 << 1)) &&
-		    (rds->blocks[1] & RDS_B2_VERSION_MASK))
-			fec_offset = 4; /* C' table */
-		static const uint16_t want_syndrome[5] = { RDS_SYNDROME_A, RDS_SYNDROME_B, RDS_SYNDROME_C, RDS_SYNDROME_D, RDS_SYNDROME_Cp };
-		int flip_last = 0;
-		int ok;
-
-		/* demodulated bits: by their soft values; bitstream input: the
-		 * burst table */
-		if (rds->have_soft) {
-			ok = rds_soft_correct(rds, rds->shift_reg, want_syndrome[fec_offset], &corrected_block, &flip_last);
-			if (ok)
-				rds->pending_flip = flip_last;
-		} else
-			ok = rds_correct_errors(rds->shift_reg, fec_offset, &corrected_block);
-		if (ok) {
-			/* FEC succeeded */
-			rds->blocks[rds->block_idx] = (corrected_block >> 10) & 0xFFFF;
-			rds->group_mask |= (1 << rds->block_idx);
-			rds->block_status[rds->block_idx] = RDS_STATUS_CORRECTED;
-			rds->blocks_ok++;
-			rds->nb_ok++;
-			rds->errors = 0;
-			rds->sig_blocks_fec_period++;
-		} else
-			lost = 1;
+		lost = rds_block_correct(rds);
 	}
 	if (lost && rds->block_idx == 0 && rds->slip_pi_known) {
 		/* block A lost: a clock slip of one bit? (EN 50067 M.2.1.5.1)
