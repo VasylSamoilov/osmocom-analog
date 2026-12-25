@@ -664,7 +664,8 @@ static void sat_encode(amps_t *amps, sample_t *samples, int length)
 static void network_audio(amps_t *amps, sample_t *samples, int input_num)
 {
 	sender_t *sender = &amps->sender;
-	int16_t spl[input_num];
+	int room = input_num ? input_num : 1;	/* length of the arrays, at least 1 */
+	int16_t spl[room];
 	transaction_t *trans = amps->trans_list;
 
 	jitter_load_samples(&sender->dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
@@ -672,9 +673,9 @@ static void network_audio(amps_t *amps, sample_t *samples, int input_num)
 	int16_to_samples_speech(samples, spl, input_num);
 	/* the calls the mobile hears (a second call, held, a conference: amps.c legs) */
 	if (trans && trans->leg[1].callref) {
-		sample_t a[input_num], b[input_num];
+		sample_t a[room], b[room];
 
-		memcpy(a, samples, sizeof(a));
+		memcpy(a, samples, sizeof(*a) * input_num);
 		jitter_load_samples(&trans->leg[1].dejitter, (uint8_t *)spl, input_num, sizeof(*spl), jitter_conceal_s16, NULL);
 		call_to_phone(trans->leg[1].callref, spl, input_num);
 		int16_to_samples_speech(b, spl, input_num);
