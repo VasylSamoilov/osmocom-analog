@@ -14252,33 +14252,7 @@ uint16_t rds_dec_get_slc_broadcaster(const rds_decoder_t *rds)
 	return rds->slc_broadcaster;
 }
 
-/* ============================================================
- * rds_decoder_display() -- formatted one-page RDS panel
- *
- * Writes a compact TEF6686-style RDS display to fp.
- * No LOGP() prefix -- suitable for stdout, a log file, or
- * periodic screen-refresh (caller emits \033[H before calling).
- *
- * ASCII layout (78 chars wide, pure ASCII box-drawing):
- *
- *  +-- FM RDS -----------------------------------------------+
- *  | PI: XXXX  PS: "Station"  PTY: N (Name)  TP: Y  TA: N   |
- *  | RT: "Now playing: Song - Artist                        " |
- *  | AF: 98.8 | 97.3 | 99.5 MHz  (N freq, complete/partial) |
- *  | DI: [S]Has stereo  [_]Artificial head  [_]Dynamic PTY  |
- *  | CT: 2019-05-28T12:49Z  +1.0h  Local: 13:49             |
- *  | ECC: E1 (United Kingdom)  LIC: 9 (English)  Mode: RDS  |
- *  | BLER: 0.023%  OK:55595  Errors:13  Groups:55608         |
- *  | Groups: 0A:47.2%  2A:36.8%  1A:3.4%  10A:0.7%  ...    |
- *  +---------------------------------------------------------+
- *
- * ANSI colour: when ansi is 1 (the caller's choice, e.g. isatty).
- * ============================================================ */
-void rds_decoder_display(const rds_decoder_t *rds, int ansi, FILE *fp)
-{
-	if (!rds || !fp) return;
-
-/* ANSI helpers (pure ASCII escape sequences, safe in C string literals) */
+/* Colours of the display; empty without ANSI */
 #define ANSI_BOLD    (ansi ? "\033[1m"    : "")
 #define ANSI_DIM     (ansi ? "\033[2m"    : "")
 #define ANSI_GREEN   (ansi ? "\033[32m"   : "")
@@ -14287,11 +14261,9 @@ void rds_decoder_display(const rds_decoder_t *rds, int ansi, FILE *fp)
 #define ANSI_RED     (ansi ? "\033[31m"   : "")
 #define ANSI_RESET   (ansi ? "\033[0m"    : "")
 
-	const char *sep = "+--------------------------------------------------------"
-	                  "---------------------+";
-
-	fprintf(fp, "%s%s%s\n", ANSI_CYAN, sep, ANSI_RESET);
-
+/* Display: programme identification, service name, flags and radio text */
+static void rds_display_identity(const rds_decoder_t *rds, int ansi, FILE *fp)
+{
 	/* --- Line 1: PI / PS / PTY / TP / TA / MS --- */
 	{
 		char ps_disp[32] = "--------";
@@ -14343,7 +14315,11 @@ void rds_decoder_display(const rds_decoder_t *rds, int ansi, FILE *fp)
 			            "                                              |\n",
 			        ANSI_DIM, ANSI_RESET, ANSI_DIM, ANSI_RESET);
 	}
+}
 
+/* Display: alternative frequencies */
+static void rds_display_af(const rds_decoder_t *rds, int ansi, FILE *fp)
+{
 	/* --- Line 3: AF --- */
 	{
 		const rds_af_method_a_dec_t *afd = &rds->af_method_a_dec;
@@ -14384,7 +14360,11 @@ void rds_decoder_display(const rds_decoder_t *rds, int ansi, FILE *fp)
 			        ANSI_DIM, ANSI_RESET, ANSI_DIM, ANSI_RESET);
 		}
 	}
+}
 
+/* Display: decoder identification, clock time, country and language */
+static void rds_display_details(const rds_decoder_t *rds, int ansi, FILE *fp)
+{
 	/* --- Line 4: DI flags --- */
 	{
 #define DI_CHR(v)  ((v) ? (ansi ? "\033[32mS\033[0m" : "S") : \
@@ -14441,7 +14421,11 @@ void rds_decoder_display(const rds_decoder_t *rds, int ansi, FILE *fp)
 		        ANSI_DIM, ANSI_RESET,
 		        ANSI_BOLD, rds->language_code, ANSI_RESET, lic_name);
 	}
+}
 
+/* Display: block error rate and counts of groups per type */
+static void rds_display_counts(const rds_decoder_t *rds, int ansi, FILE *fp)
+{
 	/* --- Line 7: Block error rate + counts --- */
 	{
 		uint32_t total = rds->blocks_received ? rds->blocks_received : 1;
@@ -14499,6 +14483,43 @@ void rds_decoder_display(const rds_decoder_t *rds, int ansi, FILE *fp)
 		fprintf(fp, "| %sGroups:%s%s%-74s%s|\n",
 		        ANSI_DIM, ANSI_RESET, ANSI_DIM, gbuf, ANSI_RESET);
 	}
+}
+
+/* ============================================================
+ * rds_decoder_display() -- formatted one-page RDS panel
+ *
+ * Writes a compact RDS display to fp.
+ * No LOGP() prefix -- suitable for stdout, a log file, or
+ * periodic screen-refresh (caller emits \033[H before calling).
+ *
+ * ASCII layout (78 chars wide, pure ASCII box-drawing):
+ *
+ *  +-- FM RDS -----------------------------------------------+
+ *  | PI: XXXX  PS: "Station"  PTY: N (Name)  TP: Y  TA: N   |
+ *  | RT: "Now playing: Song - Artist                        " |
+ *  | AF: 98.8 | 97.3 | 99.5 MHz  (N freq, complete/partial) |
+ *  | DI: [S]Has stereo  [_]Artificial head  [_]Dynamic PTY  |
+ *  | CT: 2019-05-28T12:49Z  +1.0h  Local: 13:49             |
+ *  | ECC: E1 (United Kingdom)  LIC: 9 (English)  Mode: RDS  |
+ *  | BLER: 0.023%  OK:55595  Errors:13  Groups:55608         |
+ *  | Groups: 0A:47.2%  2A:36.8%  1A:3.4%  10A:0.7%  ...    |
+ *  +---------------------------------------------------------+
+ *
+ * ANSI colour: when ansi is 1 (the caller's choice, e.g. isatty).
+ * ============================================================ */
+void rds_decoder_display(const rds_decoder_t *rds, int ansi, FILE *fp)
+{
+	if (!rds || !fp) return;
+
+	const char *sep = "+--------------------------------------------------------"
+	                  "---------------------+";
+
+	fprintf(fp, "%s%s%s\n", ANSI_CYAN, sep, ANSI_RESET);
+
+	rds_display_identity(rds, ansi, fp);
+	rds_display_af(rds, ansi, fp);
+	rds_display_details(rds, ansi, fp);
+	rds_display_counts(rds, ansi, fp);
 
 	fprintf(fp, "%s%s%s\n", ANSI_CYAN, sep, ANSI_RESET);
 
