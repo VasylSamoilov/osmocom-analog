@@ -478,19 +478,21 @@ App.pages.radios = (() => {
 		const stampHint = el('span', { class: 'hint' });
 		const rate = rateInput(r);
 		const stamps = choiceInput(r, 'timestamps', [['', 'default (on)'], ['1', 'on'], ['0', 'off']]);
+		const clocks = (r.parameters && r.parameters.clock_sources) || [];
+		const clockChoice = clockInput(r, clocks);
 		const both = [field('Sample rate (S/s)', rate, rateHint)];
 		const button = el('button', { onclick: () => probe(r) }, 'Read parameters');
 		const state = el('span', { class: 'state', 'data-state': 'parameters' });
 		const failed = el('p', { class: 'bad', 'data-state': 'failed', hidden: true });
 		const clock = isLive(r) ? el('p', { class: 'duplex', 'data-state': 'clock' }) : null;
 		const rx = sideGroup(r, 'rx'), tx = sideGroup(r, 'tx');
-		const clocks = (r.parameters && r.parameters.clock_sources) || [];
 
 		correction.value = correctionOf(r);
 		if (!file) both.push(el('div', { class: 'field' }, el('span', { class: 'caption' }, 'Clock correction'), el('div', { class: 'pair' }, correction, ppm), correctionHint));
 		if (isLive(r) && duplex === 'full') both.push(field('Use for', choiceInput(r, 'use', [['', 'RX and TX'], ['rx', 'RX only'], ['tx', 'TX only']]), useHint));
-		if (stampsOffered(r)) both.push(field('TX time stamps', stamps, stampHint));
-		if (isLive(r) && (clocks.length || r.clock)) both.push(field('Clock source', clockInput(r, clocks), 'default: the device\'s choice, mostly internal'));
+		/* before the parameters are read these two are there, but give no choice, so that nothing moves later */
+		if (isLive(r) && (!r.parameters || clocks.length || r.clock)) both.push(field('Clock source', clockChoice, r.parameters ? 'default: the device\'s choice, mostly internal' : 'known when the parameters are read'));
+		if (stampsOffered(r) || (isLive(r) && !r.parameters)) both.push(field('TX time stamps', stamps, stampHint));
 
 		const node = el('section', { class: 'card radio', 'data-radio': r.id },
 			el('div', { class: 'card-head' },
@@ -534,9 +536,10 @@ App.pages.radios = (() => {
 			tx.classList.toggle('unused', !file && !has.tx);
 			ppm.hidden = correction.value !== 'ppm';
 			setText(correctionHint, probed || correction.value === 'ppm' ? CORRECTION_HINTS[correction.value] : '');
-			stamps.disabled = duplex !== 'full' || !!r.use;
+			stamps.disabled = !r.parameters || duplex !== 'full' || !!r.use;
+			clockChoice.disabled = !r.parameters && !r.clock;
 			setText(useHint, r.use === 'rx' ? 'the transmitter stays closed' : r.use === 'tx' ? 'the receiver stays closed' : 'a program opens what it needs');
-			setText(stampHint, !has.tx ? 'only for sending' : stamps.disabled ? 'off: they need the receive stream as clock'
+			setText(stampHint, !r.parameters ? 'known when the parameters are read' : !has.tx ? 'only for sending' : stamps.disabled ? 'off: they need the receive stream as clock'
 				: r.parameters && r.parameters.time_stamps === null ? 'used if the radio gives them' : 'sending timed by the radio\'s clock');
 		}
 
