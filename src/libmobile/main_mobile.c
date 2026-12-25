@@ -1136,6 +1136,144 @@ static void wave_fatal(int __attribute__((unused)) error)
 		*wave_quit = 1;
 }
 
+/* Options that cannot be used together. Returns -1 when the program cannot start with them */
+static int main_mobile_check_modes(void)
+{
+	/* check OSMO-CC support */
+	if (use_osmocc_cross && num_kanal == 1) {
+		fprintf(stderr, "You selected built-in call forwarding, but only channel is used. Does this makes sense?\n");
+		return -1;
+	}
+	if (use_osmocc_sock && use_osmocc_cross) {
+		fprintf(stderr, "You selected OSMO-CC socket interface and built-in call forwarding, but only one can be selected.\n");
+		return -1;
+	}
+	if (echo_test && call_device[0]) {
+		fprintf(stderr, "You selected call device (headset) and echo test, but only one can be selected.\n");
+		return -1;
+	}
+	if (echo_test && echo_analysis) {
+		fprintf(stderr, "You selected echo test and echo analysis, but only one can be selected.\n");
+		return -1;
+	}
+	if (echo_analysis && call_device[0]) {
+		fprintf(stderr, "You selected call device (headset) and echo analysis, but only one can be selected.\n");
+		return -1;
+	}
+	if (use_osmocc_sock && call_device[0]) {
+		fprintf(stderr, "You selected OSMO-CC socket interface, but it cannot be used with call device (headset).\n");
+		return -1;
+	}
+	if (use_osmocc_cross && call_device[0]) {
+		fprintf(stderr, "You selected built-in call forwarding, but it cannot be used with call device (headset).\n");
+		return -1;
+	}
+	if (use_osmocc_sock && echo_test) {
+		fprintf(stderr, "You selected OSMO-CC socket interface, but it cannot be used with echo test.\n");
+		return -1;
+	}
+	if (use_osmocc_sock && echo_analysis) {
+		fprintf(stderr, "You selected OSMO-CC socket interface, but it cannot be used with echo analysis.\n");
+		return -1;
+	}
+	if (use_osmocc_cross && echo_test) {
+		fprintf(stderr, "You selected built-in call forwarding, but it cannot be used with echo test.\n");
+		return -1;
+	}
+	if (use_osmocc_cross && echo_analysis) {
+		fprintf(stderr, "You selected built-in call forwarding, but it cannot be used with echo analysis.\n");
+		return -1;
+	}
+
+	return 0;
+}
+
+/* Whether the run is a batch (time follows the samples); the clock and the wave files are set for it */
+static int main_mobile_batch(void)
+{
+	int batch;
+
+	/* Batch: every sample from and to files (the IQ wave device, or no audio
+	 * device - -a none: the audio wave files only -, no SDR, no call socket).
+	 * Time is the sample count and the loop runs as fast as the CPU allows;
+	 * nothing is interactive (no keyboard, no displays, no sound card on the
+	 * call side). */
+	/* (headless stays real time, as with the socket it had before) */
+	batch = (iq_wave_is_active() || sender_audio_none()) && !use_sdr && !use_osmocc_sock && !headless;
+#ifdef HAVE_SDR
+	/* an IQ file device read as fast as the channels take it: the same, its samples advance the
+	 * clock (from the file's start time, unless --start-time) */
+	if (use_sdr && sdr_file_fast()) {
+		batch = 1;
+		if (sdr_file_rx_start_time() > 0.0 && !start_time_given)
+			sample_clock_set_start(sdr_file_rx_start_time());
+		sdr_file_set_clock(sample_clock_advance);
+	}
+#endif
+	/* the WAV files (IQ and audio) wait instead of dropping samples */
+	if (batch)
+		wave_set_blocking(1);
+
+	return batch;
+}
+
+/* The objects of the control socket (SDR, channels, calls, subscribers, settings) and its start */
+static void main_mobile_control_start(const char *name)
+{
+#ifdef HAVE_SDR
+	sender_t *sender;
+
+	/* the senders on an SDR are channels of one instance */
+	for (sender = use_sdr ? sender_head : NULL; sender; sender = sender->next) {
+		if (!sender->master && sender->audio && sender->audio_open == sdr_open) {
+			sdr_control_add(sender->audio);
+			break;
+		}
+	}
+#endif
+	if (name)
+		channels_control_add(name, directions_tx, directions_rx);
+	if (name && !no_calls)
+		calls_control_add(name);
+	if (name && keep_subscribers)
+		subscribers_open(name, (sample_clock_active() && !subscribers_file) ? "none" : subscribers_file);
+	/* the program runs without the socket, too */
+	config_control_add();
+	control_start(program_invocation_short_name, PACKAGE_VERSION, control_where_asked);
+}
+
+#ifdef HAVE_SDR
+/* The SDR in a pass of the main loop: a failed or ended device, the device's clock. Returns 1 when the loop ends */
+static int main_mobile_sdr_poll(int *quit)
+{
+	/* the SDR cannot go on (a hard failure): stop the normal way (the
+	 * channels and the device closed), the exit code tells why */
+	if (use_sdr && !main_mobile_exit_code && (main_mobile_exit_code = sdr_fatal())) {
+		LOGP(DSENDER, LOGL_ERROR, "The SDR cannot go on, quitting with exit code %d.\n", main_mobile_exit_code);
+		*quit = 1;
+		return 1;
+	}
+	/* an IQ file device played out: the normal end (exit 0) */
+	if (use_sdr && sdr_finished()) {
+		LOGP(DSENDER, LOGL_NOTICE, "The IQ file device has ended (read, or the time written), quitting.\n");
+		*quit = 1;
+		return 1;
+	}
+	/* the device's clock: a copy of what libsdr's control thread read (once a second,
+	 * lock changes logged), the monitor */
+	if (use_sdr) {
+		sdr_clock_poll();
+		clock_monitor_poll();
+		if (clock_report_asked) {
+			clock_report_asked = 0;
+			clock_monitor_report();
+		}
+	}
+
+	return 0;
+}
+#endif
+
 /* Loop through all transceiver instances of one network. */
 void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), const char *station_id)
 {
@@ -1178,51 +1316,8 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	if (headless && !use_osmocc_cross && !no_calls)
 		use_osmocc_sock = 1;
 
-	/* check OSMO-CC support */
-	if (use_osmocc_cross && num_kanal == 1) {
-		fprintf(stderr, "You selected built-in call forwarding, but only channel is used. Does this makes sense?\n");
+	if (main_mobile_check_modes() < 0)
 		return;
-	}
-	if (use_osmocc_sock && use_osmocc_cross) {
-		fprintf(stderr, "You selected OSMO-CC socket interface and built-in call forwarding, but only one can be selected.\n");
-		return;
-	}
-	if (echo_test && call_device[0]) {
-		fprintf(stderr, "You selected call device (headset) and echo test, but only one can be selected.\n");
-		return;
-	}
-	if (echo_test && echo_analysis) {
-		fprintf(stderr, "You selected echo test and echo analysis, but only one can be selected.\n");
-		return;
-	}
-	if (echo_analysis && call_device[0]) {
-		fprintf(stderr, "You selected call device (headset) and echo analysis, but only one can be selected.\n");
-		return;
-	}
-	if (use_osmocc_sock && call_device[0]) {
-		fprintf(stderr, "You selected OSMO-CC socket interface, but it cannot be used with call device (headset).\n");
-		return;
-	}
-	if (use_osmocc_cross && call_device[0]) {
-		fprintf(stderr, "You selected built-in call forwarding, but it cannot be used with call device (headset).\n");
-		return;
-	}
-	if (use_osmocc_sock && echo_test) {
-		fprintf(stderr, "You selected OSMO-CC socket interface, but it cannot be used with echo test.\n");
-		return;
-	}
-	if (use_osmocc_sock && echo_analysis) {
-		fprintf(stderr, "You selected OSMO-CC socket interface, but it cannot be used with echo analysis.\n");
-		return;
-	}
-	if (use_osmocc_cross && echo_test) {
-		fprintf(stderr, "You selected built-in call forwarding, but it cannot be used with echo test.\n");
-		return;
-	}
-	if (use_osmocc_cross && echo_analysis) {
-		fprintf(stderr, "You selected built-in call forwarding, but it cannot be used with echo analysis.\n");
-		return;
-	}
 
 	/* OSMO-CC crossover */
 	if (use_osmocc_cross) {
@@ -1247,26 +1342,7 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 	}
 #endif
 
-	/* Batch: every sample from and to files (the IQ wave device, or no audio
-	 * device - -a none: the audio wave files only -, no SDR, no call socket).
-	 * Time is the sample count and the loop runs as fast as the CPU allows;
-	 * nothing is interactive (no keyboard, no displays, no sound card on the
-	 * call side). */
-	/* (headless stays real time, as with the socket it had before) */
-	batch = (iq_wave_is_active() || sender_audio_none()) && !use_sdr && !use_osmocc_sock && !headless;
-#ifdef HAVE_SDR
-	/* an IQ file device read as fast as the channels take it: the same, its samples advance the
-	 * clock (from the file's start time, unless --start-time) */
-	if (use_sdr && sdr_file_fast()) {
-		batch = 1;
-		if (sdr_file_rx_start_time() > 0.0 && !start_time_given)
-			sample_clock_set_start(sdr_file_rx_start_time());
-		sdr_file_set_clock(sample_clock_advance);
-	}
-#endif
-	/* the WAV files (IQ and audio) wait instead of dropping samples */
-	if (batch)
-		wave_set_blocking(1);
+	batch = main_mobile_batch();
 	/* no terminal use (keyboard, banner, displays) */
 	no_tty = batch || headless;
 
@@ -1348,24 +1424,7 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 		LOGP(DSENDER, LOGL_NOTICE, "Batch: all samples from and to files, time follows the samples, not the wall clock.\n");
 	}
 
-#ifdef HAVE_SDR
-	/* the senders on an SDR are channels of one instance */
-	for (sender = use_sdr ? sender_head : NULL; sender; sender = sender->next) {
-		if (!sender->master && sender->audio && sender->audio_open == sdr_open) {
-			sdr_control_add(sender->audio);
-			break;
-		}
-	}
-#endif
-	if (name)
-		channels_control_add(name, directions_tx, directions_rx);
-	if (name && !no_calls)
-		calls_control_add(name);
-	if (name && keep_subscribers)
-		subscribers_open(name, (sample_clock_active() && !subscribers_file) ? "none" : subscribers_file);
-	/* the program runs without the socket, too */
-	config_control_add();
-	control_start(program_invocation_short_name, PACKAGE_VERSION, control_where_asked);
+	main_mobile_control_start(name);
 
 	/* start streaming */
 	if (sender_start_audio())
@@ -1385,29 +1444,8 @@ void main_mobile_loop(const char *name, int *quit, void (*myhandler)(void), cons
 		begin_time = get_time();
 
 #ifdef HAVE_SDR
-		/* the SDR cannot go on (a hard failure): stop the normal way (the
-		 * channels and the device closed), the exit code tells why */
-		if (use_sdr && !main_mobile_exit_code && (main_mobile_exit_code = sdr_fatal())) {
-			LOGP(DSENDER, LOGL_ERROR, "The SDR cannot go on, quitting with exit code %d.\n", main_mobile_exit_code);
-			*quit = 1;
+		if (main_mobile_sdr_poll(quit))
 			break;
-		}
-		/* an IQ file device played out: the normal end (exit 0) */
-		if (use_sdr && sdr_finished()) {
-			LOGP(DSENDER, LOGL_NOTICE, "The IQ file device has ended (read, or the time written), quitting.\n");
-			*quit = 1;
-			break;
-		}
-		/* the device's clock: a copy of what libsdr's control thread read (once a second,
-		 * lock changes logged), the monitor */
-		if (use_sdr) {
-			sdr_clock_poll();
-			clock_monitor_poll();
-			if (clock_report_asked) {
-				clock_report_asked = 0;
-				clock_monitor_report();
-			}
-		}
 #endif
 
 		/* process sound of all transceivers */
