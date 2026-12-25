@@ -51,6 +51,7 @@
 #define CHAN pocsag->sender.kanal
 
 #define PREAMBLE_COUNT		18
+#define SILENCE_TIME		0.003	/* carrier off between two speeds or polarities (s) */
 #define CODEWORD_PREAMBLE	0xaaaaaaaa
 #define CODEWORD_SYNC		0x7cd215d8
 #define CODEWORD_IDLE		0x7a89c197
@@ -1354,23 +1355,26 @@ static uint32_t batch_codeword(pocsag_t *pocsag)
 	return CODEWORD_IDLE;
 }
 
-/* The carrier is off between two speeds or polarities, for a receiver to notice the end: for the rest of this block of samples and
- * for the two blocks after it */
-static void send_silence(pocsag_t *pocsag)
+/* The carrier is off between two speeds or polarities, for a receiver to notice the end. Returns 1 when the silence is over */
+static int send_silence(pocsag_t *pocsag)
 {
 	if (pocsag->word_count == 0) {
 		/* the last bit is held for one bit at 512 baud before the carrier goes off */
 		fsk_nrz_mod_set_rate(&pocsag->fsk_mod, 512.0);
 		LOGP_CHAN(DPOCSAG, LOGL_INFO, "Speed switch: silence gap.\n");
+		pocsag->tx_silence_left = (int)(SILENCE_TIME * pocsag->sender.samplerate + 0.5);
+		pocsag->word_count = 1;
+		return 0;
 	}
-	if (++pocsag->word_count < 3)
-		return;
+	if (pocsag->tx_silence_left > 0)
+		return 0;
 	dsp_set_tx_group(pocsag, pocsag->tx_speed, pocsag->tx_polarity);
 	pocsag_new_state(pocsag, POCSAG_PREAMBLE);
 	pocsag->word_count = 0;
 	pocsag->idle_count = 0;
 	LOGP_CHAN(DPOCSAG, LOGL_INFO, "Silence complete, starting preamble at %d baud, %s polarity.\n",
 		  pocsag->tx_speed, (pocsag->tx_polarity < 0) ? "normal" : "inverted");
+	return 1;
 }
 
 /* The next codeword to send, -1 = carrier off */
@@ -1384,8 +1388,9 @@ int64_t get_codeword(pocsag_t *pocsag)
 
 	switch (pocsag->state) {
 	case POCSAG_SILENCE:
-		send_silence(pocsag);
-		return -1;
+		if (!send_silence(pocsag))
+			return -1;
+		/* FALLTHRU */
 	case POCSAG_PREAMBLE:
 		if (!pocsag->word_count)
 			LOGP_CHAN(DPOCSAG, LOGL_INFO, "Sending preamble.\n");

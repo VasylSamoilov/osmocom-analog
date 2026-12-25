@@ -1002,6 +1002,20 @@ again:
 				length -= gi;
 			}
 			pocsag->fsk_tx_buffer_pos = 0;
+			if (pocsag->state == POCSAG_SILENCE && !pocsag->tx_guard_left) {
+				int n = (length < pocsag->tx_silence_left) ? length : pocsag->tx_silence_left;
+
+				memset(samples, 0, sizeof(*samples) * n);
+				memset(power, 0, n);
+				samples += n;
+				power += n;
+				length -= n;
+				pocsag->tx_silence_left -= n;
+				fsk_nrz_mod_silence(&pocsag->fsk_mod);
+				if (!pocsag->tx_silence_left && length > 0)
+					goto again;
+				return;
+			}
 			if (length > 0) {
 				memset(samples, 0, sizeof(*samples) * length);
 				memset(power, 0, length);
