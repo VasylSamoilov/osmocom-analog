@@ -4391,180 +4391,168 @@ static int serial_idle(const rds_server_t *srv)
 	return srv->ep.type == RDS_EP_SERIAL && poll(&pfd, 1, 0) == 0;
 }
 
-int rds_server_poll(rds_server_t *srv)
+/* A waiting client is taken when none is connected */
+static void poll_accept(rds_server_t *srv)
+{
+	if (srv->client_fd == RDS_FD_NONE) {
+		struct sockaddr_in addr;
+		memset(&addr, 0, sizeof(addr));
+		int fd = tcp_accept(srv->listen_fd, &addr);
+		if (fd >= 0) {
+			srv->client_fd = fd;
+			srv->total_connections++;
+			srv->connect_time_us = time_us();
+			srv->last_rx_us = srv->connect_time_us;
+			strncpy(srv->client_ip, inet_ntoa(addr.sin_addr),
+				sizeof(srv->client_ip) - 1);
+			srv->client_ip[sizeof(srv->client_ip) - 1] = '\0';
+			srv->client_port = ntohs(addr.sin_port);
+			/* Reset ring buffers and parser state */
+			rds_ring_init(&srv->tx_ring);
+			rds_ring_init(&srv->rx_ring);
+			srv->uecp_in_frame = 0;
+			srv->uecp_len = 0;
+			srv->uecp_escaped = 0;
+			srv->setspy_remaining = 0;
+			srv->login_tune_grace_us = 0;
+			LOGP(DRADIO, LOGL_NOTICE,
+			     "%s: Client connected from %s:%d (connection #%llu)\n",
+			     rds_proto_name(srv->proto),
+			     srv->client_ip, srv->client_port,
+			     (unsigned long long)srv->total_connections);
+
+			/* the login: a salt of 16 random characters and a line feed; printable
+			 * ASCII (0x21 .. 0x7E) is the same read as bytes and as text */
+			if (srv->proto == RDS_PROTO_XDR_GTK) {
+				int i;
+				uint8_t salt_msg[XDR_AUTH_SALT_LEN + 1];
+				/* Use time + fd as entropy source */
+				uint64_t seed = (uint64_t)(time_us() ^ ((int64_t)fd << 32));
+				/* ASCII printable range: 0x21 ('!') to 0x7E ('~') = 94 chars
+				 * Avoid 0x20 (space) and control chars for safety */
+				for (i = 0; i < XDR_AUTH_SALT_LEN; i++) {
+					seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
+					srv->auth_salt[i] = 0x21 + (int)((seed >> 33) % 94);
+				}
+				memcpy(salt_msg, srv->auth_salt, XDR_AUTH_SALT_LEN);
+				salt_msg[XDR_AUTH_SALT_LEN] = '\n';
+				send(fd, salt_msg, sizeof(salt_msg), MSG_NOSIGNAL);
+				srv->auth_state = XDR_AUTH_WAIT;
+				srv->auth_deadline_us = time_us() + (int64_t)XDR_AUTH_TIMEOUT_S * 1000000LL;
+				/* the salt in the log */
+				char salt_str[XDR_AUTH_SALT_LEN + 1];
+				memcpy(salt_str, srv->auth_salt, XDR_AUTH_SALT_LEN);
+				salt_str[XDR_AUTH_SALT_LEN] = '\0';
+				LOGP(DRADIO, LOGL_INFO,
+				     "XDR-GTK: Sent auth salt to %s:%d: \"%s\"\n",
+				     srv->client_ip, srv->client_port, salt_str);
+			} else {
+				srv->auth_state = XDR_AUTH_NONE;
+			}
+		}
+	}
+}
+
+/* The login of a client that was sent the salt: its answer, or the end of the time for it */
+static void poll_login(rds_server_t *srv)
+{
+	ssize_t n;
+
+	/* Check timeout */
+	if (time_us() > srv->auth_deadline_us) {
+		LOGP(DRADIO, LOGL_ERROR,
+		     "XDR-GTK: Auth timeout from %s:%d, disconnecting\n",
+		     srv->client_ip, srv->client_port);
+		close(srv->client_fd);
+		srv->client_fd = RDS_FD_NONE;
+		srv->rx_bytes = 0;
+		srv->tx_bytes = 0;
+		return;
+	}
+	/* Try to read hash: 40 hex chars + \n = 41 bytes */
+	char rxbuf[XDR_AUTH_HASH_LEN + 2];
+	n = recv(srv->client_fd, rxbuf, XDR_AUTH_HASH_LEN + 1, MSG_PEEK);
+	if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
+		return;  /* Not arrived yet */
+	if (n == XDR_AUTH_HASH_LEN + 1) {
+		/* Consume the bytes */
+		recv(srv->client_fd, rxbuf, XDR_AUTH_HASH_LEN + 1, 0);
+		rxbuf[XDR_AUTH_HASH_LEN] = '\0';  /* Null-terminate, drop \n */
+
+		/* the salt in the log */
+		char salt_str[XDR_AUTH_SALT_LEN + 1];
+		memcpy(salt_str, srv->auth_salt, XDR_AUTH_SALT_LEN);
+		salt_str[XDR_AUTH_SALT_LEN] = '\0';
+		LOGP(DRADIO, LOGL_DEBUG,
+		     "XDR-GTK: Auth debug - salt: \"%s\"\n", salt_str);
+		LOGP(DRADIO, LOGL_DEBUG,
+		     "XDR-GTK: Auth debug - received hash: %s\n", rxbuf);
+
+		/* Compute expected hash */
+		char expected[XDR_AUTH_HASH_LEN + 1];
+		xdr_auth_hash(srv->auth_salt, srv->password, expected);
+
+		LOGP(DRADIO, LOGL_DEBUG,
+		     "XDR-GTK: Auth debug - expected hash: %s\n", expected);
+
+		if (strncasecmp(rxbuf, expected, XDR_AUTH_HASH_LEN) == 0) {
+			/* Auth OK */
+			srv->auth_state = XDR_AUTH_OK;
+			send(srv->client_fd, "a1\n", 3, MSG_NOSIGNAL);
+			/* Send online user count: o<users>,<guests> */
+			send(srv->client_fd, "o1,0\n", 5, MSG_NOSIGNAL);
+			/* Send current frequency if known */
+			if (srv->freq_khz > 0) {
+				char tbuf[32];
+				int tlen = snprintf(tbuf, sizeof(tbuf), "T%d\n", srv->freq_khz);
+				send(srv->client_fd, tbuf, tlen, MSG_NOSIGNAL);
+			}
+			/* Send de-emphasis if known */
+			if (srv->deemphasis >= 0) {
+				char dbuf[8];
+				int dlen = snprintf(dbuf, sizeof(dbuf), "D%d\n", srv->deemphasis);
+				send(srv->client_fd, dbuf, dlen, MSG_NOSIGNAL);
+			}
+			/* Start grace window: the client's first T after login is not followed */
+			srv->login_tune_grace_us = time_us() + XDR_LOGIN_TUNE_GRACE_US;
+			LOGP(DRADIO, LOGL_NOTICE,
+			     "XDR-GTK: Client %s:%d authenticated%s\n",
+			     srv->client_ip, srv->client_port,
+			     srv->password[0] ? "" : " (no password)");
+		} else {
+			/* Auth failed */
+			send(srv->client_fd, "a0\n", 3, MSG_NOSIGNAL);
+			LOGP(DRADIO, LOGL_ERROR,
+			     "XDR-GTK: Client %s:%d authentication failed, disconnecting\n",
+			     srv->client_ip, srv->client_port);
+			close(srv->client_fd);
+			srv->client_fd = RDS_FD_NONE;
+			srv->rx_bytes = 0;
+			srv->tx_bytes = 0;
+		}
+	} else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
+		/* Disconnected during auth */
+		LOGP(DRADIO, LOGL_NOTICE,
+		     "XDR-GTK: Client %s:%d disconnected during auth\n",
+		     srv->client_ip, srv->client_port);
+		close(srv->client_fd);
+		srv->client_fd = RDS_FD_NONE;
+		srv->rx_bytes = 0;
+		srv->tx_bytes = 0;
+	} else {
+		/* Debug: log partial receive */
+		LOGP(DRADIO, LOGL_DEBUG,
+		     "XDR-GTK: Auth debug - recv returned %ld (expected %d)\n",
+		     (long)n, XDR_AUTH_HASH_LEN + 1);
+	}
+}
+
+/* Bytes of the client into the receive buffer. Returns -1 when the client is gone */
+static int poll_read(rds_server_t *srv)
 {
 	uint8_t buf[IO_CHUNK_MAX];
 	ssize_t n;
-	int64_t now;
-	
-	/* Skip if disabled */
-	if (srv->ep.type == RDS_EP_NONE)
-		return 0;
-	
-	/* Accept new TCP connection */
-	if (srv->ep.type == RDS_EP_TCP && srv->listen_fd != RDS_FD_NONE) {
-		if (srv->client_fd == RDS_FD_NONE) {
-			struct sockaddr_in addr;
-			memset(&addr, 0, sizeof(addr));
-			int fd = tcp_accept(srv->listen_fd, &addr);
-			if (fd >= 0) {
-				srv->client_fd = fd;
-				srv->total_connections++;
-				srv->connect_time_us = time_us();
-				srv->last_rx_us = srv->connect_time_us;
-				strncpy(srv->client_ip, inet_ntoa(addr.sin_addr),
-					sizeof(srv->client_ip) - 1);
-				srv->client_ip[sizeof(srv->client_ip) - 1] = '\0';
-				srv->client_port = ntohs(addr.sin_port);
-				/* Reset ring buffers and parser state */
-				rds_ring_init(&srv->tx_ring);
-				rds_ring_init(&srv->rx_ring);
-				srv->uecp_in_frame = 0;
-				srv->uecp_len = 0;
-				srv->uecp_escaped = 0;
-				srv->setspy_remaining = 0;
-				srv->login_tune_grace_us = 0;
-				LOGP(DRADIO, LOGL_NOTICE,
-				     "%s: Client connected from %s:%d (connection #%llu)\n",
-				     rds_proto_name(srv->proto),
-				     srv->client_ip, srv->client_port,
-				     (unsigned long long)srv->total_connections);
 
-				/* XDR-GTK TCP auth: send 16-byte random salt + \n
-				 * 
-				 * COMPATIBILITY NOTE: We generate ASCII printable characters
-				 * (0x21-0x7E) instead of arbitrary bytes. This maintains
-				 * compatibility with XDR-GTK (which uses raw bytes) while also
-				 * working with fm-dx-webserver which incorrectly interprets
-				 * the salt as UTF-8 (Buffer.from(salt, 'utf-8')). Using ASCII
-				 * ensures both interpretations produce the same result. */
-				if (srv->proto == RDS_PROTO_XDR_GTK) {
-					int i;
-					uint8_t salt_msg[XDR_AUTH_SALT_LEN + 1];
-					/* Use time + fd as entropy source */
-					uint64_t seed = (uint64_t)(time_us() ^ ((int64_t)fd << 32));
-					/* ASCII printable range: 0x21 ('!') to 0x7E ('~') = 94 chars
-					 * Avoid 0x20 (space) and control chars for safety */
-					for (i = 0; i < XDR_AUTH_SALT_LEN; i++) {
-						seed = seed * 6364136223846793005ULL + 1442695040888963407ULL;
-						srv->auth_salt[i] = 0x21 + (int)((seed >> 33) % 94);
-					}
-					memcpy(salt_msg, srv->auth_salt, XDR_AUTH_SALT_LEN);
-					salt_msg[XDR_AUTH_SALT_LEN] = '\n';
-					send(fd, salt_msg, sizeof(salt_msg), MSG_NOSIGNAL);
-					srv->auth_state = XDR_AUTH_WAIT;
-					srv->auth_deadline_us = time_us() + (int64_t)XDR_AUTH_TIMEOUT_S * 1000000LL;
-					/* Debug: log salt (now ASCII printable) */
-					char salt_str[XDR_AUTH_SALT_LEN + 1];
-					memcpy(salt_str, srv->auth_salt, XDR_AUTH_SALT_LEN);
-					salt_str[XDR_AUTH_SALT_LEN] = '\0';
-					LOGP(DRADIO, LOGL_INFO,
-					     "XDR-GTK: Sent auth salt to %s:%d: \"%s\"\n",
-					     srv->client_ip, srv->client_port, salt_str);
-				} else {
-					srv->auth_state = XDR_AUTH_NONE;
-				}
-			}
-		}
-	}
-	
-	/* No client - nothing to do */
-	if (srv->client_fd == RDS_FD_NONE)
-		return 0;
-
-	/* XDR-GTK auth: handle pending challenge-response */
-	if (srv->proto == RDS_PROTO_XDR_GTK && srv->auth_state == XDR_AUTH_WAIT) {
-		/* Check timeout */
-		if (time_us() > srv->auth_deadline_us) {
-			LOGP(DRADIO, LOGL_ERROR,
-			     "XDR-GTK: Auth timeout from %s:%d, disconnecting\n",
-			     srv->client_ip, srv->client_port);
-			close(srv->client_fd);
-			srv->client_fd = RDS_FD_NONE;
-			srv->rx_bytes = 0;
-			srv->tx_bytes = 0;
-			return 0;
-		}
-		/* Try to read hash: 40 hex chars + \n = 41 bytes */
-		char rxbuf[XDR_AUTH_HASH_LEN + 2];
-		n = recv(srv->client_fd, rxbuf, XDR_AUTH_HASH_LEN + 1, MSG_PEEK);
-		if (n < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-			return 0;  /* Not arrived yet */
-		if (n == XDR_AUTH_HASH_LEN + 1) {
-			/* Consume the bytes */
-			recv(srv->client_fd, rxbuf, XDR_AUTH_HASH_LEN + 1, 0);
-			rxbuf[XDR_AUTH_HASH_LEN] = '\0';  /* Null-terminate, drop \n */
-
-			/* Debug: log salt (now ASCII printable) */
-			char salt_str[XDR_AUTH_SALT_LEN + 1];
-			memcpy(salt_str, srv->auth_salt, XDR_AUTH_SALT_LEN);
-			salt_str[XDR_AUTH_SALT_LEN] = '\0';
-			LOGP(DRADIO, LOGL_DEBUG,
-			     "XDR-GTK: Auth debug - salt: \"%s\"\n", salt_str);
-			LOGP(DRADIO, LOGL_DEBUG,
-			     "XDR-GTK: Auth debug - received hash: %s\n", rxbuf);
-
-			/* Compute expected hash */
-			char expected[XDR_AUTH_HASH_LEN + 1];
-			xdr_auth_hash(srv->auth_salt, srv->password, expected);
-
-			LOGP(DRADIO, LOGL_DEBUG,
-			     "XDR-GTK: Auth debug - expected hash: %s\n", expected);
-
-			if (strncasecmp(rxbuf, expected, XDR_AUTH_HASH_LEN) == 0) {
-				/* Auth OK */
-				srv->auth_state = XDR_AUTH_OK;
-				send(srv->client_fd, "a1\n", 3, MSG_NOSIGNAL);
-				/* Send online user count (xdrd format: o<users>,<guests>) */
-				send(srv->client_fd, "o1,0\n", 5, MSG_NOSIGNAL);
-				/* Send current frequency if known */
-				if (srv->freq_khz > 0) {
-					char tbuf[32];
-					int tlen = snprintf(tbuf, sizeof(tbuf), "T%d\n", srv->freq_khz);
-					send(srv->client_fd, tbuf, tlen, MSG_NOSIGNAL);
-				}
-				/* Send de-emphasis if known */
-				if (srv->deemphasis >= 0) {
-					char dbuf[8];
-					int dlen = snprintf(dbuf, sizeof(dbuf), "D%d\n", srv->deemphasis);
-					send(srv->client_fd, dbuf, dlen, MSG_NOSIGNAL);
-				}
-				/* Start grace window: suppress XDR-GTK's first T after login */
-				srv->login_tune_grace_us = time_us() + XDR_LOGIN_TUNE_GRACE_US;
-				LOGP(DRADIO, LOGL_NOTICE,
-				     "XDR-GTK: Client %s:%d authenticated%s\n",
-				     srv->client_ip, srv->client_port,
-				     srv->password[0] ? "" : " (no password)");
-			} else {
-				/* Auth failed */
-				send(srv->client_fd, "a0\n", 3, MSG_NOSIGNAL);
-				LOGP(DRADIO, LOGL_ERROR,
-				     "XDR-GTK: Client %s:%d authentication failed, disconnecting\n",
-				     srv->client_ip, srv->client_port);
-				close(srv->client_fd);
-				srv->client_fd = RDS_FD_NONE;
-				srv->rx_bytes = 0;
-				srv->tx_bytes = 0;
-			}
-		} else if (n == 0 || (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK)) {
-			/* Disconnected during auth */
-			LOGP(DRADIO, LOGL_NOTICE,
-			     "XDR-GTK: Client %s:%d disconnected during auth\n",
-			     srv->client_ip, srv->client_port);
-			close(srv->client_fd);
-			srv->client_fd = RDS_FD_NONE;
-			srv->rx_bytes = 0;
-			srv->tx_bytes = 0;
-		} else {
-			/* Debug: log partial receive */
-			LOGP(DRADIO, LOGL_DEBUG,
-			     "XDR-GTK: Auth debug - recv returned %ld (expected %d)\n",
-			     (long)n, XDR_AUTH_HASH_LEN + 1);
-		}
-		return 0;
-	}
-	
-	/* Read from socket/serial to RX ring (non-blocking) */
 	n = read(srv->client_fd, buf, IO_CHUNK_MAX);
 	if (n > 0) {
 		char hexbuf[IO_CHUNK_MAX * 3 + 1];
@@ -4601,7 +4589,7 @@ int rds_server_poll(rds_server_t *srv)
 		srv->client_fd = RDS_FD_NONE;
 		srv->rx_bytes = 0;
 		srv->tx_bytes = 0;
-		return 0;
+		return -1;
 	} else if (n < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
 		/* Read error (includes keepalive-triggered ECONNRESET/ETIMEDOUT) */
 		char dur[32];
@@ -4615,27 +4603,18 @@ int rds_server_poll(rds_server_t *srv)
 		srv->client_fd = RDS_FD_NONE;
 		srv->rx_bytes = 0;
 		srv->tx_bytes = 0;
-		return 0;
+		return -1;
 	}
-	
-	/* Process RX commands (protocol-specific) */
-	switch (srv->proto) {
-	case RDS_PROTO_XDR_GTK:
-		rx_process_xdr(srv);
-		break;
-	case RDS_PROTO_UECP:
-		rx_process_uecp(srv);
-		break;
-	case RDS_PROTO_ASCII_G:
-		rx_process_asciig(srv);
-		break;
-	case RDS_PROTO_RDSSPY:
-		/* RDS Spy output uses Spy group format, but accepts ASCII-G commands on input */
-		rx_process_rdsspy(srv);
-		break;
-	}
-	
-	/* Drain TX ring to socket (non-blocking) */
+
+	return 0;
+}
+
+/* The send buffer to the client, as much as it takes. Returns -1 when the client is gone */
+static int poll_write(rds_server_t *srv)
+{
+	uint8_t buf[IO_CHUNK_MAX];
+	ssize_t n;
+
 	while (!rds_ring_empty(&srv->tx_ring)) {
 		int len = rds_ring_used(&srv->tx_ring);
 		if (len > IO_CHUNK_MAX)
@@ -4662,9 +4641,58 @@ int rds_server_poll(rds_server_t *srv)
 			srv->client_fd = RDS_FD_NONE;
 			srv->rx_bytes = 0;
 			srv->tx_bytes = 0;
-			return 0;
+			return -1;
 		}
 	}
+
+	return 0;
+}
+
+int rds_server_poll(rds_server_t *srv)
+{
+	int64_t now;
+	
+	/* Skip if disabled */
+	if (srv->ep.type == RDS_EP_NONE)
+		return 0;
+	
+	/* Accept new TCP connection */
+	if (srv->ep.type == RDS_EP_TCP && srv->listen_fd != RDS_FD_NONE) {
+		poll_accept(srv);
+	}
+	
+	/* No client - nothing to do */
+	if (srv->client_fd == RDS_FD_NONE)
+		return 0;
+
+	/* XDR-GTK auth: handle pending challenge-response */
+	if (srv->proto == RDS_PROTO_XDR_GTK && srv->auth_state == XDR_AUTH_WAIT) {
+		poll_login(srv);
+		return 0;
+	}
+	
+	if (poll_read(srv) < 0)
+		return 0;
+
+	/* Process RX commands (protocol-specific) */
+	switch (srv->proto) {
+	case RDS_PROTO_XDR_GTK:
+		rx_process_xdr(srv);
+		break;
+	case RDS_PROTO_UECP:
+		rx_process_uecp(srv);
+		break;
+	case RDS_PROTO_ASCII_G:
+		rx_process_asciig(srv);
+		break;
+	case RDS_PROTO_RDSSPY:
+		/* RDS Spy output uses Spy group format, but accepts ASCII-G commands on input */
+		rx_process_rdsspy(srv);
+		break;
+	}
+	
+	if (poll_write(srv) < 0)
+		return 0;
 	
 	/* Periodic signal report (XDR-GTK only) - but NOT during scan
 	 * because S messages trigger scan_update_value() which sets scan.active=FALSE
