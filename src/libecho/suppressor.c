@@ -205,6 +205,28 @@ void echo_suppressor_configure(echo_suppressor_state_t *state, const echo_suppre
 	set_delay(state, delay_ms, state->ramp_ms);
 }
 
+/* Start values: an energy history without signal, full gain, no near-end speech */
+static void set_start_values(echo_suppressor_state_t *state)
+{
+	for (int i = 0; i < state->history_size; i++)
+		state->tx_energy_history[i] = -100.0;
+	
+	state->history_write_pos = 0;
+	state->delayed_tx_energy = -100.0;
+	
+	/* Initialize state */
+	state->tx_hangover = 0;
+	state->rx_gain = 1.0;
+	state->rx_gain_target = 1.0;
+	
+	/* Set configuration */
+	state->near_hangover = 0;
+	state->near_slot = -1000000;
+	
+	/* Energy smoothing factor */
+	state->energy_alpha = 0.3;
+}
+
 /* Initialize echo suppressor */
 echo_suppressor_state_t *echo_suppressor_init(int sample_rate, int frame_size,
                                                const echo_suppressor_config_t *config)
@@ -246,23 +268,7 @@ echo_suppressor_state_t *echo_suppressor_init(int sample_rate, int frame_size,
 		return NULL;
 	}
 	
-	for (int i = 0; i < state->history_size; i++)
-		state->tx_energy_history[i] = -100.0;
-	
-	state->history_write_pos = 0;
-	state->delayed_tx_energy = -100.0;
-	
-	/* Initialize state */
-	state->tx_hangover = 0;
-	state->rx_gain = 1.0;
-	state->rx_gain_target = 1.0;
-	
-	/* Set configuration */
-	state->near_hangover = 0;
-	state->near_slot = -1000000;
-	
-	/* Energy smoothing factor */
-	state->energy_alpha = 0.3;
+	set_start_values(state);
 	
 	/* Attack time (Bell/CCITT: 1-5ms) - fast to catch plosives. The rates are per sample. */
 	int attack_samples = (config->ramp_ms * sample_rate) / 1000;
