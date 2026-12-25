@@ -3693,6 +3693,142 @@ static double get_time(void)
 	return (double)tv.tv_sec + (double)tv.tv_nsec / 1000000000.0;
 }
 
+/* The channels, each modulated at 0 Hz and moved to its offset, summed at the SDR rate into buff (engine mode: their
+ * DSP rate samples go to the group's TX ring). Returns the number of SDR rate samples made */
+static int sdr_write_channels(sdr_t *sdr, sample_t **samples, uint8_t **power, int num, int *on, int channels, float *buff)
+{
+	int c, s;
+	int n, total = -1;
+
+	for (c = 0; c < channels + (sdr->paging_channel ? 1 : 0); c++) {
+		sdr_chan_t *ch = &sdr->chan[c];
+
+		memset(sdr->modbuff, 0, sizeof(*sdr->modbuff) * num * 2);
+		if (c == sdr->paging_channel && sdr->paging_channel) {
+			/* the paging channel carries the channel switched to it; else
+			 * it runs without carrier, so its states stay continuous */
+			int pc;
+
+			for (pc = 0; pc < channels; pc++)
+				if (on[pc])
+					break;
+			if (pc < channels)
+				fm_modulate_complex(&ch->fm_mod, samples[pc], power[pc], num, sdr->modbuff);
+			else
+				fm_modulate_complex(&ch->fm_mod, sdr->zero_spl, sdr->zero_power, num, sdr->modbuff);
+		} else if (on[c] && sdr->paging_channel) {
+			/* switched to the paging channel: this one without carrier */
+			fm_modulate_complex(&ch->fm_mod, sdr->zero_spl, sdr->zero_power, num, sdr->modbuff);
+		} else if (ch->am)
+			am_modulate_complex(&ch->am_mod, samples[c], power[c], num, sdr->modbuff);
+		else
+			fm_modulate_complex(&ch->fm_mod, samples[c], power[c], num, sdr->modbuff);
+		for (s = 0; s < num; s++) {
+			sdr->ch_i[s] = sdr->modbuff[2 * s];
+			sdr->ch_q[s] = sdr->modbuff[2 * s + 1];
+		}
+		if (sdr->use_engine) {
+			/* the channel's DSP samples, a row of all channels goes
+			 * into the group's TX ring below */
+			memcpy(sdr->eng_i[c], sdr->ch_i, num * sizeof(*sdr->ch_i));
+			memcpy(sdr->eng_q[c], sdr->ch_q, num * sizeof(*sdr->ch_q));
+			continue;
+		}
+		n = channelizer_tx_process(&ch->tx_ch, sdr->ch_i, sdr->ch_q, num, buff);
+		if (total >= 0 && n != total)
+			LOGP(DSDR, LOGL_ERROR, "TX synthesizers out of step (%d / %d samples), please fix!\n", n, total);
+		total = n;
+	}
+	if (sdr->use_engine) {
+		double chan_tx_freq[SDR_STATUS_MAX_CHANNELS];
+		int written = sdr_port_write(sdr->port, sdr->eng_i, sdr->eng_q, num);
+
+		if (written < num)
+			LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow (%d of %d DSP samples fit)!\n", written, num);
+		/* the channels' state; the IQ levels count in the TX thread */
+		for (c = 0; c < channels && c < SDR_STATUS_MAX_CHANNELS; c++)
+			chan_tx_freq[c] = sdr->chan[c].tx_frequency;
+		sdr_status_tx_accumulate(NULL, 0, power, num, channels, sdr->amplitude, chan_tx_freq);
+		/* a TX file read fast without an RX file: the clock follows what is sent */
+		if (tx_driver == 8 && rx_driver != 8)
+			sdr_file_clock_advance(num, sdr->samplerate);
+		return num;
+	}
+	return total;
+}
+
+/* The caller's IQ of the whole band at the SDR rate into buff (on a backend: to its ring at the DSP rate).
+ * Returns the number of SDR rate samples made */
+static int sdr_write_band(sdr_t *sdr, sample_t **samples, int num, float *buff)
+{
+	int s;
+	/* channels = 0: the caller's IQ (interleaved float) is the whole band */
+	float *in = (float *)samples;
+
+	if (sdr->band_client) {
+		/* on the backend: the channel's rows at its level (1 / N max
+		 * of full scale, as every channel there) */
+		int written;
+
+		for (s = 0; s < num; s++) {
+			sdr->eng_i[0][s] = in[2 * s] * sdr->amplitude;
+			sdr->eng_q[0][s] = in[2 * s + 1] * sdr->amplitude;
+		}
+		written = sdr_port_write(sdr->port, sdr->eng_i, sdr->eng_q, num);
+		if (written < num)
+			LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow (%d of %d DSP samples fit)!\n", written, num);
+		return num;
+	}
+	for (s = 0; s < num; s++) {
+		sdr->ch_i[s] = in[2 * s];
+		sdr->ch_q[s] = in[2 * s + 1];
+	}
+	return channelizer_tx_process(&sdr->band_tx, sdr->ch_i, sdr->ch_q, num, buff);
+}
+
+/* The SDR rate IQ (sent pairs) into the ring of the TX thread */
+static void sdr_write_ring(sdr_t *sdr, float *buff, int sent)
+{
+	/* store data towards SDR in ring buffer */
+	int fill, space, in;
+
+	fill = (sdr->thread_write.in - sdr->thread_write.out + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
+	space = (sdr->thread_write.out - sdr->thread_write.in + sdr->thread_write.buffer_size - 2 + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
+
+	/* debug fill level */
+	if (fill > sdr->thread_write.max_fill)
+		sdr->thread_write.max_fill = fill;
+	if (sdr->thread_write.max_fill_timer == 0.0)
+		sdr->thread_write.max_fill_timer = get_time();
+	if (get_time() - sdr->thread_write.max_fill_timer > 1.0) {
+		sdr->thread_write.max_fill = 0;
+		sdr->thread_write.max_fill_timer += 1.0;
+	}
+
+	/* the ring holds SDR rate samples */
+	if (space < sent * 2) {
+		LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow!\n");
+		sent = space / 2;
+	}
+#ifdef DEBUG_BUFFER
+	printf("Writing %d samples to write buffer.\n", sent);
+#endif
+	in = sdr->thread_write.in;
+	{
+		int first = (sdr->thread_write.buffer_size - in) / 2;	/* IQ pairs up to the end of the ring */
+
+		if (first > sent)
+			first = sent;
+		/* the ring's volatile only orders the index updates (with
+		 * __sync_synchronize); the samples are plain copies */
+		memcpy((float *)sdr->thread_write.buffer + in, buff, first * 2 * sizeof(*buff));
+		memcpy((float *)sdr->thread_write.buffer, buff + first * 2, (sent - first) * 2 * sizeof(*buff));
+		in = (in + sent * 2) % sdr->thread_write.buffer_size;
+	}
+	__sync_synchronize();
+	sdr->thread_write.in = in;
+}
+
 int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum paging_signal __attribute__((unused)) *paging_signal, int *on, int channels)
 {
 	sdr_t *sdr = (sdr_t *)inst;
@@ -3727,86 +3863,13 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 	} else
 		memset(buff, 0, sizeof(*buff) * 2 * channelizer_tx_max(channels ? &sdr->chan[0].tx_ch : &sdr->band_tx, num));
 	if (channels) {
-		int n, total = -1;
-
-		for (c = 0; c < channels + (sdr->paging_channel ? 1 : 0); c++) {
-			sdr_chan_t *ch = &sdr->chan[c];
-
-			memset(sdr->modbuff, 0, sizeof(*sdr->modbuff) * num * 2);
-			if (c == sdr->paging_channel && sdr->paging_channel) {
-				/* the paging channel carries the channel switched to it; else
-				 * it runs without carrier, so its states stay continuous */
-				int pc;
-
-				for (pc = 0; pc < channels; pc++)
-					if (on[pc])
-						break;
-				if (pc < channels)
-					fm_modulate_complex(&ch->fm_mod, samples[pc], power[pc], num, sdr->modbuff);
-				else
-					fm_modulate_complex(&ch->fm_mod, sdr->zero_spl, sdr->zero_power, num, sdr->modbuff);
-			} else if (on[c] && sdr->paging_channel) {
-				/* switched to the paging channel: this one without carrier */
-				fm_modulate_complex(&ch->fm_mod, sdr->zero_spl, sdr->zero_power, num, sdr->modbuff);
-			} else if (ch->am)
-				am_modulate_complex(&ch->am_mod, samples[c], power[c], num, sdr->modbuff);
-			else
-				fm_modulate_complex(&ch->fm_mod, samples[c], power[c], num, sdr->modbuff);
-			for (s = 0; s < num; s++) {
-				sdr->ch_i[s] = sdr->modbuff[2 * s];
-				sdr->ch_q[s] = sdr->modbuff[2 * s + 1];
-			}
-			if (sdr->use_engine) {
-				/* the channel's DSP samples, a row of all channels goes
-				 * into the group's TX ring below */
-				memcpy(sdr->eng_i[c], sdr->ch_i, num * sizeof(*sdr->ch_i));
-				memcpy(sdr->eng_q[c], sdr->ch_q, num * sizeof(*sdr->ch_q));
-				continue;
-			}
-			n = channelizer_tx_process(&ch->tx_ch, sdr->ch_i, sdr->ch_q, num, buff);
-			if (total >= 0 && n != total)
-				LOGP(DSDR, LOGL_ERROR, "TX synthesizers out of step (%d / %d samples), please fix!\n", n, total);
-			total = n;
-		}
-		if (sdr->use_engine) {
-			double chan_tx_freq[SDR_STATUS_MAX_CHANNELS];
-			int written = sdr_port_write(sdr->port, sdr->eng_i, sdr->eng_q, num);
-
-			if (written < num)
-				LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow (%d of %d DSP samples fit)!\n", written, num);
-			/* the channels' state; the IQ levels count in the TX thread */
-			for (c = 0; c < channels && c < SDR_STATUS_MAX_CHANNELS; c++)
-				chan_tx_freq[c] = sdr->chan[c].tx_frequency;
-			sdr_status_tx_accumulate(NULL, 0, power, num, channels, sdr->amplitude, chan_tx_freq);
-			/* a TX file read fast without an RX file: the clock follows what is sent */
-			if (tx_driver == 8 && rx_driver != 8)
-				sdr_file_clock_advance(num, sdr->samplerate);
+		sent = sdr_write_channels(sdr, samples, power, num, on, channels, buff);
+		if (sdr->use_engine)
 			return num;
-		}
-		sent = total;
 	} else {
-		/* channels = 0: the caller's IQ (interleaved float) is the whole band */
-		float *in = (float *)samples;
-
-		if (sdr->band_client) {
-			/* on the backend: the channel's rows at its level (1 / N max
-			 * of full scale, as every channel there) */
-			int written;
-
-			for (s = 0; s < num; s++) {
-				sdr->eng_i[0][s] = in[2 * s] * sdr->amplitude;
-				sdr->eng_q[0][s] = in[2 * s + 1] * sdr->amplitude;
-			}
-			written = sdr_port_write(sdr->port, sdr->eng_i, sdr->eng_q, num);
-			if (written < num)
-				LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow (%d of %d DSP samples fit)!\n", written, num);
+		sent = sdr_write_band(sdr, samples, num, buff);
+		if (sdr->band_client)
 			return num;
-		}
-		for (s = 0; s < num; s++) {
-			sdr->ch_i[s] = in[2 * s];
-			sdr->ch_q[s] = in[2 * s + 1];
-		}
-		sent = channelizer_tx_process(&sdr->band_tx, sdr->ch_i, sdr->ch_q, num, buff);
 	}
 	/* keep the sum within the range of the device (all carriers at full level) */
 	for (s = 0; s < sent * 2; s++)
@@ -3822,46 +3885,8 @@ int sdr_write(void *inst, sample_t **samples, uint8_t **power, int num, enum pag
 		sdr_status_tx_iq_accumulate(buff, sent);
 
 	record_iq(1, buff, sent, sdr->wavespl0, sdr->wavespl1);
-	if (sdr->threads) {
-		/* store data towards SDR in ring buffer */
-		int fill, space, in;
-
-		fill = (sdr->thread_write.in - sdr->thread_write.out + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
-		space = (sdr->thread_write.out - sdr->thread_write.in + sdr->thread_write.buffer_size - 2 + sdr->thread_write.buffer_size) % sdr->thread_write.buffer_size;
-
-		/* debug fill level */
-		if (fill > sdr->thread_write.max_fill)
-			sdr->thread_write.max_fill = fill;
-		if (sdr->thread_write.max_fill_timer == 0.0)
-			sdr->thread_write.max_fill_timer = get_time();
-		if (get_time() - sdr->thread_write.max_fill_timer > 1.0) {
-			sdr->thread_write.max_fill = 0;
-			sdr->thread_write.max_fill_timer += 1.0;
-		}
-
-		/* the ring holds SDR rate samples */
-		if (space < sent * 2) {
-			LOGP(DSDR, LOGL_ERROR, "Write SDR buffer overflow!\n");
-			sent = space / 2;
-		}
-#ifdef DEBUG_BUFFER
-		printf("Writing %d samples to write buffer.\n", sent);
-#endif
-		in = sdr->thread_write.in;
-		{
-			int first = (sdr->thread_write.buffer_size - in) / 2;	/* IQ pairs up to the end of the ring */
-
-			if (first > sent)
-				first = sent;
-			/* the ring's volatile only orders the index updates (with
-			 * __sync_synchronize); the samples are plain copies */
-			memcpy((float *)sdr->thread_write.buffer + in, buff, first * 2 * sizeof(*buff));
-			memcpy((float *)sdr->thread_write.buffer, buff + first * 2, (sent - first) * 2 * sizeof(*buff));
-			in = (in + sent * 2) % sdr->thread_write.buffer_size;
-		}
-		__sync_synchronize();
-		sdr->thread_write.in = in;
-	}
+	if (sdr->threads)
+		sdr_write_ring(sdr, buff, sent);
 
 	/* a TX file written fast without an RX file: the clock follows what is sent */
 	if (tx_driver == 8 && rx_driver != 8)
