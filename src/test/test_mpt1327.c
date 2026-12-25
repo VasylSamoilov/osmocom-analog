@@ -137,11 +137,18 @@ static void run(int num)
 				ends++;
 			}
 			was_sending[i] = transmits[i];
+			/* link establishment time, 16 bit reversals and SYNT start a transmission (3.3.1) */
+			if (length > 32 && length < 64 && (channels[i] != cc || cc->dsp_mode == DSP_MODE_TRAFFIC)) {
+				check(!was_sending[i] && bits == (0xaaaaULL << 16 | SYNT) << (64 - length), "a transmission on a traffic channel starts with link establishment time");
+				check(length - 32 >= 6 && length - 32 <= 12, "the link establishment time is 6 to 12 bits (6.1.2.2)");
+				transmits[i] = 1;
+				continue;
+			}
 			transmits[i] = (length == 64);
 			if (length != 64)
 				continue;
-			if ((channels[i] != cc || cc->dsp_mode == DSP_MODE_TRAFFIC) && (bits == (0xaaaaULL << 16 | SYNT) || bits == (0xaaaaaaaaaaaaULL << 16 | SYNT))) {
-				check((bits >> 63) == (uint64_t)was_sending[i], "only bit reversals precede a message that follows another one (3.3.2)");
+			if ((channels[i] != cc || cc->dsp_mode == DSP_MODE_TRAFFIC) && bits == (0xaaaaaaaaaaaaULL << 16 | SYNT)) {
+				check(was_sending[i], "only bit reversals precede a message that follows another one (3.3.2)");
 				continue;
 			}
 			if (channels[i] != cc && !(bits >> 63)) {

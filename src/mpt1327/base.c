@@ -48,6 +48,7 @@
 #define CALLER_CHECK_RETRY	3,0	/* asked again; all tries end below TW (60 s) less its tolerance of 10 % (9.1.1.10) */
 #define CALLER_CHECK_LIMIT	54	/* no message to the calling unit later than this (s) */
 #define TRIES_CALLER_CHECK	3
+#define TC_LET_BITS		6	/* link establishment time of a transmission on a traffic channel, at least 6 bits (6.1.2.2) */
 #define DEMAND_SECONDS		5	/* a registration within this time after ALHR is the reply to it */
 #define TRIES_AHY		2
 #define TRIES_AHYC		2
@@ -2042,7 +2043,7 @@ static int send_codeword_traffic(mpt1327_t *mpt1327, mpt1327_codeword_t *codewor
 		/* a message that follows another one is preceded by bit reversals only (3.3.2) */
 		codeword->type = (sched->state == SCHED_STATE_TC_ADDR || sched->state == SCHED_STATE_TC_DATA) ? MPT_NEXT_SYNT : MPT_START_SYNT;
 		sched->state = SCHED_STATE_TC_SYNT;
-		return 64;
+		return (codeword->type == MPT_START_SYNT) ? TC_LET_BITS + 32 : 64;
 	}
 
 	if (!clear) {
@@ -2085,6 +2086,9 @@ int mpt1327_send_codeword(mpt1327_t *mpt1327, uint64_t *bits)
 
 	if (num)
 		*bits = mpt1327_encode_codeword(&codeword);
+	/* only the last bits of the link establishment time are sent */
+	if (num && codeword.type == MPT_START_SYNT)
+		*bits <<= 64 - num;
 	return num;
 }
 
