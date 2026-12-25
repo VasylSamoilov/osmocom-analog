@@ -3699,8 +3699,7 @@ static void rds_paging_frames_variable(rds_paging_frames_t *fr, const rds_paging
 		if (remaining < 0) remaining = 0;
 		padded_len = ((remaining + 7) / 8) * 8;
 		/* at least one end group: all fill when the digits are all
-		 * gone already (international, 4 or fewer in the header) -
-		 * it was sent unfilled (8 nibbles off the stack) */
+		 * gone already (international, 4 or fewer in the header) */
 		if (padded_len == 0)
 			padded_len = 8;
 		for (i = len; i < di + padded_len; i++)
@@ -4399,9 +4398,7 @@ static int rds_generate_clock_time(rds_encoder_t *rds)
 	time_t now = get_time_t() + rds->ct_correction;
 	struct tm t_now_buf, t_last_buf;
 
-	/* Use reentrant gmtime_r if available, or just copy immediately.
-	 * Since we can't assume gmtime_r exists on all platforms (though likely on Linux),
-	 * we'll use a safe pattern with standard gmtime */
+	/* gmtime gives one static result: each is copied before the next call */
 
 	struct tm *ptr = gmtime(&now);
 	if (ptr) memcpy(&t_now_buf, ptr, sizeof(struct tm));
