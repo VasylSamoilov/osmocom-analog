@@ -109,8 +109,12 @@ enum squelch_result squelch(squelch_t *squelch, double rf_level_db, double durat
 	/* measure noise floor and calibrate threashold_db */
 	if (squelch->auto_state) {
 		squelch->auto_count += duration;
-		squelch->auto_level_sum += rf_level_db;
-		squelch->auto_level_count++;
+		if (isfinite(rf_level_db)) {
+			squelch->auto_level_sum += rf_level_db;
+			squelch->auto_level_count++;
+		}
+		if (squelch->auto_count >= SQUELCH_AUTO_TIME && !squelch->auto_level_count)
+			squelch->auto_count = 0.0;
 		if (squelch->auto_count >= SQUELCH_AUTO_TIME) {
 			double noise_db, threshold_db;
 			noise_db = squelch->auto_level_sum / (double) squelch->auto_level_count;
