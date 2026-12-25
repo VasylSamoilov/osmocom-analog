@@ -3561,6 +3561,69 @@ int sdr_start(void *inst)
 	return 0;
 }
 
+/* The buffers, channels, recordings and the engine of an instance released, then the instance itself */
+static void sdr_close_free(sdr_t *sdr)
+{
+	free(sdr->modbuff);
+	free(sdr->modbuff_I);
+	free(sdr->modbuff_Q);
+	free(sdr->modbuff_carrier);
+	free(sdr->wavespl0);
+	free(sdr->wavespl1);
+	free(sdr->ch_i);
+	free(sdr->ch_q);
+	free(sdr->zero_power);
+	free(sdr->zero_spl);
+	free(sdr->rx_lin);
+	free(sdr->rx_gap_zero);
+	free(sdr->tx_sum);
+	record_stop(0, 1);
+	record_stop(1, 1);
+	if (sdr->chan) {
+		int c;
+
+		for (c = 0; c < sdr->channels + (sdr->paging_channel ? 1 : 0); c++) {
+			fm_mod_exit(&sdr->chan[c].fm_mod);
+			if (c < sdr->channels) {
+				fm_demod_exit(&sdr->chan[c].fm_demod);
+				if (sdr->chan[c].rx_fir_on)
+					resamp_exit(&sdr->chan[c].rx_fir);
+				sdr->chan[c].rx_fir_on = 0;
+				free(sdr->chan[c].rx_off_sum);
+				sdr->chan[c].rx_off_sum = NULL;
+				am_mod_exit(&sdr->chan[c].am_mod);
+				am_demod_exit(&sdr->chan[c].am_demod);
+			}
+			if (sdr->chan[c].rx_init && !sdr->use_engine)
+				channelizer_exit(&sdr->chan[c].rx_ch);
+			if (sdr->chan[c].tx_init && !sdr->use_engine)
+				channelizer_exit(&sdr->chan[c].tx_ch);
+		}
+		free(sdr->chan);
+	}
+	if (sdr->band_rx_init)
+		channelizer_exit(&sdr->band_rx);
+	if (sdr->band_tx_init)
+		channelizer_exit(&sdr->band_tx);
+	/* the device threads are stopped: the engine and its group go;
+	 * on a backend the registration ends with the connection */
+	if (sdr->use_client)
+		sdr_client_close(&sdr->client);
+	else if (sdr->use_engine)
+		sdr_engine_exit(&sdr->engine);
+	if (sdr->eng_i) {
+		int b;
+
+		for (b = 0; b < sdr->eng_n; b++) {
+			free(sdr->eng_i[b]);
+			free(sdr->eng_q[b]);
+		}
+	}
+	free(sdr->eng_i);
+	free(sdr->eng_q);
+	free(sdr);
+}
+
 void sdr_close(void *inst)
 {
 	sdr_t *sdr = (sdr_t *)inst;
@@ -3619,67 +3682,8 @@ void sdr_close(void *inst)
 	rx_driver = 0;
 	memset(front_end, 0, sizeof(front_end));
 
-	if (sdr) {
-		free(sdr->modbuff);
-		free(sdr->modbuff_I);
-		free(sdr->modbuff_Q);
-		free(sdr->modbuff_carrier);
-		free(sdr->wavespl0);
-		free(sdr->wavespl1);
-		free(sdr->ch_i);
-		free(sdr->ch_q);
-		free(sdr->zero_power);
-		free(sdr->zero_spl);
-		free(sdr->rx_lin);
-		free(sdr->rx_gap_zero);
-		free(sdr->tx_sum);
-		record_stop(0, 1);
-		record_stop(1, 1);
-		if (sdr->chan) {
-			int c;
-
-			for (c = 0; c < sdr->channels + (sdr->paging_channel ? 1 : 0); c++) {
-				fm_mod_exit(&sdr->chan[c].fm_mod);
-				if (c < sdr->channels) {
-					fm_demod_exit(&sdr->chan[c].fm_demod);
-					if (sdr->chan[c].rx_fir_on)
-						resamp_exit(&sdr->chan[c].rx_fir);
-					sdr->chan[c].rx_fir_on = 0;
-					free(sdr->chan[c].rx_off_sum);
-					sdr->chan[c].rx_off_sum = NULL;
-					am_mod_exit(&sdr->chan[c].am_mod);
-					am_demod_exit(&sdr->chan[c].am_demod);
-				}
-				if (sdr->chan[c].rx_init && !sdr->use_engine)
-					channelizer_exit(&sdr->chan[c].rx_ch);
-				if (sdr->chan[c].tx_init && !sdr->use_engine)
-					channelizer_exit(&sdr->chan[c].tx_ch);
-			}
-			free(sdr->chan);
-		}
-		if (sdr->band_rx_init)
-			channelizer_exit(&sdr->band_rx);
-		if (sdr->band_tx_init)
-			channelizer_exit(&sdr->band_tx);
-		/* the device threads are stopped: the engine and its group go;
-		 * on a backend the registration ends with the connection */
-		if (sdr->use_client)
-			sdr_client_close(&sdr->client);
-		else if (sdr->use_engine)
-			sdr_engine_exit(&sdr->engine);
-		if (sdr->eng_i) {
-			int b;
-
-			for (b = 0; b < sdr->eng_n; b++) {
-				free(sdr->eng_i[b]);
-				free(sdr->eng_q[b]);
-			}
-		}
-		free(sdr->eng_i);
-		free(sdr->eng_q);
-		free(sdr);
-		sdr = NULL;
-	}
+	if (sdr)
+		sdr_close_free(sdr);
 
 	display_spectrum_exit();
 }
