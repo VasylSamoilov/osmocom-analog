@@ -1037,6 +1037,7 @@ int main(int argc, char *argv[])
 
 	double total_ppm = result.ppm_offset + applied_ppm;
 	char stored[800] = "", stored_path[700] = "";
+	sdr_clock_status_t clock;
 	/* the host's crystal, free: the SDR's sample clock (now known: total_ppm, + = slow) against
 	 * CLOCK_MONOTONIC_RAW over the run, and what NTP corrects of it (the kernel's frequency) */
 	double host_fit = 0.0, host_se = 0.0, host_span = 0.0, host_ppm = NAN, ntp_ppm = NAN;
@@ -1057,6 +1058,9 @@ int main(int argc, char *argv[])
 	if (json_output) {
 		printf("{\"success\": true, \"ppm\": %.6f, ", total_ppm);
 		printf("\"stored\": \"%s\", ", stored_path);
+		printf("\"clock_source\": \"%s\", ", sdr_cal_clock(0));
+		if (sdr_clock_status(&clock) == 0 && !isnan(clock.temperature))
+			printf("\"temperature\": %.1f, ", clock.temperature);
 		if (applied_ppm != 0.0)
 			printf("\"applied_ppm\": %.6f, \"residual_ppm\": %.6f, ", applied_ppm, result.ppm_offset);
 		printf("\"towers\": %d, \"agree\": %d, \"disagree\": %s, \"spread_ppm\": %.6f, ",

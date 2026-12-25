@@ -105,6 +105,7 @@ function calibrationView() {
 			facts.append(
 				row('Result', 'measured'),
 				row('Clock error', r.ppm.toFixed(3) + ' ppm'),
+				row('Clock source', show(r.clock_source) + (r.temperature == null ? '' : ', the radio at ' + r.temperature.toFixed(1) + ' \u00b0C')),
 				row('Towers used', r.agree + ' of ' + r.towers + (r.disagree ? ', the others disagree' : '') + ', spread ' + r.spread_ppm.toFixed(3) + ' ppm'),
 				row('Stored', r.stored ? 'yes, in ' + r.stored : 'no'),
 				row('Measured with', 'gain ' + r.rx_gain_db + ' dB, ' + r.samplerate + ' S/s, in ' + r.time_s + ' s'));
@@ -216,7 +217,7 @@ App.pages.check = (() => {
 				card('Calibrate the clock of a receiver',
 					el('div', { class: 'row' }, labelled('Radio', calRadio.node), labelled('Bands (900, 1800, lte3 ...)', calBand),
 						calButton, calMessage),
-					el('p', { class: 'help' }, 'recalibrate needs the radio for itself and takes minutes. Its result goes to the calibration store; a program uses it when the clock correction of the radio on page 1 is "stored measurement". Its output is below.'),
+					el('p', { class: 'help' }, 'recalibrate needs the radio for itself and takes minutes. It measures the clock source that is set for the radio on page 1. Its result goes to the calibration store; a program on the same clock source uses it when the clock correction of the radio is "stored measurement". Its output is below.'),
 					calView.node),
 				card('Started from here', children.node));
 		},

@@ -23,10 +23,10 @@ const ARGS_HELP = {
 
 /* The radios the user has picked, kept by the bridge in its file:
  * { id, name, driver, args, connection, rxfile, txfile, rate, rxgain, txgain, rxant, txant, ppm, correction, use,
- *   timestamps, more, parameters: { at, rx, tx, clock_sources, duplex, time_stamps } } with the parameters as
+ *   timestamps, clock, more, parameters: { at, rx, tx, clock_sources, duplex, time_stamps } } with the parameters as
  * osmo-sdr-list --probe gives them and connection as it lists it ('usb', 'network', 'local' or empty).
  * use is 'rx' or 'tx' for a radio that is opened in one direction only, timestamps '1' or '0', correction
- * 'none', 'stored' or 'ppm' (see correctionOf()). */
+ * 'none', 'stored' or 'ppm' (see correctionOf()), clock the clock source, empty for the device's own choice. */
 const Radios = {
 	list: [],
 	loaded: false,		/* the bridge has told its list */
@@ -165,6 +165,7 @@ function radioArgs(r, needs, rxClock) {
 	if (r.driver === 'file') { addOption(a, '--sdr-rx-file', r.rxfile); addOption(a, '--sdr-tx-file', r.txfile); }
 	if (opens) a.push(opens === 'rx' ? '--sdr-rx-only' : '--sdr-tx-only');
 	else addOption(a, '--sdr-timestamps', stamps);
+	if (isLive(r)) addOption(a, '--sdr-clock-source', r.clock);
 	addOption(a, '--sdr-samplerate', r.rate);
 	if (r.driver !== 'file') {
 		if (rx) addOption(a, '--sdr-rx-gain', r.rxgain);
@@ -192,6 +193,7 @@ function pairArgs(rx, tx) {
 		}
 		a.push(name + r.driver);
 		addOption(a, name + 'device-args', r.args);
+		if (isLive(r)) addOption(a, name + 'clock-source', r.clock);
 		addOption(a, name + 'samplerate', r.rate);
 		if (r.driver !== 'rpitx') {
 			addOption(a, name + 'gain', r[side + 'gain']);
@@ -242,7 +244,7 @@ function radioSelect(side) {
 function addRadio(driver, args, name, connection) {
 	const id = Radios.list.reduce((m, r) => Math.max(m, r.id), 0) + 1;
 
-	Radios.list.push({ id: id, name: name || DRIVERS[driver].split(',')[0] + ' ' + id, driver: driver, args: args || '', connection: connection || '', rxfile: '', txfile: '', rate: '', rxgain: '', txgain: '', rxant: '', txant: '', ppm: '', correction: 'none', use: '', timestamps: '' });
+	Radios.list.push({ id: id, name: name || DRIVERS[driver].split(',')[0] + ' ' + id, driver: driver, args: args || '', connection: connection || '', rxfile: '', txfile: '', rate: '', rxgain: '', txgain: '', rxant: '', txant: '', ppm: '', correction: 'none', use: '', timestamps: '', clock: '' });
 	saveRadios();
 }
 
@@ -416,6 +418,13 @@ App.pages.radios = (() => {
 		return choiceInput(r, key, [['', 'default']].concat(names.map(n => [n, l.antennas.includes(n) ? n : n + ' (not on the device)'])));
 	}
 
+	/* The clock source, one of those that the device has */
+	function clockInput(r, sources) {
+		const names = !r.clock || sources.includes(r.clock) ? sources : sources.concat([r.clock]);
+
+		return choiceInput(r, 'clock', [['', 'default']].concat(names.map(n => [n, sources.includes(n) ? n : n + ' (not on the device)'])));
+	}
+
 	/* A field of a card: the input under its label and two lines of room for a hint */
 	function field(text, input, hint) {
 		return labelled(text, input, hint instanceof Node ? hint : el('span', { class: 'hint' }, hint || ''));
@@ -452,12 +461,13 @@ App.pages.radios = (() => {
 		const state = el('span', { class: 'state', 'data-state': 'parameters' });
 		const failed = el('p', { class: 'bad', 'data-state': 'failed', hidden: true });
 		const rx = sideGroup(r, 'rx'), tx = sideGroup(r, 'tx');
-		const clocks = r.parameters && r.parameters.clock_sources.length ? 'Clock sources of this radio (--sdr-clock-source): ' + r.parameters.clock_sources.join(', ') : '';
+		const clocks = (r.parameters && r.parameters.clock_sources) || [];
 
 		correction.value = correctionOf(r);
 		if (!file) both.push(el('div', { class: 'field' }, el('span', { class: 'caption' }, 'Clock correction'), el('div', { class: 'pair' }, correction, ppm), correctionHint));
 		if (isLive(r) && duplex === 'full') both.push(field('Use for', choiceInput(r, 'use', [['', 'RX and TX'], ['rx', 'RX only'], ['tx', 'TX only']]), useHint));
 		if (stampsOffered(r)) both.push(field('TX time stamps', stamps, stampHint));
+		if (isLive(r) && (clocks.length || r.clock)) both.push(field('Clock source', clockInput(r, clocks), 'default: the device\'s choice, mostly internal'));
 
 		const node = el('section', { class: 'card radio', 'data-radio': r.id },
 			el('div', { class: 'card-head' },
@@ -471,7 +481,7 @@ App.pages.radios = (() => {
 			el('div', { class: 'groups' },
 				el('div', { class: 'group both', 'data-group': 'both' }, el('h3', {}, file || duplex === 'full' || duplex === 'half' ? 'Both directions' : 'Radio'), el('div', { class: 'fields' }, both)),
 				rx, tx),
-			labelled('More options', textInput(r, 'more', { placeholder: 'as on the command line, for example --sdr-bandwidth 2000000' }), clocks ? el('span', { class: 'hint one' }, clocks) : null, 'wide'));
+			labelled('More options', textInput(r, 'more', { placeholder: 'as on the command line, for example --sdr-bandwidth 2000000' }), null, 'wide'));
 
 		function update() {
 			const busy = Object.values(Radios.probing).includes(r.id);

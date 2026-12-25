@@ -51,6 +51,10 @@ clock, so the receive antenna stays among its options.
 drivers that use the option. They need the receive stream of the same radio: with TX only and with
 two radios the programs send without them, and the choice is not passed.
 
+"Clock source" (`--sdr-clock-source`, with two radios `--sdr-rx-clock-source` and `--sdr-tx-clock-source`) is
+one of those that the radio has, once its parameters are read. Left at default the device decides. A
+calibration measures the clock source set here, and is used on that one only.
+
 "Clock correction" is one of:
 
 - none: a measurement in the calibration store is not used (the program only names it in its output);
