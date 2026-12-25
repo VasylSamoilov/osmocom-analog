@@ -239,6 +239,7 @@ void clients_control_poll(void)
 void clients_control_start(struct sdr_backend *b)
 {
 	backend = b;
+	control_program(NULL, "backend");
 	control_add(&programs);
 	clients_control_poll();
 }

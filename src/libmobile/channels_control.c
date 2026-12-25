@@ -198,6 +198,7 @@ int channels_control_add(const char *program, int tx, int rx)
 	int rc = 0;
 
 	channels_control_remove();
+	control_program(program, "network");
 	for (sender = sender_head; sender && channels_n < MAX_SENDER; sender = sender->next) {
 		channel = &channels[channels_n];
 		snprintf(channel->path, sizeof(channel->path), "%s/ch%d", program, channels_n);

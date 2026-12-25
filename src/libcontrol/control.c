@@ -1869,6 +1869,67 @@ void control_poll(double now)
 }
 
 /*
+ * The program
+ */
+
+typedef struct program_status {
+	char	root[40];
+	int	kind;
+	double	started_at;
+} program_status_t;
+
+static const char *const program_kinds[] = { "tool", "network", "pager", "radio", "backend", NULL };
+
+static const control_field_t program_fields[] = {
+	{ .name = "root", .type = CONTROL_STRING, .offset = offsetof(program_status_t, root), .help = "path of the program's own components, empty: none" },
+	{ .name = "kind", .type = CONTROL_ENUM, .offset = offsetof(program_status_t, kind), .choices = program_kinds },
+	{ .name = "started_at", .type = CONTROL_DOUBLE, .offset = offsetof(program_status_t, started_at), .unit = "s", .help = "since 1970" },
+	{ .name = NULL }
+};
+
+static const control_field_t exit_fields[] = {
+	{ .name = "code", .type = CONTROL_INT, .offset = 0, .help = "exit code of the program" },
+	{ .name = NULL }
+};
+
+static const control_event_t program_events[] = {
+	{ .name = "exit", .help = "the program ends, the connections are closed after it", .fields = exit_fields },
+	{ .name = NULL }
+};
+
+static program_status_t program_status;
+static int program_told, exit_code;
+
+static void program_get_status(void __attribute__((unused)) *obj, void *status)
+{
+	*(program_status_t *)status = program_status;
+}
+
+static const control_component_t program_component = {
+	.path = "program", .help = "the program itself", .status = program_fields, .status_size = sizeof(program_status_t),
+	.get_status = program_get_status, .events = program_events,
+};
+
+void control_program(const char *root, const char *kind)
+{
+	int i;
+
+	if (program_told)
+		return;
+	program_told = 1;
+	snprintf(program_status.root, sizeof(program_status.root), "%s", root ? root : "");
+	for (i = 0; kind && program_kinds[i]; i++) {
+		if (!strcmp(program_kinds[i], kind))
+			program_status.kind = i;
+	}
+}
+
+void control_exit_code(int code)
+{
+	exit_code = code;
+}
+
+/*
  * The socket
  */
 
@@ -2047,6 +2108,7 @@ static void remove_old_sockets(const char *dir)
 int control_start(const char *program, const char *version, const char *where)
 {
 	char path[512], dir[400] = "";
+	struct timespec t;
 	entry_t *e;
 	int fd, i, rc;
 
@@ -2100,6 +2162,9 @@ int control_start(const char *program, const char *version, const char *where)
 		clients[i].fd = -1;
 	listen_fd = fd;
 	next_poll = 0.0;
+	clock_gettime(CLOCK_REALTIME, &t);
+	program_status.started_at = t.tv_sec + t.tv_nsec / 1e9;
+	control_add(&program_component);
 	LOGP(DCONTROL, LOGL_INFO, "Control socket %s\n", path);
 	return 0;
 }
@@ -2123,6 +2188,7 @@ void control_stop(void)
 
 	if (listen_fd < 0)
 		return;
+	control_event(&program_component, "exit", &exit_code);
 	for (i = 0; i < MAX_CLIENTS; i++) {
 		client = &clients[i];
 		if (client->fd < 0)
@@ -2151,6 +2217,7 @@ void control_stop(void)
 	}
 	close(listen_fd);
 	listen_fd = -1;
+	control_remove(&program_component);
 	if (unlink_path)
 		unlink(unlink_path);
 	free(unlink_path);

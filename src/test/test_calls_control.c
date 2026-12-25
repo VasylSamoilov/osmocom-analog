@@ -482,7 +482,7 @@ int main(void)
 	test_rows();
 	test_echo();
 	calls_control_remove();
-	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is left at the end");
+	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[\"program\"]") != NULL, "nothing is left at the end");
 	control_stop();
 	close(fd);
 	call_exit();

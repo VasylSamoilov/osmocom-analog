@@ -347,7 +347,7 @@ int main(void)
 		return 1;
 
 	got = ask("{\"op\":\"hello\"}");
-	check(strstr(got, "\"sdr\",\"sdr/rx\",\"sdr/rx/level\",\"sdr/rx/record\",\"sdr/bias\",\"sdr/rx/file\",\"sdr/clock\",\"sdr/rx/ch0\",\"sdr/rx/ch1\"]") != NULL, "the components of a receiver");
+	check(strstr(got, "\"sdr\",\"sdr/rx\",\"sdr/rx/level\",\"sdr/rx/record\",\"sdr/bias\",\"sdr/rx/file\",\"sdr/clock\",\"sdr/rx/ch0\",\"sdr/rx/ch1\",\"program\"]") != NULL, "the components of a receiver");
 	check(isnan(get("sdr/rx/level.peak")), "no level before the start");
 	sdr_start(sdr);
 	for (i = 0; i < 2; i++)
@@ -374,10 +374,28 @@ int main(void)
 	recording(sdr, samples);
 	calibration(sdr);
 
+	/* the device cannot go on */
+	ask("{\"op\":\"subscribe\",\"addr\":\"sdr\",\"every\":1000}");
+	ask("{\"op\":\"subscribe\",\"addr\":\"program\",\"every\":1000}");
+	sdr_control_fatal(1);
+	check(!strstr(ask("{\"op\":\"hello\"}"), "tx_broken"), "an IQ file that has failed is no broken transmitter");
+	sdr_control_fatal(3);
+	got = ask("{\"op\":\"hello\"}");
+	check(strstr(got, "{\"event\":\"happened\",\"addr\":\"sdr.tx_broken\",") == got && strstr(got, "\"values\":{\"code\":3}}\n"), "a broken transmitter is told with the exit code");
+	ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr\"}");
+
 	sdr_control_remove();
-	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[]") != NULL, "nothing is offered after the end");
+	check(strstr(ask("{\"op\":\"hello\"}"), "\"components\":[\"program\"]") != NULL, "nothing is offered after the end");
 	sdr_close(sdr);
 	control_stop();
+	{
+		char last[400];
+		ssize_t n = recv(fd, last, sizeof(last) - 1, MSG_DONTWAIT);
+
+		last[(n > 0) ? n : 0] = '\0';
+		check(strstr(last, "{\"event\":\"happened\",\"addr\":\"program.exit\",") == last
+		   && strstr(last, "\"values\":{\"code\":3}}\n{\"event\":\"closing\",\"reason\":\"program ends\"}\n"), "the end of the program: the exit code, then closing");
+	}
 	close(fd);
 	unlink(file);
 	transmitter();

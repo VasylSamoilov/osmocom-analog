@@ -3701,6 +3701,7 @@ int main(int argc, char *argv[])
 		}
 		if (sdr_fatal()) {
 			exit_rc = sdr_fatal();
+			sdr_control_fatal(exit_rc);
 			break;
 		}
 
@@ -3754,6 +3755,7 @@ error_start:
 		tcsetattr(0, TCSANOW, &term_orig);
 	
 error:
+	control_exit_code((!exit_rc && wave_fatal_error()) ? 1 : exit_rc);
 	main_close(sdr, num_started);
 
 	return exit_rc;

@@ -327,7 +327,7 @@ static void test_operations(int fd)
 
 	got = ask(fd, "{\"id\":1,\"op\":\"hello\"}");
 	check(strstr(got, "{\"id\":1,\"ok\":true,\"program\":\"test\",\"version\":\"1.0\",\"protocol\":1,") == got
-	      && strstr(got, "\"components\":[\"sdr/rx\",\"sdr/rx2\"]}\n"), "hello");
+	      && strstr(got, "\"components\":[\"sdr/rx\",\"sdr/rx2\",\"program\"]}\n"), "hello");
 	expect(fd, "{\"id\":\"x\",\"op\":\"get\",\"addr\":\"sdr/rx.gain\"}", "{\"id\":\"x\",\"ok\":true,\"value\":20}");
 	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.code\"}", "{\"ok\":true,\"value\":\"023\"}");
 	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.level\"}", "{\"ok\":true,\"value\":null}");
@@ -848,6 +848,32 @@ static void test_end(const char *path)
 	close(result[1]);
 }
 
+/* What the program tells about itself, and its end */
+static void test_program(const char *path)
+{
+	static const char closing[] = "{\"event\":\"closing\",\"reason\":\"program ends\"}\n";
+	const char *got;
+	int fd, other;
+
+	control_start("test", "1.0", path);
+	fd = client(path);
+	other = client(path);
+	got = ask(fd, "{\"op\":\"get\",\"addr\":\"program\"}");
+	check(strstr(got, "{\"ok\":true,\"values\":{\"program.root\":\"sdr\",\"program.kind\":\"radio\",\"program.started_at\":") == got
+	   && fabs(atof(strstr(got, "started_at") + 12) - (double)time(NULL)) < 5.0, "the program: what the first call has said, and the time of its start");
+	ask(fd, "{\"op\":\"subscribe\",\"addr\":\"program\"}");
+	ask(other, "{\"op\":\"subscribe\",\"addr\":\"sdr\"}");
+	control_exit_code(3);
+	control_stop();
+	got = take(fd);
+	check(strstr(got, "{\"event\":\"happened\",\"addr\":\"program.exit\",") == got && strstr(got, "\"values\":{\"code\":3}}\n") && count(got, "\n") == 2
+	   && strstr(got, closing) == got + strlen(got) - strlen(closing), "the end of the program: the exit code, then closing");
+	check(!strcmp(take(other), closing), "a client that does not cover the program has only closing");
+	close(fd);
+	close(other);
+	control_exit_code(0);
+}
+
 /* A socket file that nobody listens on */
 static void make_socket(const char *path)
 {
@@ -1035,6 +1061,8 @@ int main(void)
 	snprintf(path, sizeof(path), "%s/s", dir);
 
 	test_json();
+	control_program("sdr", "radio");
+	control_program("other", "pager");
 	check(control_add(&rx) == 0 && control_add(&fixed) == 0 && control_add(&rx) == -EEXIST && control_add(&dotted) == -EINVAL, "components");
 	check(control_start("test", "1.0", path) == 0, "the socket opens");
 	fd = client(path);
@@ -1050,6 +1078,7 @@ int main(void)
 	test_tool(path);
 	close(fd);
 	test_end(path);
+	test_program(path);
 	test_tcp_tool(full);
 	test_names(full);
 	control_remove(&rx);

@@ -1837,6 +1837,7 @@ exit:
 	if (sdr) {
 		if (sdr_rx_overflow)
 			rx_overflows++;
+		control_exit_code(ret);
 		control_stop();
 		sdr_control_remove();
 		sdr_close(sdr);

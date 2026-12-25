@@ -153,6 +153,11 @@ int control_start(const char *program, const char *version, const char *where);
 void control_poll(double now);
 /* Such a clock: the time since the computer has started (s) */
 double control_time(void);
+/* What the component "program" tells about the program: the path of its own components ("nmt"), NULL: none, and
+ * its kind: "network", "pager", "radio", "backend", NULL: a tool. The first call counts. */
+void control_program(const char *root, const char *kind);
+/* The exit code that the event "exit" of the component "program" tells when the socket is closed; 0 without this call */
+void control_exit_code(int code);
 /* Command line help of the option --control <where> */
 void control_print_help(void);
 /* Close the socket and all clients; the components stay */

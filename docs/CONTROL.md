@@ -160,6 +160,8 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<network>/ch<n>.sent` | a stream: what modulates the transmitter of the channel, in Hz with FM, also while the carrier is off |
 | `<network>/ch<n>` | channel number, type (`CC`, `TC`, ...), state, the phones or pagers that are served or wait on it, frequencies. A subscriber is told a new state and new phones at once, not at its `every`; `ermes`, `golay` and `mobitex` show no state |
 | `config` | the config file and how many settings were changed since the start and not saved; `save` |
+| `program` | every program: `root`, the path of its own components (`nmt`, empty for a tool); `kind`: `network`, `pager`, `radio`, `backend` or `tool`; `started_at`, seconds since 1970. Event `exit` with the exit `code` when the program ends, before the connections are closed |
+| `sdr.tx_broken` | an event: the device takes no more samples to send, the program ends with the exit `code` that follows in `program.exit` |
 | `<network>/calls` | not with pagers: calls at present, made, received and answered since the start, cause of the last end; events `ended` with numbers, time and cause, and `digit` for each DTMF digit a phone sends in a call (AMPS, NMT) |
 | `<network>/calls/<n>` | a call: state, direction, numbers, radio channel, codec, hold, how long; `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it). A subscriber gets `added` when the call is set up, each change of its state at once, and at its end the event `ended` of `<network>/calls`, then `removed`; also for a call that ends at once. Channel, codec and hold are looked at once per `every` |
 | `<network>/calls/<n>.from_phone`, `<network>/calls/<n>.to_phone` | streams: the audio of a call, 8000 per second, 1 is full scale: what the phone says, and what comes from the other side, also while the phone has it on hold. Without what the network adds for the phone: digits and the tone of a waiting call. There are samples only while the speech path is open |
@@ -311,7 +313,7 @@ has no `seq` and no time, and there is no answer to it:
 | `too many clients` | 16 are connected, this one is refused |
 | `idle` | the connection has sent no request in its first 30 s. One that has sent a request may stay silent as long as it likes |
 | `output not read` | more than 4 MB of answers and events wait for the client. The line that is being sent is completed, the later ones are dropped; the client has 5 s to take the rest |
-| `program ends` | the program ends. What waits for the clients is sent first, for at most 0.2 s for all of them together |
+| `program ends` | the program ends. What waits for the clients is sent first, for at most 0.2 s for all of them together. A client that has subscribed to `program` gets the event `program.exit` with the exit code before this line |
 
 A connection that has become a stream over TCP has only chunks and gets no such line.
 

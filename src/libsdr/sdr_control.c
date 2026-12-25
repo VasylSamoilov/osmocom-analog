@@ -104,6 +104,16 @@ static const control_action_t device_actions[] = {
 	{ .name = NULL }
 };
 
+static const control_field_t broken_fields[] = {
+	{ .name = "code", .type = CONTROL_INT, .offset = 0, .help = "exit code that the program ends with" },
+	{ .name = NULL }
+};
+
+static const control_event_t device_events[] = {
+	{ .name = "tx_broken", .help = "the device takes no more samples to send, the program ends", .fields = broken_fields },
+	{ .name = NULL }
+};
+
 /*
  * sdr/rx and sdr/tx
  */
@@ -900,6 +910,7 @@ static int rpitx_apply(void __attribute__((unused)) *obj, const void *cfg, char 
 static const control_component_t device = {
 	.path = "sdr", .help = "the radio", .settings = device_settings, .cfg_size = sizeof(device_cfg_t), .get_cfg = device_get_cfg,
 	.status = device_fields, .status_size = sizeof(device_status_t), .get_status = device_get_status, .actions = device_actions,
+	.events = device_events,
 };
 static control_stream_t rx_streams[] = {
 	{ .name = "iq", .help = "the samples of the device, I and Q, 1 is full scale", .channels = 2 },
@@ -1132,6 +1143,14 @@ int sdr_control_add(void *inst)
 	else if (channels_n)
 		sdr_set_channel_tap(channel_tap);
 	return rc;
+}
+
+void sdr_control_fatal(int code)
+{
+	/* 1: an IQ file has failed; the other codes are those of the transmit path of a device */
+	if (code > 1)
+		control_event(&device, "tx_broken", &code);
+	control_exit_code(code);
 }
 
 void sdr_control_remove(void)

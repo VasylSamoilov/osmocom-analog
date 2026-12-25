@@ -2167,6 +2167,7 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 {
 	int fm = radio->modulation == MODULATION_FM, rc = 0, i;
 
+	control_program("sdr", "radio");
 	if (rx) {
 		rc = add(n, radio, meter, "rx", NULL, -1, &station);
 		if (rc == 0)

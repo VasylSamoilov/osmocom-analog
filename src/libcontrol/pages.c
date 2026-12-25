@@ -179,6 +179,7 @@ int pages_open(const char *name, const pages_ops_t *ops)
 
 	pages_close();
 	snprintf(network, sizeof(network), "%s", name);
+	control_program(name, "pager");
 	network_component.actions = ops->actions;
 	for (i = 0; i < EVENTS_MAX && ops->events && ops->events[i].name; i++)
 		network_events[1 + i] = ops->events[i];

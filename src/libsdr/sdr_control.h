@@ -9,6 +9,8 @@
  * 0, or -ENODEV, -ENOMEM */
 int sdr_control_add(void *inst);
 void sdr_control_remove(void);
+/* The SDR cannot go on (sdr_fatal()) and the program ends with this exit code: the clients of the socket are told */
+void sdr_control_fatal(int code);
 
 /* For the SDR backend, main thread: the front end of a direction (tx) as a message for its
  * programs, and a change that one asks for. 0 or -errno, the reason in why */
