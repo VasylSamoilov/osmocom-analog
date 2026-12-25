@@ -240,6 +240,8 @@ void subscriber_heard(const char *number, enum subscriber_state state, const cha
 	if (channel)
 		snprintf(s->info.channel, sizeof(s->info.channel), "%s", channel);
 	set_changed();
+	if (s->offered)
+		control_changed(&s->c);
 }
 
 void subscriber_gone(const char *number)
@@ -250,6 +252,8 @@ void subscriber_gone(const char *number)
 		return;
 	s->info.state = SUBSCRIBER_GONE;
 	set_changed();
+	if (s->offered)
+		control_changed(&s->c);
 }
 
 void subscribers_all_gone(void)

@@ -112,6 +112,29 @@ int main(void)
 	check(is("/0_1_2.number", "\"0.1/2\""), "a number with characters of an address");
 	check(strstr(ask("{\"op\":\"do\",\"addr\":\"net/subscribers/5550003.forget\"}"), "\"ok\":true") && is(".known", "3"), "one is forgotten");
 
+	/* what a subscriber is told, with an interval that never comes */
+	{
+		const char *got;
+
+		ask("{\"op\":\"subscribe\",\"addr\":\"net/subscribers\",\"every\":1000}");
+		subscriber_heard("5550004", SUBSCRIBER_REGISTERED, "attach", "esn=1", "25");
+		got = ask("{\"op\":\"hello\"}");
+		check(strstr(got, "{\"event\":\"added\",\"addr\":\"net/subscribers/5550004\",") == got
+		   && strstr(got, "\"values\":{\"number\":\"5550004\",\"state\":\"registered\",\"how\":\"attach\",\"ids\":\"esn=1\",\"channel\":\"25\",")
+		   && strstr(got, "\"count\":1,\"heard\":true,\"call\":0}}\n{\"ok\":true"), "a new phone: one added with all its values");
+		subscriber_heard("5550004", SUBSCRIBER_SEEN, "call", NULL, "26");
+		got = ask("{\"op\":\"hello\"}");
+		check(strstr(got, "{\"event\":\"changed\",\"addr\":\"net/subscribers/5550004.how\",") == got && strstr(got, "\"value\":\"call\"}")
+		   && strstr(got, "\"addr\":\"net/subscribers/5550004.count\",") && !strstr(got, "5550004.state"), "heard again: what has changed is told at once");
+		subscriber_gone("5550004");
+		got = ask("{\"op\":\"hello\"}");
+		check(strstr(got, "{\"event\":\"changed\",\"addr\":\"net/subscribers/5550004.state\",") == got && strstr(got, "\"value\":\"gone\"}"),
+		      "it no longer answers: told at once");
+		got = ask("{\"op\":\"do\",\"addr\":\"net/subscribers/5550004.forget\"}");
+		check(strstr(got, "{\"ok\":true}\n{\"event\":\"removed\",\"addr\":\"net/subscribers/5550004\",") == got, "forgotten: removed");
+		ask("{\"op\":\"unsubscribe\",\"addr\":\"net/subscribers\"}");
+	}
+
 	/* a restart */
 	subscribers_close();
 	check(stat(FILE_NAME, &st) == 0 && (st.st_mode & 0777) == 0600, "the file is only for its owner");
