@@ -503,12 +503,185 @@ static void gain_samples(sample_t *samples, int length, double gain)
 		*samples++ *= gain;
 }
 
+/* TX samples of every channel of the device: from its transceiver or the audio loop, to the level of the radio */
+static void prepare_tx_channels(sender_t *sender, sample_t **samples, uint8_t **power, int count, enum paging_signal *paging_signal, int *on)
+{
+	sender_t *inst;
+	int i;
+
+	/* loop through all channels */
+	for (i = 0, inst = sender; inst; i++, inst = inst->slave) {
+		/* load TX data from audio loop or from sender instance */
+		if (inst->loopback == 3)
+			jitter_load_samples(&inst->loop_dejitter, (uint8_t *)samples[i], count, sizeof(*(samples[i])), NULL, NULL);
+		else
+			sender_send(inst, samples[i], power[i], count);
+		/* internal loopback: loop back TX audio to RX */
+		if (inst->loopback == 1) {
+			display_wave(&inst->dispwav, samples[i], count, inst->max_display);
+			if (inst->wave_stream)
+				control_stream_samples(inst->wave_stream, &samples[i], count);
+			sender_receiving = inst;
+			sender_receive(inst, samples[i], count, 0.0);
+			sender_receiving = NULL;
+		}
+		/* do pre emphasis towards radio */
+		if (inst->pre_emphasis)
+			pre_emphasis(&inst->estate, samples[i], count);
+		/* tx gain */
+		if (inst->tx_gain != 1.0)
+			gain_samples(samples[i], count, inst->tx_gain);
+		/* normal level to frequency deviation of speech level */
+		gain_samples(samples[i], count, inst->speech_deviation);
+		/* LEVEL debug: the final deviation, as transmitted */
+		if (inst->level_debug) {
+			int s;
+
+			for (s = 0; s < count; s++) {
+				double a = fabs(samples[i][s]);
+
+				if (a > inst->lv_peak)
+					inst->lv_peak = a;
+				if (inst->max_deviation > 0.0 && a > inst->max_deviation)
+					inst->lv_over++;
+			}
+			inst->lv_samples += count;
+			if (inst->lv_samples >= inst->samplerate) {
+				LOGP(DSENDER, LOGL_NOTICE, "(chan %s) LEVEL network->mobile transmitted: peak deviation %.0f Hz (max %.0f Hz), %ld samples over the max\n",
+				     inst->kanal, inst->lv_peak, inst->max_deviation, inst->lv_over);
+				inst->lv_peak = 0.0;
+				inst->lv_samples = 0;
+				inst->lv_over = 0;
+			}
+		}
+		/* set paging signal */
+		paging_signal[i] = inst->paging_signal;
+		on[i] = inst->paging_on;
+	}
+}
+
+/* TX samples to the wave file, from the wave file and to the streams of sent audio */
+static void record_tx_audio(sender_t *sender, sample_t **samples, int count)
+{
+	sender_t *inst;
+	int i;
+
+	if (sender->wave_tx_rec.fp)
+		wave_write(&sender->wave_tx_rec, samples, count);
+	if (sender->wave_tx_play.fp)
+		wave_read(&sender->wave_tx_play, samples, count);
+	for (i = 0, inst = sender; inst; i++, inst = inst->slave) {
+		if (inst->sent_stream)
+			control_stream_samples(inst->sent_stream, &samples[i], count);
+	}
+}
+
+/* RX samples to the wave file and from the wave file; without an audio device the end of that file ends the run */
+static void record_rx_audio(sender_t *sender, int *quit, sample_t **samples, int count)
+{
+	if (sender->wave_rx_rec.fp)
+		wave_write(&sender->wave_rx_rec, samples, count);
+	if (sender->wave_rx_play.fp) {
+		wave_read(&sender->wave_rx_play, samples, count);
+		/* -a none: the RX wave file is the only input, so its end
+		 * ends the run - after 2 s of silence for the decoders to
+		 * finish a frame, as the IQ wave device does */
+		if (sender->audio_open == audio_none_open && !sender->wave_rx_play.left) {
+			if (!sender->rx_wave_pad) {
+				sender->rx_wave_pad = sender->samplerate * 2;
+				LOGP(DSENDER, LOGL_NOTICE, "RX wave end - padding %d samples for the decoders to flush.\n",
+				     sender->rx_wave_pad);
+			}
+			sender->rx_wave_pad -= count;
+			if (sender->rx_wave_pad <= 0) {
+				LOGP(DSENDER, LOGL_NOTICE, "RX wave padding done, quitting.\n");
+				*quit = 1;
+			}
+		}
+	}
+}
+
+/* RX samples of every channel of the device: to normal level, filtered and given to its transceiver */
+static void process_rx_channels(sender_t *sender, sample_t **samples, int count, double *rf_level_db)
+{
+	sender_t *inst;
+	int i;
+
+	/* loop through all channels */
+	for (i = 0, inst = sender; inst; i++, inst = inst->slave) {
+		int lv = inst->level_debug && inst->speech_deviation > 0.0, s;
+
+		/* LEVEL debug: the demodulator output as it comes, in Hz */
+		if (lv) {
+			for (s = 0; s < count; s++) {
+				double f = samples[i][s], a = fabs(f);
+
+				inst->rxlv.sum += f;
+				inst->rxlv.sumsq += f * f;
+				if (a > inst->rxlv.peak)
+					inst->rxlv.peak = a;
+				if (inst->max_deviation > 0.0 && a > inst->max_deviation)
+					inst->rxlv.over++;
+			}
+			inst->rxlv.n += count;
+			inst->rxlv.rf_sum += rf_level_db[i];
+			inst->rxlv.rf_n++;
+		}
+		/* frequency deviation of speech level to normal level */
+		gain_samples(samples[i], count, 1.0 / inst->speech_deviation);
+		/* rx gain */
+		if (inst->rx_gain != 1.0)
+			gain_samples(samples[i], count, inst->rx_gain);
+		/* do filter and de-emphasis from radio receive audio, process echo test */
+		if (inst->de_emphasis) {
+			dc_filter(&inst->estate, samples[i], count);
+			if (lv)
+				for (s = 0; s < count; s++)
+					inst->rxlv.dc_sumsq += samples[i][s] * samples[i][s];
+			de_emphasis(&inst->estate, samples[i], count);
+		}
+		if (lv) {
+			for (s = 0; s < count; s++)
+				inst->rxlv.de_sumsq += samples[i][s] * samples[i][s];
+			if (inst->rxlv.n >= inst->samplerate) {
+				double n = (double)inst->rxlv.n, mean = inst->rxlv.sum / n;
+				double ac = sqrt(fmax(inst->rxlv.sumsq / n - mean * mean, 0.0));
+
+				/* dB relative to the reference tone (normalized 1.0 = speech deviation, a sine) */
+				LOGP(DSENDER, LOGL_NOTICE, "(chan %s) LEVEL radio->dsp: RF %.1f dB | demod offset %+.0f Hz, deviation rms %.0f Hz pk %.0f Hz (max %.0f Hz), %ld samples over the max"
+				     " | after DC filter rms %+.1f dB | after de-emphasis rms %+.1f dB\n",
+				     inst->kanal, inst->rxlv.rf_n ? inst->rxlv.rf_sum / inst->rxlv.rf_n : 0.0,
+				     mean, ac, inst->rxlv.peak, inst->max_deviation, inst->rxlv.over,
+				     20.0 * log10(sqrt(inst->rxlv.dc_sumsq / n) / M_SQRT1_2 + 1e-12),
+				     20.0 * log10(sqrt(inst->rxlv.de_sumsq / n) / M_SQRT1_2 + 1e-12));
+				memset(&inst->rxlv, 0, sizeof(inst->rxlv));
+			}
+		}
+		if (inst->loopback != 1) {
+			display_wave(&inst->dispwav, samples[i], count, inst->max_display);
+			if (inst->wave_stream)
+				control_stream_samples(inst->wave_stream, &samples[i], count);
+			sender_receiving = inst;
+			sender_receive(inst, samples[i], count, rf_level_db[i]);
+			sender_receiving = NULL;
+		}
+		if (inst->loopback == 3) {
+			jitter_frame_t *jf;
+			jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)samples[i], count * sizeof(*(samples[i])), 0, inst->loop_sequence, inst->loop_timestamp, 123);
+			if (jf)
+				jitter_save(&inst->loop_dejitter, jf);
+			inst->loop_sequence += 1;
+			inst->loop_timestamp += count;
+		}
+	}
+}
+
 /* Handle audio streaming of one transceiver. */
 void process_sender_audio(sender_t *sender, int *quit, sample_t **samples, uint8_t **power, int buffer_size)
 {
 	sender_t *inst;
 	int rc, count;
-	int num_chan, i;
+	int num_chan;
 #ifdef DEBUG_TIME_CONSUMPTION
 	static double t1, t2, t3, t4, t5, d1 = 0, d2 = 0, d3 = 0, d4 = 0, s = 0;
 #endif
@@ -543,67 +716,12 @@ cant_recover:
 		/* limit to our buffer */
 		if (count > buffer_size)
 			count = buffer_size;
-		/* loop through all channels */
-		for (i = 0, inst = sender; inst; i++, inst = inst->slave) {
-			/* load TX data from audio loop or from sender instance */
-			if (inst->loopback == 3)
-				jitter_load_samples(&inst->loop_dejitter, (uint8_t *)samples[i], count, sizeof(*(samples[i])), NULL, NULL);
-			else
-				sender_send(inst, samples[i], power[i], count);
-			/* internal loopback: loop back TX audio to RX */
-			if (inst->loopback == 1) {
-				display_wave(&inst->dispwav, samples[i], count, inst->max_display);
-				if (inst->wave_stream)
-					control_stream_samples(inst->wave_stream, &samples[i], count);
-				sender_receiving = inst;
-				sender_receive(inst, samples[i], count, 0.0);
-				sender_receiving = NULL;
-			}
-			/* do pre emphasis towards radio */
-			if (inst->pre_emphasis)
-				pre_emphasis(&inst->estate, samples[i], count);
-			/* tx gain */
-			if (inst->tx_gain != 1.0)
-				gain_samples(samples[i], count, inst->tx_gain);
-			/* normal level to frequency deviation of speech level */
-			gain_samples(samples[i], count, inst->speech_deviation);
-			/* LEVEL debug: the final deviation, as transmitted */
-			if (inst->level_debug) {
-				int s;
-
-				for (s = 0; s < count; s++) {
-					double a = fabs(samples[i][s]);
-
-					if (a > inst->lv_peak)
-						inst->lv_peak = a;
-					if (inst->max_deviation > 0.0 && a > inst->max_deviation)
-						inst->lv_over++;
-				}
-				inst->lv_samples += count;
-				if (inst->lv_samples >= inst->samplerate) {
-					LOGP(DSENDER, LOGL_NOTICE, "(chan %s) LEVEL network->mobile transmitted: peak deviation %.0f Hz (max %.0f Hz), %ld samples over the max\n",
-					     inst->kanal, inst->lv_peak, inst->max_deviation, inst->lv_over);
-					inst->lv_peak = 0.0;
-					inst->lv_samples = 0;
-					inst->lv_over = 0;
-				}
-			}
-			/* set paging signal */
-			paging_signal[i] = inst->paging_signal;
-			on[i] = inst->paging_on;
-		}
+		prepare_tx_channels(sender, samples, power, count, paging_signal, on);
 
 #ifdef DEBUG_TIME_CONSUMPTION
 		t2 = get_time();
 #endif
-		if (sender->wave_tx_rec.fp)
-			wave_write(&sender->wave_tx_rec, samples, count);
-		if (sender->wave_tx_play.fp)
-			wave_read(&sender->wave_tx_play, samples, count);
-		for (i = 0, inst = sender; inst; i++, inst = inst->slave) {
-			if (inst->sent_stream)
-				control_stream_samples(inst->sent_stream, &samples[i], count);
-		}
+		record_tx_audio(sender, samples, count);
 
 		rc = sender->audio_write(sender->audio, samples, power, count, paging_signal, on, num_chan);
 		if (rc < 0) {
@@ -639,94 +757,9 @@ cant_recover:
 	t4 = get_time();
 #endif
 	if (count) {
-		if (sender->wave_rx_rec.fp)
-			wave_write(&sender->wave_rx_rec, samples, count);
-		if (sender->wave_rx_play.fp) {
-			wave_read(&sender->wave_rx_play, samples, count);
-			/* -a none: the RX wave file is the only input, so its end
-			 * ends the run - after 2 s of silence for the decoders to
-			 * finish a frame, as the IQ wave device does */
-			if (sender->audio_open == audio_none_open && !sender->wave_rx_play.left) {
-				if (!sender->rx_wave_pad) {
-					sender->rx_wave_pad = sender->samplerate * 2;
-					LOGP(DSENDER, LOGL_NOTICE, "RX wave end - padding %d samples for the decoders to flush.\n",
-					     sender->rx_wave_pad);
-				}
-				sender->rx_wave_pad -= count;
-				if (sender->rx_wave_pad <= 0) {
-					LOGP(DSENDER, LOGL_NOTICE, "RX wave padding done, quitting.\n");
-					*quit = 1;
-				}
-			}
-		}
+		record_rx_audio(sender, quit, samples, count);
 
-		/* loop through all channels */
-		for (i = 0, inst = sender; inst; i++, inst = inst->slave) {
-			int lv = inst->level_debug && inst->speech_deviation > 0.0, s;
-
-			/* LEVEL debug: the demodulator output as it comes, in Hz */
-			if (lv) {
-				for (s = 0; s < count; s++) {
-					double f = samples[i][s], a = fabs(f);
-
-					inst->rxlv.sum += f;
-					inst->rxlv.sumsq += f * f;
-					if (a > inst->rxlv.peak)
-						inst->rxlv.peak = a;
-					if (inst->max_deviation > 0.0 && a > inst->max_deviation)
-						inst->rxlv.over++;
-				}
-				inst->rxlv.n += count;
-				inst->rxlv.rf_sum += rf_level_db[i];
-				inst->rxlv.rf_n++;
-			}
-			/* frequency deviation of speech level to normal level */
-			gain_samples(samples[i], count, 1.0 / inst->speech_deviation);
-			/* rx gain */
-			if (inst->rx_gain != 1.0)
-				gain_samples(samples[i], count, inst->rx_gain);
-			/* do filter and de-emphasis from radio receive audio, process echo test */
-			if (inst->de_emphasis) {
-				dc_filter(&inst->estate, samples[i], count);
-				if (lv)
-					for (s = 0; s < count; s++)
-						inst->rxlv.dc_sumsq += samples[i][s] * samples[i][s];
-				de_emphasis(&inst->estate, samples[i], count);
-			}
-			if (lv) {
-				for (s = 0; s < count; s++)
-					inst->rxlv.de_sumsq += samples[i][s] * samples[i][s];
-				if (inst->rxlv.n >= inst->samplerate) {
-					double n = (double)inst->rxlv.n, mean = inst->rxlv.sum / n;
-					double ac = sqrt(fmax(inst->rxlv.sumsq / n - mean * mean, 0.0));
-
-					/* dB relative to the reference tone (normalized 1.0 = speech deviation, a sine) */
-					LOGP(DSENDER, LOGL_NOTICE, "(chan %s) LEVEL radio->dsp: RF %.1f dB | demod offset %+.0f Hz, deviation rms %.0f Hz pk %.0f Hz (max %.0f Hz), %ld samples over the max"
-					     " | after DC filter rms %+.1f dB | after de-emphasis rms %+.1f dB\n",
-					     inst->kanal, inst->rxlv.rf_n ? inst->rxlv.rf_sum / inst->rxlv.rf_n : 0.0,
-					     mean, ac, inst->rxlv.peak, inst->max_deviation, inst->rxlv.over,
-					     20.0 * log10(sqrt(inst->rxlv.dc_sumsq / n) / M_SQRT1_2 + 1e-12),
-					     20.0 * log10(sqrt(inst->rxlv.de_sumsq / n) / M_SQRT1_2 + 1e-12));
-					memset(&inst->rxlv, 0, sizeof(inst->rxlv));
-				}
-			}
-			if (inst->loopback != 1) {
-				display_wave(&inst->dispwav, samples[i], count, inst->max_display);
-				if (inst->wave_stream)
-					control_stream_samples(inst->wave_stream, &samples[i], count);
-				sender_receiving = inst;
-				sender_receive(inst, samples[i], count, rf_level_db[i]);
-				sender_receiving = NULL;
-			}
-			if (inst->loopback == 3) {
-				jitter_frame_t *jf;
-				jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)samples[i], count * sizeof(*(samples[i])), 0, inst->loop_sequence, inst->loop_timestamp, 123);
-				if (jf)
-					jitter_save(&inst->loop_dejitter, jf);
-				inst->loop_sequence += 1;
-				inst->loop_timestamp += count;
-			}
-		}
+		process_rx_channels(sender, samples, count, rf_level_db);
 	}
 #ifdef DEBUG_TIME_CONSUMPTION
 	t5 = get_time();
