@@ -4,6 +4,7 @@
 #define _OSMOWEB_SDR_FORM_H
 
 #include "../libcontrol/json.h"
+#include "../libsdr/sdr_duplex.h"
 
 #define SDR_FORM_PAIRS		24	/* key=value pairs of a device */
 #define SDR_FORM_NAMES		16	/* antennas or clock sources of a device */
@@ -25,6 +26,8 @@ typedef struct sdr_limits {
 
 typedef struct sdr_probe {
 	sdr_limits_t	rx, tx;
+	enum sdr_duplex	duplex;
+	int		time_stamps;		/* 1: hardware time, 0: none, -1: not known before it runs */
 	char		clocks[SDR_FORM_NAMES][SDR_FORM_NAME_BYTES];
 	int		clock_count;
 } sdr_probe_t;
@@ -34,7 +37,10 @@ int sdr_form_split(char *text, const char **keys, const char **vals, int max);
 /* The value of a key, or NULL */
 const char *sdr_form_value(const char **keys, const char **vals, int count, const char *key);
 
-/* One device as an object: {"driver","args","values":{...},"label","serial"} */
+/* How the device is reached, from what its driver tells: "usb", "network", "local" (the program runs on
+ * the radio itself), or "" if the driver does not tell */
+const char *sdr_form_connection(const char *driver, const char **keys, const char **vals, int count);
+/* One device as an object: {"driver","args","values":{...},"label","serial","connection"} */
 void sdr_form_device(json_out_t *out, const char *driver, const char *args, const char *label, const char *serial,
 	const char **keys, const char **vals, int count);
 /* A device as UHD's search names it ("type=...,name=...,serial=...,product=..."); the text is changed.
@@ -49,7 +55,7 @@ void sdr_form_rtl(json_out_t *out, int index, const char *name, const char *manu
 void sdr_form_add_name(char names[][SDR_FORM_NAME_BYTES], int *count, const char *name);
 /* A range of sample rates into the limits; more than fit become one range from the lowest to the highest */
 void sdr_form_add_rate(sdr_limits_t *limits, double min, double max);
-/* The limits of a device: {"probe":{"driver","args","rx":{...},"tx":{...},"clock_sources":[...]}} */
+/* The limits of a device: {"probe":{"driver","args","duplex","time_stamps","rx":{...},"tx":{...},"clock_sources":[...]}} */
 void sdr_form_probe(json_out_t *out, const char *driver, const char *args, const sdr_probe_t *probe);
 
 #endif /* _OSMOWEB_SDR_FORM_H */

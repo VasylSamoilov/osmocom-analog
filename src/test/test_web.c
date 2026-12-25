@@ -154,6 +154,40 @@ static void test_files(void)
 		&& !strcmp(http_content_type("x"), "application/octet-stream"), "content types");
 }
 
+/* How a device is reached, from the pairs that a driver would name */
+static void test_connection(void)
+{
+	static const struct { const char *driver, *pairs, *connection; } devices[] = {
+		{ "soapy", "driver=plutosdr,device=PlutoSDR,uri=usb:1.7.5", "usb" },
+		{ "soapy", "driver=plutosdr,device=PlutoSDR,uri=ip:192.0.2.1", "network" },
+		{ "soapy", "driver=plutosdr,device=PlutoSDR,hostname=radio.example", "network" },
+		{ "soapy", "driver=plutosdr,device=PlutoSDR,uri=local:", "local" },
+		{ "soapy", "driver=plutosdr", "" },
+		{ "soapy", "driver=remote,remote=tcp://192.0.2.3:55132,remote:driver=rtlsdr", "network" },
+		{ "soapy", "driver=lime,media=USB 3.0,addr=1d50:6108,serial=TEST123", "usb" },
+		{ "soapy", "driver=lime,media=PCIe,addr=xillybus,serial=TEST123", "" },
+		{ "soapy", "driver=hackrf,serial=TEST123", "usb" },
+		{ "soapy", "driver=rtlsdr,serial=00000001", "usb" },
+		{ "soapy", "driver=uhd,type=b200,serial=TEST123", "usb" },
+		{ "soapy", "driver=unknown,serial=TEST123", "" },
+		{ "uhd", "type=b200,name=,serial=TEST123,product=B210", "usb" },
+		{ "uhd", "type=x300,addr=192.0.2.4,serial=TEST123", "network" },
+		{ "uhd", "type=x300,resource=RIO0,serial=TEST123", "" },
+		{ "rtl", "index=0", "usb" },
+	};
+	const char *keys[SDR_FORM_PAIRS], *vals[SDR_FORM_PAIRS];
+	char text[160], what[240];
+	size_t i;
+	int count;
+
+	for (i = 0; i < sizeof(devices) / sizeof(devices[0]); i++) {
+		snprintf(text, sizeof(text), "%s", devices[i].pairs);
+		count = sdr_form_split(text, keys, vals, SDR_FORM_PAIRS);
+		snprintf(what, sizeof(what), "connection \"%s\": %s %s", devices[i].connection, devices[i].driver, devices[i].pairs);
+		check(!strcmp(sdr_form_connection(devices[i].driver, keys, vals, count), devices[i].connection), what);
+	}
+}
+
 /* What osmo-sdr-list writes for devices and limits that a driver would name */
 static void test_sdr_form(void)
 {
@@ -171,17 +205,17 @@ static void test_sdr_form(void)
 	strcpy(text, "type=usb,name=Bench,serial=TEST123,product=Model");
 	sdr_form_uhd(&out, text);
 	check(!out.nomem && !strcmp(out.text, "{\"driver\":\"uhd\",\"args\":\"serial=TEST123\",\"values\":{\"type\":\"usb\",\"name\":\"Bench\","
-		"\"serial\":\"TEST123\",\"product\":\"Model\"},\"label\":\"Model Bench TEST123\",\"serial\":\"TEST123\"}"), "a UHD device is selected by its serial");
+		"\"serial\":\"TEST123\",\"product\":\"Model\"},\"label\":\"Model Bench TEST123\",\"serial\":\"TEST123\",\"connection\":\"\"}"), "a UHD device is selected by its serial");
 	printf("%s\n", out.text);
 	json_reset(&out);
 	strcpy(text, "type=usrp2,addr=192.0.2.2");
 	sdr_form_uhd(&out, text);
-	check(strstr(out.text, "\"args\":\"type=usrp2,addr=192.0.2.2\"") && strstr(out.text, "\"label\":\"usrp2\"") && strstr(out.text, "\"serial\":\"\""),
+	check(strstr(out.text, "\"args\":\"type=usrp2,addr=192.0.2.2\"") && strstr(out.text, "\"label\":\"usrp2\"") && strstr(out.text, "\"serial\":\"\",\"connection\":\"network\""),
 		"a UHD device without a serial is selected by all it is named with");
 	json_reset(&out);
 	sdr_form_rtl(&out, 1, "Generic stick", "Maker", "Product", "00000001", 1);
 	check(!strcmp(out.text, "{\"driver\":\"rtl\",\"args\":\"serial=00000001\",\"values\":{\"index\":\"1\",\"name\":\"Generic stick\","
-		"\"manufacturer\":\"Maker\",\"product\":\"Product\"},\"label\":\"Generic stick 00000001\",\"serial\":\"00000001\"}"), "an RTL-SDR stick is selected by its serial");
+		"\"manufacturer\":\"Maker\",\"product\":\"Product\"},\"label\":\"Generic stick 00000001\",\"serial\":\"00000001\",\"connection\":\"usb\"}"), "an RTL-SDR stick is selected by its serial");
 	printf("%s\n", out.text);
 	json_reset(&out);
 	sdr_form_rtl(&out, 1, "Generic stick", "Maker", "Product", "00000001", 0);
@@ -191,6 +225,8 @@ static void test_sdr_form(void)
 	check(strstr(out.text, "\"args\":\"index=0\"") && strstr(out.text, "\"label\":\"RTL-SDR\""), "a stick without a serial is selected by its index");
 	json_reset(&out);
 
+	probe.duplex = SDR_DUPLEX_RX;
+	probe.time_stamps = 1;
 	probe.rx.present = 1;
 	probe.rx.gain_known = 1;
 	probe.rx.gain_min = 0.0;
@@ -203,11 +239,13 @@ static void test_sdr_form(void)
 	sdr_form_add_name(probe.clocks, &probe.clock_count, "internal");
 	sdr_form_add_name(probe.clocks, &probe.clock_count, "external");
 	sdr_form_probe(&out, "uhd", "serial=TEST123", &probe);
-	check(!strcmp(out.text, "{\"probe\":{\"driver\":\"uhd\",\"args\":\"serial=TEST123\",\"rx\":{\"gain_min\":0,\"gain_max\":76,\"gain_step\":1,"
+	check(!strcmp(out.text, "{\"probe\":{\"driver\":\"uhd\",\"args\":\"serial=TEST123\",\"duplex\":\"rx\",\"time_stamps\":true,\"rx\":{\"gain_min\":0,\"gain_max\":76,\"gain_step\":1,"
 		"\"antennas\":[\"TX/RX\",\"RX2\"],\"rates\":[[200000,56000000]]},\"tx\":null,\"clock_sources\":[\"internal\",\"external\"]}}"),
 		"the limits of a device: gain range, antennas, rates; a direction it has not is null");
 	printf("%s\n", out.text);
 	json_reset(&out);
+	probe.duplex = SDR_DUPLEX_HALF;
+	probe.time_stamps = -1;
 	probe.tx.present = 1;
 	for (i = 0; i < SDR_FORM_NAMES + 4; i++)
 		sdr_form_add_name(probe.tx.antennas, &probe.tx.antenna_count, "A");
@@ -216,6 +254,12 @@ static void test_sdr_form(void)
 	sdr_form_probe(&out, "soapy", "driver=null", &probe);
 	check(probe.tx.antenna_count == SDR_FORM_NAMES && strstr(out.text, "\"tx\":{\"antennas\":[\"A\",") && strstr(out.text, "\"rates\":[[0,19000]]"),
 		"names beyond the room are left out, rates become one range; an unknown gain range is not written");
+	check(strstr(out.text, "\"duplex\":\"half\",\"time_stamps\":null,") != NULL, "one direction at a time; time stamps not known");
+	json_reset(&out);
+	probe.duplex = SDR_DUPLEX_FULL;
+	probe.time_stamps = 0;
+	sdr_form_probe(&out, "soapy", "driver=null", &probe);
+	check(strstr(out.text, "\"duplex\":\"full\",\"time_stamps\":false,") != NULL, "both directions, no time stamps");
 	json_free(&out);
 }
 
@@ -227,6 +271,7 @@ int main(void)
 	test_request();
 	test_files();
 	test_sdr_form();
+	test_connection();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails ? 1 : 0;
 }

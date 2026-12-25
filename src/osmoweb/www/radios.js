@@ -270,7 +270,7 @@ App.pages.radios = (() => {
 			filter = el('input', { type: 'text', placeholder: 'all devices' });
 			findButton = el('button', { class: 'primary', onclick: find }, 'Find devices');
 			message = el('span', { class: 'state' });
-			found = keyedTable(['Device', 'Driver', 'Arguments', '']);
+			found = keyedTable(['Device', 'Driver', 'Connection', 'Arguments', '']);
 			picked = keyedTable(['Name', 'Driver', 'Device arguments / files', 'Rate, RX and TX (S/s)', 'RX gain (dB)', 'TX gain (dB)', 'RX antenna', 'TX antenna', 'ppm', 'More options', 'Limits', '']);
 			main.append(
 				el('p', { class: 'steps' }, 'Pick the radios here, check them on page 2, then choose on page 3 what runs on them.'),
@@ -309,7 +309,7 @@ App.pages.radios = (() => {
 				const d = devices[Number(key)];
 				const k = 'found.' + key + d.driver + d.args;
 				if (!inputs[k]) inputs[k] = el('button', { onclick: () => addRadio(d.driver, d.args, d.label) }, 'Add');
-				return [d.label, DRIVERS[d.driver] || d.driver, d.args, inputs[k]];
+				return [d.label, DRIVERS[d.driver] || d.driver, { usb: 'USB', network: 'network', local: 'on the radio' }[d.connection] || '', d.args, inputs[k]];
 			});
 			picked.update(Radios.list.map(r => String(r.id)), key => pickedCells(Radios.list.find(r => String(r.id) === key)));
 		},

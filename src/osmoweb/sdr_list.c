@@ -4,14 +4,17 @@
  *  "drivers":["uhd","soapy","rtl"]}
  * "driver" and "args" are what selects the device: --sdr-uhd, --sdr-soapy or --sdr-rx-rtl with
  * --sdr-device-args (--sdr-rx-device-args for rtl); "drivers" are those that were asked.
+ * Each device also has "connection": "usb", "network", "local" (on the radio itself) or "" (not told).
  *
- * --probe: {"probe":{"driver":"soapy","args":"...","rx":{"gain_min":0,"gain_max":76,"gain_step":1,
- *  "antennas":["RX2"],"rates":[[200000,56000000]]},"tx":null,"clock_sources":["internal"]}}
+ * --probe: {"probe":{"driver":"soapy","args":"...","duplex":"rx","time_stamps":true,
+ *  "rx":{"gain_min":0,"gain_max":76,"gain_step":1,"antennas":["RX2"],"rates":[[200000,56000000]]},
+ *  "tx":null,"clock_sources":["internal"]}}
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #ifdef HAVE_SOAPY
 #include <SoapySDR/Device.h>
 #include <SoapySDR/Types.h>
@@ -33,7 +36,7 @@ static void print_help(const char *name)
 	printf("       %s --probe <driver> <arguments>\n", name);
 	printf("\nLists the SDR devices that the drivers find, as one line of JSON. It opens none:\n");
 	printf("each driver is asked for its list. With --probe it opens one device for a moment\n");
-	printf("and tells its limits: gain range, antennas, sample rates, clock sources.\n\n");
+	printf("and tells its limits: directions, gain range, antennas, sample rates, clock sources.\n\n");
 	printf(" -h --help\n");
 	printf("        This help\n");
 	printf("    --driver uhd | soapy | rtl\n");
@@ -107,7 +110,7 @@ static int probe_soapy(const char *args, sdr_probe_t *probe)
 	SoapySDRKwargs kwargs = SoapySDRKwargs_fromString(args);
 	SoapySDRDevice *dev = SoapySDRDevice_make(&kwargs);
 	size_t count = 0, i;
-	char **names;
+	char **names, *name;
 
 	SoapySDRKwargs_clear(&kwargs);
 	if (!dev) {
@@ -116,6 +119,14 @@ static int probe_soapy(const char *args, sdr_probe_t *probe)
 	}
 	probe_soapy_side(dev, SOAPY_SDR_RX, &probe->rx);
 	probe_soapy_side(dev, SOAPY_SDR_TX, &probe->tx);
+	probe->duplex = sdr_duplex(probe->rx.present, probe->tx.present, SoapySDRDevice_getFullDuplex(dev, SOAPY_SDR_RX, 0));
+	probe->time_stamps = SoapySDRDevice_hasHardwareTime(dev, "");
+	name = SoapySDRDevice_getDriverKey(dev);
+	/* some builds of its driver give time stamps with the argument timestamp_every, which the stream
+	 * takes: a no before the stream is set up is not final */
+	if (!probe->time_stamps && name && !strcasecmp(name, "PlutoSDR"))
+		probe->time_stamps = -1;
+	free(name);
 	names = SoapySDRDevice_listClockSources(dev, &count);
 	for (i = 0; names && i < count; i++)
 		sdr_form_add_name(probe->clocks, &probe->clock_count, names[i]);
@@ -204,6 +215,9 @@ static int probe_uhd(const char *args, sdr_probe_t *probe)
 	}
 	probe_uhd_side(usrp, 0, &probe->rx);
 	probe_uhd_side(usrp, 1, &probe->tx);
+	/* UHD does not tell whether a daughterboard does both directions at the same time */
+	probe->duplex = sdr_duplex(probe->rx.present, probe->tx.present, 1);
+	probe->time_stamps = 1;
 	if (uhd_string_vector_make(&names) == UHD_ERROR_NONE) {
 		if (uhd_usrp_get_clock_sources(usrp, 0, &names) == UHD_ERROR_NONE)
 			take_uhd_names(names, probe->clocks, &probe->clock_count);
@@ -303,6 +317,7 @@ static int probe_rtl(const char *args, sdr_probe_t *probe)
 		return -1;
 	}
 	probe->rx.present = 1;
+	probe->duplex = SDR_DUPLEX_RX;
 	n = rtl.get_tuner_gains(dev, NULL);
 	if (n > 0 && n <= 64 && rtl.get_tuner_gains(dev, gains) == n) {
 		probe->rx.gain_known = 1;

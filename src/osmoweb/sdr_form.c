@@ -2,6 +2,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include <math.h>
 #include "sdr_form.h"
 
@@ -37,6 +38,39 @@ const char *sdr_form_value(const char **keys, const char **vals, int count, cons
 	return NULL;
 }
 
+const char *sdr_form_connection(const char *driver, const char **keys, const char **vals, int count)
+{
+	/* SoapySDR drivers for radios that have only USB */
+	static const char *const usb_only[] = { "rtlsdr", "hackrf", "airspy", "airspyhf", "bladerf" };
+	const char *name = sdr_form_value(keys, vals, count, "driver"), *uri = sdr_form_value(keys, vals, count, "uri");
+	const char *type = sdr_form_value(keys, vals, count, "type"), *media = sdr_form_value(keys, vals, count, "media");
+	size_t i;
+
+	if (!strcmp(driver, "rtl"))
+		return "usb";
+	if ((name && !strcasecmp(name, "remote")) || sdr_form_value(keys, vals, count, "remote"))
+		return "network";
+	if (uri && !strncasecmp(uri, "usb:", 4))
+		return "usb";
+	if (uri && !strncasecmp(uri, "ip:", 3))
+		return "network";
+	if (uri && !strncasecmp(uri, "local:", 6))
+		return "local";
+	/* LimeSDR: "USB 3.0" or "PCIe"; its addr is no network address */
+	if (media)
+		return strncasecmp(media, "USB", 3) ? "" : "usb";
+	if (sdr_form_value(keys, vals, count, "hostname") || sdr_form_value(keys, vals, count, "addr"))
+		return "network";
+	/* UHD: the B200 series is found as b200, the others with USB as usrp1 and b100 */
+	if (type && (!strcmp(type, "b200") || !strcmp(type, "b100") || !strcmp(type, "usrp1")))
+		return "usb";
+	for (i = 0; name && i < sizeof(usb_only) / sizeof(usb_only[0]); i++) {
+		if (!strcasecmp(name, usb_only[i]))
+			return "usb";
+	}
+	return "";
+}
+
 void sdr_form_device(json_out_t *out, const char *driver, const char *args, const char *label, const char *serial,
 	const char **keys, const char **vals, int count)
 {
@@ -51,6 +85,7 @@ void sdr_form_device(json_out_t *out, const char *driver, const char *args, cons
 	json_close(out, '}');
 	json_string(out, "label", (label && label[0]) ? label : args);
 	json_string(out, "serial", serial ? serial : "");
+	json_string(out, "connection", sdr_form_connection(driver, keys, vals, count));
 	json_close(out, '}');
 }
 
@@ -165,6 +200,11 @@ void sdr_form_probe(json_out_t *out, const char *driver, const char *args, const
 	json_open(out, "probe", '{');
 	json_string(out, "driver", driver);
 	json_string(out, "args", args);
+	json_string(out, "duplex", sdr_duplex_name(probe->duplex));
+	if (probe->time_stamps < 0)
+		json_number(out, "time_stamps", NAN);
+	else
+		json_bool(out, "time_stamps", probe->time_stamps);
 	form_limits(out, "rx", &probe->rx);
 	form_limits(out, "tx", &probe->tx);
 	json_open(out, "clock_sources", '[');

@@ -73,13 +73,19 @@ another way is shown and can be changed, but not stopped from the pages.
 find (UHD, SoapySDR and RTL-SDR, each one that the package was built with; `--driver` asks one
 only) as one line of JSON, without opening one. `args` is what selects the device with that driver:
 
-    {"devices":[{"driver":"soapy","args":"driver=rtlsdr,serial=1","values":{...},"label":"...","serial":"1"}],"drivers":["uhd","soapy","rtl"]}
+    {"devices":[{"driver":"soapy","args":"driver=rtlsdr,serial=1","values":{...},"label":"...","serial":"1","connection":"usb"}],"drivers":["uhd","soapy","rtl"]}
+
+`connection` is `usb`, `network`, `local` (the program runs on the radio itself) or empty when the
+driver does not tell. A radio that is reached by USB and by the network at once is listed twice,
+once for each.
 
 `osmo-sdr-list --probe <driver> <arguments>` opens that one device for a moment and prints its
 limits; a direction that the device has not is `null`, rates are ranges of lowest and highest
-(S/s), gains are in dB:
+(S/s), gains are in dB. `duplex` is `full`, `half` (one direction at a time), `rx`, `tx` or `none`;
+`time_stamps` tells whether the device has hardware time, `null` when that is only known while it
+runs (docs/SDR-FRONTENDS.md, "Directions and time stamps"):
 
-    {"probe":{"driver":"uhd","args":"serial=...","rx":{"gain_min":0,"gain_max":76,"gain_step":1,"antennas":["TX/RX","RX2"],"rates":[[200000,56000000]]},"tx":null,"clock_sources":["internal","external"]}}
+    {"probe":{"driver":"uhd","args":"serial=...","duplex":"rx","time_stamps":true,"rx":{"gain_min":0,"gain_max":76,"gain_step":1,"antennas":["TX/RX","RX2"],"rates":[[200000,56000000]]},"tx":null,"clock_sources":["internal","external"]}}
 
 Exit code 0, 1 when the device cannot be opened, 2 when the driver is not built in. The Radios
 page runs it on "Read the radio's limits", keeps the result with the radio and then takes a gain
