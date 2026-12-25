@@ -40,6 +40,11 @@ changes it:
 The socket file is only accessible to the user who started the program; it has no login. If the
 socket cannot be opened, the program says so in its log and runs without it.
 
+A program that is killed leaves its socket file behind. The next start of the same program takes
+`<program>.sock` over when no process listens there, and removes the `<program>-<process id>.sock`
+files whose process is gone. A client that looks into the directory tries to connect: a file
+that refuses the connection is no running program.
+
 ### The secret of the TCP port
 
 The TCP port asks for a secret, because every user and every program of the computer reaches it.

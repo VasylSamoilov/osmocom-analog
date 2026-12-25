@@ -705,6 +705,60 @@ static void test_end(const char *path)
 	close(result[1]);
 }
 
+/* A socket file that nobody listens on */
+static void make_socket(const char *path)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+
+	strcpy(a.sun_path, path);
+	if (bind(fd, (struct sockaddr *)&a, sizeof(a)) < 0)
+		exit(1);
+	close(fd);
+}
+
+/* The process id of a process that has ended */
+static pid_t ended_process(void)
+{
+	pid_t pid = fork();
+
+	if (pid == 0)
+		_exit(0);
+	waitpid(pid, NULL, 0);
+	return pid;
+}
+
+/* Sockets with a process id in the name that were left behind: only those of this program whose process is gone are removed */
+static void test_old_sockets(const char *dir)
+{
+	char gone[300], file[300], alive[300], other[300], named[300], more[300];
+	struct stat st;
+
+	snprintf(gone, sizeof(gone), "%s/osmocom/test-%d.sock", dir, (int)ended_process());
+	snprintf(file, sizeof(file), "%s/osmocom/test-%d.sock", dir, (int)ended_process());
+	snprintf(alive, sizeof(alive), "%s/osmocom/test-%d.sock", dir, (int)getpid());
+	snprintf(other, sizeof(other), "%s/osmocom/test_old-%d.sock", dir, (int)ended_process());
+	snprintf(named, sizeof(named), "%s/osmocom/test-name.sock", dir);
+	snprintf(more, sizeof(more), "%s/osmocom/test-%dx.sock", dir, (int)ended_process());
+	make_socket(gone);
+	fclose(fopen(file, "w"));
+	make_socket(alive);
+	make_socket(other);
+	make_socket(named);
+	make_socket(more);
+	check(control_start("test", "1.0", NULL) == 0, "started with sockets left behind");
+	check(stat(gone, &st) < 0, "the socket of an ended process is removed");
+	check(stat(file, &st) == 0 && stat(alive, &st) == 0 && stat(other, &st) == 0 && stat(named, &st) == 0 && stat(more, &st) == 0,
+	      "a file, the socket of a process that lives, of another program, with a name: they stay");
+	control_stop();
+	unlink(gone);
+	unlink(file);
+	unlink(alive);
+	unlink(other);
+	unlink(named);
+	unlink(more);
+}
+
 static void test_names(const char *dir)
 {
 	char path[300], own[300];
@@ -719,6 +773,7 @@ static void test_names(const char *dir)
 	check(stat(path, &st) == 0 && (st.st_mode & 0777) == 0600, "only for this user");
 	control_stop();
 	check(stat(path, &st) < 0 && !control_where(), "removed at the end");
+	test_old_sockets(dir);
 
 	/* another process that has the name, first alive, then killed */
 	if (pipe(ready) < 0 || pipe(done) < 0)

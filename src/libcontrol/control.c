@@ -5,11 +5,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <dirent.h>
+#include <signal.h>
 #include <sys/types.h>
 #include <sys/random.h>
 #include <sys/socket.h>
@@ -1870,6 +1873,40 @@ static int socket_directory(char *path, size_t len)
 	return control_private_path(path, len, NULL);
 }
 
+/* Remove the sockets "<program>-<process id>.sock" of this program in the directory whose process has ended */
+static void remove_old_sockets(const char *dir)
+{
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	const struct dirent *entry;
+	struct stat st;
+	char prefix[48], *end;
+	size_t len;
+	long pid;
+	DIR *d;
+
+	d = opendir(dir);
+	if (!d)
+		return;
+	len = snprintf(prefix, sizeof(prefix), "%.40s-", program_name);
+	while ((entry = readdir(d))) {
+		if (strncmp(entry->d_name, prefix, len) || entry->d_name[len] < '1' || entry->d_name[len] > '9')
+			continue;
+		errno = 0;
+		pid = strtol(entry->d_name + len, &end, 10);
+		if (strcmp(end, ".sock") || errno || pid > INT_MAX)
+			continue;
+		if (kill(pid, 0) == 0 || errno != ESRCH)
+			continue;
+		if (snprintf(a.sun_path, sizeof(a.sun_path), "%s/%s", dir, entry->d_name) >= (int)sizeof(a.sun_path))
+			continue;
+		if (lstat(a.sun_path, &st) < 0 || !S_ISSOCK(st.st_mode) || is_served(&a))
+			continue;
+		if (unlink(a.sun_path) == 0)
+			LOGP(DCONTROL, LOGL_INFO, "Control socket %s of an ended process removed.\n", a.sun_path);
+	}
+	closedir(d);
+}
+
 int control_start(const char *program, const char *version, const char *where)
 {
 	char path[512], dir[400] = "";
@@ -1903,8 +1940,10 @@ int control_start(const char *program, const char *version, const char *where)
 	} else {
 		fd = socket_directory(dir, sizeof(dir));
 		snprintf(path, sizeof(path), "%s/%.40s%s%.40s.sock", dir, program_name, where ? "-" : "", where ? where : "");
-		if (fd == 0)
+		if (fd == 0) {
+			remove_old_sockets(dir);
 			fd = open_unix(path);
+		}
 		if (fd == -EADDRINUSE && !where) {
 			snprintf(path, sizeof(path), "%s/%.40s-%d.sock", dir, program_name, (int)getpid());
 			fd = open_unix(path);
