@@ -3500,6 +3500,300 @@ static void rds_build_group_15b(rds_encoder_t *rds, uint8_t *group)
  * GROUP 7A: RADIO PAGING (EN 50067 Annex M)
  * ============================================================ */
 
+/* The 7A groups of a 10 digit message: address group with two digits, one data group */
+static void rds_paging_frames_num10(rds_paging_frames_t *fr, const rds_paging_msg_t *msg, uint16_t addr_c, uint8_t addr_d_hi)
+{
+	/* 2 groups: address+2 digits, then 8 digits */
+	uint8_t nibbles[RDS_PAGING_NUM10_DIGITS];
+	int ncount;
+	char padded[RDS_PAGING_NUM10_DIGITS + 1];
+	int i, plen = msg->data_len;
+
+	if (plen > RDS_PAGING_NUM10_DIGITS)
+		plen = RDS_PAGING_NUM10_DIGITS;
+	memcpy(padded, msg->data, plen);
+	for (i = plen; i < RDS_PAGING_NUM10_DIGITS; i++)
+		padded[i] = ' ';
+	ncount = rds_paging_bcd_encode(padded, RDS_PAGING_NUM10_DIGITS, nibbles, RDS_PAGING_NUM10_DIGITS);
+	(void)ncount;
+
+	/* Group 0: address + first 2 digits */
+	fr->tx_psac_seq[0] = RDS_7A_PSAC_NUM10_ADDR;
+	fr->tx_blocks_c[0] = addr_c;
+	fr->tx_blocks_d[0] = (addr_d_hi << 8) | (nibbles[0] << 4) | nibbles[1];
+
+	/* Group 1: remaining 8 digits */
+	fr->tx_psac_seq[1] = RDS_7A_PSAC_NUM10_DATA;
+	fr->tx_blocks_c[1] = (nibbles[2] << 12) | (nibbles[3] << 8) | (nibbles[4] << 4) | nibbles[5];
+	fr->tx_blocks_d[1] = (nibbles[6] << 12) | (nibbles[7] << 8) | (nibbles[8] << 4) | nibbles[9];
+
+	fr->tx_total_groups = 2;
+}
+
+/* The 7A groups of an 18 digit message: address group with two digits, two data groups */
+static void rds_paging_frames_num18(rds_paging_frames_t *fr, const rds_paging_msg_t *msg, uint16_t addr_c, uint8_t addr_d_hi)
+{
+	/* 3 groups: address+2 digits, 8 digits, 8 digits */
+	uint8_t nibbles[RDS_PAGING_NUM18_DIGITS];
+	char padded[RDS_PAGING_NUM18_DIGITS + 1];
+	int i, plen = msg->data_len;
+
+	if (plen > RDS_PAGING_NUM18_DIGITS)
+		plen = RDS_PAGING_NUM18_DIGITS;
+	memcpy(padded, msg->data, plen);
+	for (i = plen; i < RDS_PAGING_NUM18_DIGITS; i++)
+		padded[i] = ' ';
+	rds_paging_bcd_encode(padded, RDS_PAGING_NUM18_DIGITS, nibbles, RDS_PAGING_NUM18_DIGITS);
+
+	/* Group 0: address + first 2 digits */
+	fr->tx_psac_seq[0] = RDS_7A_PSAC_NUM18_ADDR;
+	fr->tx_blocks_c[0] = addr_c;
+	fr->tx_blocks_d[0] = (addr_d_hi << 8) | (nibbles[0] << 4) | nibbles[1];
+
+	/* Group 1: digits 3-10 */
+	fr->tx_psac_seq[1] = RDS_7A_PSAC_NUM18_DATA1;
+	fr->tx_blocks_c[1] = (nibbles[2] << 12) | (nibbles[3] << 8) | (nibbles[4] << 4) | nibbles[5];
+	fr->tx_blocks_d[1] = (nibbles[6] << 12) | (nibbles[7] << 8) | (nibbles[8] << 4) | nibbles[9];
+
+	/* Group 2: digits 11-18 */
+	fr->tx_psac_seq[2] = RDS_7A_PSAC_NUM18_DATA2;
+	fr->tx_blocks_c[2] = (nibbles[10] << 12) | (nibbles[11] << 8) | (nibbles[12] << 4) | nibbles[13];
+	fr->tx_blocks_d[2] = (nibbles[14] << 12) | (nibbles[15] << 8) | (nibbles[16] << 4) | nibbles[17];
+
+	fr->tx_total_groups = 3;
+}
+
+/* The 7A groups of an alphanumeric message: address group, data groups of four characters */
+static void rds_paging_frames_alpha(rds_paging_frames_t *fr, const rds_paging_msg_t *msg, uint16_t addr_c, uint8_t addr_d_hi, uint8_t ctrl)
+{
+	int idx = 0;
+	/* Variable groups: address, data groups (4 chars each), end marker.
+	 * International (NI=1, EN 50067 M.3.5.7): first data group's
+	 * Block C carries E.212 country code + OPC instead of 2 chars.
+	 * Block D of that group still carries 2 chars. The length was
+	 * checked when the message was queued. */
+	int len = msg->data_len;
+	int intl = msg->ni;
+	int padded_len, ngroups, i, ci;
+
+	/* Group 0: address + control byte */
+	fr->tx_psac_seq[0] = RDS_7A_PSAC_ALPHA_ADDR;
+	fr->tx_blocks_c[0] = addr_c;
+	fr->tx_blocks_d[0] = (addr_d_hi << 8) | ctrl;
+	idx = 1;
+
+	if (intl) {
+		/* International: first data group (PSAC=9)
+		 * Block C = I1I2I3(12 bits) | OPC(4 bits)
+		 * Block D = first 2 message characters */
+		uint16_t cc = msg->country_code;
+		uint8_t i1 = (cc / 100) & 0xF;
+		uint8_t i2 = (cc / 10) % 10;
+		uint8_t i3 = cc % 10;
+		uint8_t c0 = (0 < len) ? (uint8_t)msg->data[0] : 0x20;
+		uint8_t c1 = (1 < len) ? (uint8_t)msg->data[1] : 0x20;
+
+		fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_DATA_FIRST;
+		fr->tx_blocks_c[idx] = (i1 << 12) | (i2 << 8) | (i3 << 4) | (msg->opc & 0xF);
+		fr->tx_blocks_d[idx] = (c0 << 8) | c1;
+		idx++;
+		ci = 2; /* message offset: 2 chars consumed */
+	} else {
+		ci = 0;
+	}
+
+	/* Remaining data groups: 4 chars each, PSAC cycles 9-14.
+	 * Per EN 50067 Table M.4, the LAST data group uses PSAC=1111 (0xF)
+	 * which means "end of alphanumeric message: last four or fewer
+	 * message characters".  PSAC 0xF is NOT an empty sentinel -- it
+	 * carries the final characters. */
+	{
+		int remaining = len - ci;
+		if (remaining < 0) remaining = 0;
+		padded_len = ((remaining + 3) / 4) * 4;
+		ngroups = padded_len / 4;
+		if (ngroups == 0) ngroups = 1; /* at least one end group */
+	}
+
+	for (i = 0; i < ngroups; i++) {
+		int oi = ci + i * 4;
+		uint8_t c0 = (oi < len) ? (uint8_t)msg->data[oi] : 0x20;
+		uint8_t c1 = (oi + 1 < len) ? (uint8_t)msg->data[oi + 1] : 0x20;
+		uint8_t c2 = (oi + 2 < len) ? (uint8_t)msg->data[oi + 2] : 0x20;
+		uint8_t c3 = (oi + 3 < len) ? (uint8_t)msg->data[oi + 3] : 0x20;
+		int psac_offset = intl ? (i + 1) : i; /* intl: PSAC=9 already used */
+
+		if (i == ngroups - 1)
+			fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_END;
+		else
+			fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_DATA_FIRST + (psac_offset % 6);
+		fr->tx_blocks_c[idx] = (c0 << 8) | c1;
+		fr->tx_blocks_d[idx] = (c2 << 8) | c3;
+		idx++;
+	}
+
+	fr->tx_total_groups = idx;
+}
+
+/* The 7A groups of a numeric or functions message of variable length: address group, data groups of eight digits */
+static void rds_paging_frames_variable(rds_paging_frames_t *fr, const rds_paging_msg_t *msg, uint16_t addr_c, uint8_t addr_d_hi, uint8_t ctrl)
+{
+	int idx = 0;
+	/* Variable-length numeric (M.3.5.5, Fig M.15) and functions (M.3.5.6,
+	 * Fig M.16) paging. Both use the SAME PSAC space as alphanumeric
+	 * (1000 addr, 1001..1110 cyclic, 1111 end) and 8 nibbles per data
+	 * group; they differ only in the control-byte MT field (01 numeric /
+	 * 11 functions, set by build_ctrl) and the digit alphabet: numeric is
+	 * BCD 0-9 (hex A = space), functions is full hex 0-F.
+	 * Up to 160 digits national / 156 international.
+	 * International M.3.5.7: second group carries country code + OPC in block C. */
+	int len = msg->data_len;
+	int intl = msg->ni;
+	int padded_len, ngroups, i, di;
+	/* room for the padding of the last data group */
+	uint8_t nibbles[RDS_PAGING_MSG_MAX + 8];
+
+	/* Encode digits to nibbles (hex 0-F for functions, BCD 0-9 otherwise) */
+	if (msg->type == RDS_PAGING_FUNCTIONS)
+		rds_paging_hex_encode(msg->data, len, nibbles, len);
+	else
+		rds_paging_bcd_encode(msg->data, len, nibbles, len);
+
+	/* Group 0: address + control byte (ctrl has MT=01 set by build_ctrl) */
+	fr->tx_psac_seq[0] = RDS_7A_PSAC_ALPHA_ADDR;   /* 0x8 per M.3.5.5 */
+	fr->tx_blocks_c[0] = addr_c;
+	fr->tx_blocks_d[0] = (addr_d_hi << 8) | ctrl;
+	idx = 1;
+
+	if (intl) {
+		/* International (NI=1, M.3.5.7): second group block C carries
+		 * E.212 country code (3 BCD digits I1I2I3) + OPC (4 bits).
+		 * Block D carries first 4 BCD digits. */
+		uint16_t cc = msg->country_code;
+		uint8_t i1 = (cc / 100) & 0xF;
+		uint8_t i2 = (cc / 10) % 10;
+		uint8_t i3 = cc % 10;
+		uint8_t n0 = (0 < len) ? nibbles[0] : RDS_PAGING_BCD_SPACE;
+		uint8_t n1 = (1 < len) ? nibbles[1] : RDS_PAGING_BCD_SPACE;
+		uint8_t n2 = (2 < len) ? nibbles[2] : RDS_PAGING_BCD_SPACE;
+		uint8_t n3 = (3 < len) ? nibbles[3] : RDS_PAGING_BCD_SPACE;
+
+		fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_DATA_FIRST;  /* 0x9 */
+		fr->tx_blocks_c[idx] = (i1 << 12) | (i2 << 8) | (i3 << 4) | (msg->opc & 0xF);
+		fr->tx_blocks_d[idx] = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3;
+		idx++;
+		di = 4; /* nibble offset: 4 digits already sent in the intl header */
+	} else {
+		di = 0;
+	}
+
+	/* Remaining data groups: 8 nibbles each, PSAC cycles 0x9..0xE, end 0xF.
+	 * The end group carries "the last eight or fewer digits" (Table M.15/
+	 * M.16); unused trailing nibbles are not message data. Pad numeric with
+	 * the BCD space 0xA (its documented space marker); functions have no
+	 * space marker (full 0-F alphabet), so pad with 0x0 -- 0xA would be a
+	 * literal 'A' digit. */
+	{
+		int remaining = len - di;
+		uint8_t pad = (msg->type == RDS_PAGING_FUNCTIONS) ? 0x0 : RDS_PAGING_BCD_SPACE;
+		if (remaining < 0) remaining = 0;
+		padded_len = ((remaining + 7) / 8) * 8;
+		/* at least one end group: all fill when the digits are all
+		 * gone already (international, 4 or fewer in the header) -
+		 * it was sent unfilled (8 nibbles off the stack) */
+		if (padded_len == 0)
+			padded_len = 8;
+		for (i = len; i < di + padded_len; i++)
+			nibbles[i] = pad;
+		ngroups = padded_len / 8;
+	}
+
+	for (i = 0; i < ngroups; i++) {
+		int ni_off = di + i * 8;
+		int psac_offset = intl ? (i + 1) : i; /* intl: PSAC=9 already used */
+
+		if (i == ngroups - 1)
+			fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_END;
+		else
+			fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_DATA_FIRST + (psac_offset % 6);
+		fr->tx_blocks_c[idx] = (nibbles[ni_off] << 12) | (nibbles[ni_off+1] << 8) |
+					 (nibbles[ni_off+2] << 4) | nibbles[ni_off+3];
+		fr->tx_blocks_d[idx] = (nibbles[ni_off+4] << 12) | (nibbles[ni_off+5] << 8) |
+					 (nibbles[ni_off+6] << 4) | nibbles[ni_off+7];
+		idx++;
+	}
+
+	fr->tx_total_groups = idx;
+}
+
+/* The 7A groups of an international 15 digit message */
+static void rds_paging_frames_intl15(rds_paging_frames_t *fr, const rds_paging_msg_t *msg, uint16_t addr_c, uint8_t addr_d_hi)
+{
+	/* International 15-digit numeric (EN 50067 M.2.1.6.5, Fig M.6, Table
+	 * M.5). Fixed 3-group sequence PSAC 7 -> 5 -> 6, no control byte.
+	 * Country code X1X2X3 split: X1X2 in group 1 block D low byte, X3 in
+	 * group 2 block C high nibble. 15 BCD digits A1..A15. */
+	uint8_t nib[RDS_PAGING_NUM18_DIGITS];
+	char padded[16];
+	uint16_t cc = msg->country_code;
+	uint8_t x1 = (cc / 100) & 0xF, x2 = (cc / 10) % 10, x3 = cc % 10;
+	int i, plen = msg->data_len;
+
+	if (plen > 15)
+		plen = 15;
+	memcpy(padded, msg->data, plen);
+	for (i = plen; i < 15; i++)
+		padded[i] = ' ';
+	rds_paging_bcd_encode(padded, 15, nib, 15);
+
+	/* Group 0 (PSAC 7): address + country digits X1 X2 */
+	fr->tx_psac_seq[0] = RDS_7A_PSAC_INTL15;
+	fr->tx_blocks_c[0] = addr_c;
+	fr->tx_blocks_d[0] = (addr_d_hi << 8) | (x1 << 4) | x2;
+	/* Group 1 (PSAC 5): X3 + digits A1..A7 */
+	fr->tx_psac_seq[1] = RDS_7A_PSAC_NUM18_DATA1;
+	fr->tx_blocks_c[1] = (x3 << 12) | (nib[0] << 8) | (nib[1] << 4) | nib[2];
+	fr->tx_blocks_d[1] = (nib[3] << 12) | (nib[4] << 8) | (nib[5] << 4) | nib[6];
+	/* Group 2 (PSAC 6): digits A8..A15 */
+	fr->tx_psac_seq[2] = RDS_7A_PSAC_NUM18_DATA2;
+	fr->tx_blocks_c[2] = (nib[7] << 12) | (nib[8] << 8) | (nib[9] << 4) | nib[10];
+	fr->tx_blocks_d[2] = (nib[11] << 12) | (nib[12] << 8) | (nib[13] << 4) | nib[14];
+	fr->tx_total_groups = 3;
+}
+
+/* The 7A groups of an international functions message */
+static void rds_paging_frames_intlfunc(rds_paging_frames_t *fr, const rds_paging_msg_t *msg, uint16_t addr_c, uint8_t addr_d_hi)
+{
+	/* International functions message (EN 50067 M.2.1.6.6, Fig M.7, Table
+	 * M.6). Fixed 2-group sequence PSAC 1 -> 3, no control byte. Country
+	 * code X1X2X3 (X1X2 in group 1 block D low byte, X3 in group 2 block C
+	 * high nibble), then 7 hex functions digits F1..F7. */
+	uint8_t nib[8];
+	char padded[8];
+	uint16_t cc = msg->country_code;
+	uint8_t x1 = (cc / 100) & 0xF, x2 = (cc / 10) % 10, x3 = cc % 10;
+	int i, plen = msg->data_len;
+
+	if (plen > 7)
+		plen = 7;
+	memcpy(padded, msg->data, plen);
+	rds_paging_hex_encode(padded, plen, nib, plen);
+	/* Functions have no space marker; pad unused trailing nibbles with 0x0
+	 * (0xA would be a literal hex 'A'). End group carries "fewer" digits. */
+	for (i = plen; i < 7; i++)
+		nib[i] = 0x0;
+
+	/* Group 0 (PSAC 1): address + country digits X1 X2 */
+	fr->tx_psac_seq[0] = RDS_7A_PSAC_FUNC_ADDR;
+	fr->tx_blocks_c[0] = addr_c;
+	fr->tx_blocks_d[0] = (addr_d_hi << 8) | (x1 << 4) | x2;
+	/* Group 1 (PSAC 3): X3 + functions digits F1..F7 */
+	fr->tx_psac_seq[1] = RDS_7A_PSAC_NUM10_DATA;
+	fr->tx_blocks_c[1] = (x3 << 12) | (nib[0] << 8) | (nib[1] << 4) | nib[2];
+	fr->tx_blocks_d[1] = (nib[3] << 12) | (nib[4] << 8) | (nib[5] << 4) | nib[6];
+	fr->tx_total_groups = 2;
+}
+
 /* Pre-compute block C/D values and PSAC sequence for a paging message.
  * Called when a new message starts transmission. */
 static void rds_paging_precompute(rds_paging_frames_t *fr, const rds_paging_msg_t *msg)
@@ -3507,7 +3801,6 @@ static void rds_paging_precompute(rds_paging_frames_t *fr, const rds_paging_msg_
 	uint16_t addr_c;
 	uint8_t addr_d_hi;
 	uint8_t ctrl;
-	int idx = 0;
 
 	rds_paging_addr_pack(msg->address, &addr_c, &addr_d_hi);
 	ctrl = rds_paging_build_ctrl(msg);
@@ -3521,292 +3814,30 @@ static void rds_paging_precompute(rds_paging_frames_t *fr, const rds_paging_msg_
 		fr->tx_total_groups = 1;
 		break;
 
-	case RDS_PAGING_NUM10: {
-		/* 2 groups: address+2 digits, then 8 digits */
-		uint8_t nibbles[RDS_PAGING_NUM10_DIGITS];
-		int ncount;
-		char padded[RDS_PAGING_NUM10_DIGITS + 1];
-		int i, plen = msg->data_len;
-
-		if (plen > RDS_PAGING_NUM10_DIGITS)
-			plen = RDS_PAGING_NUM10_DIGITS;
-		memcpy(padded, msg->data, plen);
-		for (i = plen; i < RDS_PAGING_NUM10_DIGITS; i++)
-			padded[i] = ' ';
-		ncount = rds_paging_bcd_encode(padded, RDS_PAGING_NUM10_DIGITS, nibbles, RDS_PAGING_NUM10_DIGITS);
-		(void)ncount;
-
-		/* Group 0: address + first 2 digits */
-		fr->tx_psac_seq[0] = RDS_7A_PSAC_NUM10_ADDR;
-		fr->tx_blocks_c[0] = addr_c;
-		fr->tx_blocks_d[0] = (addr_d_hi << 8) | (nibbles[0] << 4) | nibbles[1];
-
-		/* Group 1: remaining 8 digits */
-		fr->tx_psac_seq[1] = RDS_7A_PSAC_NUM10_DATA;
-		fr->tx_blocks_c[1] = (nibbles[2] << 12) | (nibbles[3] << 8) | (nibbles[4] << 4) | nibbles[5];
-		fr->tx_blocks_d[1] = (nibbles[6] << 12) | (nibbles[7] << 8) | (nibbles[8] << 4) | nibbles[9];
-
-		fr->tx_total_groups = 2;
+	case RDS_PAGING_NUM10:
+		rds_paging_frames_num10(fr, msg, addr_c, addr_d_hi);
 		break;
-	}
 
-	case RDS_PAGING_NUM18: {
-		/* 3 groups: address+2 digits, 8 digits, 8 digits */
-		uint8_t nibbles[RDS_PAGING_NUM18_DIGITS];
-		char padded[RDS_PAGING_NUM18_DIGITS + 1];
-		int i, plen = msg->data_len;
-
-		if (plen > RDS_PAGING_NUM18_DIGITS)
-			plen = RDS_PAGING_NUM18_DIGITS;
-		memcpy(padded, msg->data, plen);
-		for (i = plen; i < RDS_PAGING_NUM18_DIGITS; i++)
-			padded[i] = ' ';
-		rds_paging_bcd_encode(padded, RDS_PAGING_NUM18_DIGITS, nibbles, RDS_PAGING_NUM18_DIGITS);
-
-		/* Group 0: address + first 2 digits */
-		fr->tx_psac_seq[0] = RDS_7A_PSAC_NUM18_ADDR;
-		fr->tx_blocks_c[0] = addr_c;
-		fr->tx_blocks_d[0] = (addr_d_hi << 8) | (nibbles[0] << 4) | nibbles[1];
-
-		/* Group 1: digits 3-10 */
-		fr->tx_psac_seq[1] = RDS_7A_PSAC_NUM18_DATA1;
-		fr->tx_blocks_c[1] = (nibbles[2] << 12) | (nibbles[3] << 8) | (nibbles[4] << 4) | nibbles[5];
-		fr->tx_blocks_d[1] = (nibbles[6] << 12) | (nibbles[7] << 8) | (nibbles[8] << 4) | nibbles[9];
-
-		/* Group 2: digits 11-18 */
-		fr->tx_psac_seq[2] = RDS_7A_PSAC_NUM18_DATA2;
-		fr->tx_blocks_c[2] = (nibbles[10] << 12) | (nibbles[11] << 8) | (nibbles[12] << 4) | nibbles[13];
-		fr->tx_blocks_d[2] = (nibbles[14] << 12) | (nibbles[15] << 8) | (nibbles[16] << 4) | nibbles[17];
-
-		fr->tx_total_groups = 3;
+	case RDS_PAGING_NUM18:
+		rds_paging_frames_num18(fr, msg, addr_c, addr_d_hi);
 		break;
-	}
 
-	case RDS_PAGING_ALPHA: {
-		/* Variable groups: address, data groups (4 chars each), end marker.
-		 * International (NI=1, EN 50067 M.3.5.7): first data group's
-		 * Block C carries E.212 country code + OPC instead of 2 chars.
-		 * Block D of that group still carries 2 chars. The length was
-		 * checked when the message was queued. */
-		int len = msg->data_len;
-		int intl = msg->ni;
-		int padded_len, ngroups, i, ci;
-
-		/* Group 0: address + control byte */
-		fr->tx_psac_seq[0] = RDS_7A_PSAC_ALPHA_ADDR;
-		fr->tx_blocks_c[0] = addr_c;
-		fr->tx_blocks_d[0] = (addr_d_hi << 8) | ctrl;
-		idx = 1;
-
-		if (intl) {
-			/* International: first data group (PSAC=9)
-			 * Block C = I1I2I3(12 bits) | OPC(4 bits)
-			 * Block D = first 2 message characters */
-			uint16_t cc = msg->country_code;
-			uint8_t i1 = (cc / 100) & 0xF;
-			uint8_t i2 = (cc / 10) % 10;
-			uint8_t i3 = cc % 10;
-			uint8_t c0 = (0 < len) ? (uint8_t)msg->data[0] : 0x20;
-			uint8_t c1 = (1 < len) ? (uint8_t)msg->data[1] : 0x20;
-
-			fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_DATA_FIRST;
-			fr->tx_blocks_c[idx] = (i1 << 12) | (i2 << 8) | (i3 << 4) | (msg->opc & 0xF);
-			fr->tx_blocks_d[idx] = (c0 << 8) | c1;
-			idx++;
-			ci = 2; /* message offset: 2 chars consumed */
-		} else {
-			ci = 0;
-		}
-
-		/* Remaining data groups: 4 chars each, PSAC cycles 9-14.
-		 * Per EN 50067 Table M.4, the LAST data group uses PSAC=1111 (0xF)
-		 * which means "end of alphanumeric message: last four or fewer
-		 * message characters".  PSAC 0xF is NOT an empty sentinel -- it
-		 * carries the final characters. */
-		{
-			int remaining = len - ci;
-			if (remaining < 0) remaining = 0;
-			padded_len = ((remaining + 3) / 4) * 4;
-			ngroups = padded_len / 4;
-			if (ngroups == 0) ngroups = 1; /* at least one end group */
-		}
-
-		for (i = 0; i < ngroups; i++) {
-			int oi = ci + i * 4;
-			uint8_t c0 = (oi < len) ? (uint8_t)msg->data[oi] : 0x20;
-			uint8_t c1 = (oi + 1 < len) ? (uint8_t)msg->data[oi + 1] : 0x20;
-			uint8_t c2 = (oi + 2 < len) ? (uint8_t)msg->data[oi + 2] : 0x20;
-			uint8_t c3 = (oi + 3 < len) ? (uint8_t)msg->data[oi + 3] : 0x20;
-			int psac_offset = intl ? (i + 1) : i; /* intl: PSAC=9 already used */
-
-			if (i == ngroups - 1)
-				fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_END;
-			else
-				fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_DATA_FIRST + (psac_offset % 6);
-			fr->tx_blocks_c[idx] = (c0 << 8) | c1;
-			fr->tx_blocks_d[idx] = (c2 << 8) | c3;
-			idx++;
-		}
-
-		fr->tx_total_groups = idx;
+	case RDS_PAGING_ALPHA:
+		rds_paging_frames_alpha(fr, msg, addr_c, addr_d_hi, ctrl);
 		break;
-	}
 
 	case RDS_PAGING_VNUM:
-	case RDS_PAGING_FUNCTIONS: {
-		/* Variable-length numeric (M.3.5.5, Fig M.15) and functions (M.3.5.6,
-		 * Fig M.16) paging. Both use the SAME PSAC space as alphanumeric
-		 * (1000 addr, 1001..1110 cyclic, 1111 end) and 8 nibbles per data
-		 * group; they differ only in the control-byte MT field (01 numeric /
-		 * 11 functions, set by build_ctrl) and the digit alphabet: numeric is
-		 * BCD 0-9 (hex A = space), functions is full hex 0-F.
-		 * Up to 160 digits national / 156 international.
-		 * International M.3.5.7: second group carries country code + OPC in block C. */
-		int len = msg->data_len;
-		int intl = msg->ni;
-		int padded_len, ngroups, i, di;
-		/* room for the padding of the last data group */
-		uint8_t nibbles[RDS_PAGING_MSG_MAX + 8];
-
-		/* Encode digits to nibbles (hex 0-F for functions, BCD 0-9 otherwise) */
-		if (msg->type == RDS_PAGING_FUNCTIONS)
-			rds_paging_hex_encode(msg->data, len, nibbles, len);
-		else
-			rds_paging_bcd_encode(msg->data, len, nibbles, len);
-
-		/* Group 0: address + control byte (ctrl has MT=01 set by build_ctrl) */
-		fr->tx_psac_seq[0] = RDS_7A_PSAC_ALPHA_ADDR;   /* 0x8 per M.3.5.5 */
-		fr->tx_blocks_c[0] = addr_c;
-		fr->tx_blocks_d[0] = (addr_d_hi << 8) | ctrl;
-		idx = 1;
-
-		if (intl) {
-			/* International (NI=1, M.3.5.7): second group block C carries
-			 * E.212 country code (3 BCD digits I1I2I3) + OPC (4 bits).
-			 * Block D carries first 4 BCD digits. */
-			uint16_t cc = msg->country_code;
-			uint8_t i1 = (cc / 100) & 0xF;
-			uint8_t i2 = (cc / 10) % 10;
-			uint8_t i3 = cc % 10;
-			uint8_t n0 = (0 < len) ? nibbles[0] : RDS_PAGING_BCD_SPACE;
-			uint8_t n1 = (1 < len) ? nibbles[1] : RDS_PAGING_BCD_SPACE;
-			uint8_t n2 = (2 < len) ? nibbles[2] : RDS_PAGING_BCD_SPACE;
-			uint8_t n3 = (3 < len) ? nibbles[3] : RDS_PAGING_BCD_SPACE;
-
-			fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_DATA_FIRST;  /* 0x9 */
-			fr->tx_blocks_c[idx] = (i1 << 12) | (i2 << 8) | (i3 << 4) | (msg->opc & 0xF);
-			fr->tx_blocks_d[idx] = (n0 << 12) | (n1 << 8) | (n2 << 4) | n3;
-			idx++;
-			di = 4; /* nibble offset: 4 digits already sent in the intl header */
-		} else {
-			di = 0;
-		}
-
-		/* Remaining data groups: 8 nibbles each, PSAC cycles 0x9..0xE, end 0xF.
-		 * The end group carries "the last eight or fewer digits" (Table M.15/
-		 * M.16); unused trailing nibbles are not message data. Pad numeric with
-		 * the BCD space 0xA (its documented space marker); functions have no
-		 * space marker (full 0-F alphabet), so pad with 0x0 -- 0xA would be a
-		 * literal 'A' digit. */
-		{
-			int remaining = len - di;
-			uint8_t pad = (msg->type == RDS_PAGING_FUNCTIONS) ? 0x0 : RDS_PAGING_BCD_SPACE;
-			if (remaining < 0) remaining = 0;
-			padded_len = ((remaining + 7) / 8) * 8;
-			/* at least one end group: all fill when the digits are all
-			 * gone already (international, 4 or fewer in the header) -
-			 * it was sent unfilled (8 nibbles off the stack) */
-			if (padded_len == 0)
-				padded_len = 8;
-			for (i = len; i < di + padded_len; i++)
-				nibbles[i] = pad;
-			ngroups = padded_len / 8;
-		}
-
-		for (i = 0; i < ngroups; i++) {
-			int ni_off = di + i * 8;
-			int psac_offset = intl ? (i + 1) : i; /* intl: PSAC=9 already used */
-
-			if (i == ngroups - 1)
-				fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_END;
-			else
-				fr->tx_psac_seq[idx] = RDS_7A_PSAC_ALPHA_DATA_FIRST + (psac_offset % 6);
-			fr->tx_blocks_c[idx] = (nibbles[ni_off] << 12) | (nibbles[ni_off+1] << 8) |
-						 (nibbles[ni_off+2] << 4) | nibbles[ni_off+3];
-			fr->tx_blocks_d[idx] = (nibbles[ni_off+4] << 12) | (nibbles[ni_off+5] << 8) |
-						 (nibbles[ni_off+6] << 4) | nibbles[ni_off+7];
-			idx++;
-		}
-
-		fr->tx_total_groups = idx;
+	case RDS_PAGING_FUNCTIONS:
+		rds_paging_frames_variable(fr, msg, addr_c, addr_d_hi, ctrl);
 		break;
-	}
 
-	case RDS_PAGING_INTL15: {
-		/* International 15-digit numeric (EN 50067 M.2.1.6.5, Fig M.6, Table
-		 * M.5). Fixed 3-group sequence PSAC 7 -> 5 -> 6, no control byte.
-		 * Country code X1X2X3 split: X1X2 in group 1 block D low byte, X3 in
-		 * group 2 block C high nibble. 15 BCD digits A1..A15. */
-		uint8_t nib[RDS_PAGING_NUM18_DIGITS];
-		char padded[16];
-		uint16_t cc = msg->country_code;
-		uint8_t x1 = (cc / 100) & 0xF, x2 = (cc / 10) % 10, x3 = cc % 10;
-		int i, plen = msg->data_len;
-
-		if (plen > 15)
-			plen = 15;
-		memcpy(padded, msg->data, plen);
-		for (i = plen; i < 15; i++)
-			padded[i] = ' ';
-		rds_paging_bcd_encode(padded, 15, nib, 15);
-
-		/* Group 0 (PSAC 7): address + country digits X1 X2 */
-		fr->tx_psac_seq[0] = RDS_7A_PSAC_INTL15;
-		fr->tx_blocks_c[0] = addr_c;
-		fr->tx_blocks_d[0] = (addr_d_hi << 8) | (x1 << 4) | x2;
-		/* Group 1 (PSAC 5): X3 + digits A1..A7 */
-		fr->tx_psac_seq[1] = RDS_7A_PSAC_NUM18_DATA1;
-		fr->tx_blocks_c[1] = (x3 << 12) | (nib[0] << 8) | (nib[1] << 4) | nib[2];
-		fr->tx_blocks_d[1] = (nib[3] << 12) | (nib[4] << 8) | (nib[5] << 4) | nib[6];
-		/* Group 2 (PSAC 6): digits A8..A15 */
-		fr->tx_psac_seq[2] = RDS_7A_PSAC_NUM18_DATA2;
-		fr->tx_blocks_c[2] = (nib[7] << 12) | (nib[8] << 8) | (nib[9] << 4) | nib[10];
-		fr->tx_blocks_d[2] = (nib[11] << 12) | (nib[12] << 8) | (nib[13] << 4) | nib[14];
-		fr->tx_total_groups = 3;
+	case RDS_PAGING_INTL15:
+		rds_paging_frames_intl15(fr, msg, addr_c, addr_d_hi);
 		break;
-	}
 
-	case RDS_PAGING_INTLFUNC: {
-		/* International functions message (EN 50067 M.2.1.6.6, Fig M.7, Table
-		 * M.6). Fixed 2-group sequence PSAC 1 -> 3, no control byte. Country
-		 * code X1X2X3 (X1X2 in group 1 block D low byte, X3 in group 2 block C
-		 * high nibble), then 7 hex functions digits F1..F7. */
-		uint8_t nib[8];
-		char padded[8];
-		uint16_t cc = msg->country_code;
-		uint8_t x1 = (cc / 100) & 0xF, x2 = (cc / 10) % 10, x3 = cc % 10;
-		int i, plen = msg->data_len;
-
-		if (plen > 7)
-			plen = 7;
-		memcpy(padded, msg->data, plen);
-		rds_paging_hex_encode(padded, plen, nib, plen);
-		/* Functions have no space marker; pad unused trailing nibbles with 0x0
-		 * (0xA would be a literal hex 'A'). End group carries "fewer" digits. */
-		for (i = plen; i < 7; i++)
-			nib[i] = 0x0;
-
-		/* Group 0 (PSAC 1): address + country digits X1 X2 */
-		fr->tx_psac_seq[0] = RDS_7A_PSAC_FUNC_ADDR;
-		fr->tx_blocks_c[0] = addr_c;
-		fr->tx_blocks_d[0] = (addr_d_hi << 8) | (x1 << 4) | x2;
-		/* Group 1 (PSAC 3): X3 + functions digits F1..F7 */
-		fr->tx_psac_seq[1] = RDS_7A_PSAC_NUM10_DATA;
-		fr->tx_blocks_c[1] = (x3 << 12) | (nib[0] << 8) | (nib[1] << 4) | nib[2];
-		fr->tx_blocks_d[1] = (nib[3] << 12) | (nib[4] << 8) | (nib[5] << 4) | nib[6];
-		fr->tx_total_groups = 2;
+	case RDS_PAGING_INTLFUNC:
+		rds_paging_frames_intlfunc(fr, msg, addr_c, addr_d_hi);
 		break;
-	}
 	}
 }
 
