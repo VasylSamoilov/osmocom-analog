@@ -1630,6 +1630,86 @@ static void ll_msg_audio_disconnected(uint32_t callref, osmo_cc_msg_t *msg)
 	}
 }
 
+/* An information message from the fixed network: digits for the mobile */
+static void ll_info_req(uint32_t callref, osmo_cc_msg_t *msg)
+{
+	char digits[33];
+	uint8_t duration_ms, pause_ms, dtmf_mode;
+	int rc;
+		
+	LOGP(DCALL, LOGL_NOTICE, "CALL-INFO-REQ: received from SIP side (callref=%d)\n", callref);
+		
+	/* Try IE_DTMF first (from SIP INFO or RFC 4733) */
+	rc = osmo_cc_get_ie_dtmf(msg, 0, &duration_ms, &pause_ms, &dtmf_mode, digits, sizeof(digits));
+	/* a flash from the far end (SIP hookflash): the mobile cannot be given one */
+	if (rc >= 0 && digits[0] == '!') {
+		LOGP(DCALL, LOGL_INFO, "Flash from the network: not for the mobile, ignored (callref=%d)\n", callref);
+		return;
+	}
+	if (rc >= 0 && digits[0]) {
+		LOGP(DCALL, LOGL_NOTICE, "CALL-INFO-REQ: DTMF '%s' from SIP -> queue for TX to mobile (callref=%d)\n", digits, callref);
+		LOGP(DCALL, LOGL_INFO, "INFO_REQ: DTMF '%s' received via IE_DTMF (callref=%d)\n", digits, callref);
+		call_dtmf_queue(callref, digits);
+		return;
+	}
+		
+	/* Fall back to IE_KEYPAD */
+	rc = osmo_cc_get_ie_keypad(msg, 0, digits, sizeof(digits));
+	if (rc >= 0 && digits[0]) {
+		LOGP(DCALL, LOGL_NOTICE, "CALL-INFO-REQ: KEYPAD '%s' from SIP -> queue for TX to mobile (callref=%d)\n", digits, callref);
+		LOGP(DCALL, LOGL_INFO, "INFO_REQ: DTMF '%s' received via IE_KEYPAD (callref=%d)\n", digits, callref);
+		call_dtmf_queue(callref, digits);
+	} else {
+		LOGP(DCALL, LOGL_NOTICE, "CALL-INFO-REQ: no DTMF/KEYPAD IE found (callref=%d)\n", callref);
+	}
+}
+
+/*
+ * Handle NOTIFY messages from the network (e.g., remote party flash/hold).
+ *
+ * When the remote SIP endpoint sends a NOTIFY (e.g., via SIP NOTIFY or
+ * interpreted from SIP INFO with hookflash), we receive it here.
+ *
+ * Common scenarios:
+ * - Remote party pressed flash for three-way calling or call waiting
+ * - Remote party put us on hold (USER_SUSPENDED / REMOTE_HOLD)
+ * - Remote party retrieved us from hold (USER_RESUMED / REMOTE_RETRIEVAL)
+ *
+ * For 1G analog networks, we play a recall tone to indicate hold status
+ * to the mobile user, similar to how landline phones indicate hold.
+ *
+ * Note: We handle both NOTIFY_IND (from SIP endpoint) and NOTIFY_REQ
+ * for compatibility with different osmo-cc routing configurations.
+ */
+static void ll_notify(uint32_t callref, osmo_cc_msg_t *msg)
+{
+	uint8_t notify;
+	int rc;
+		
+	rc = osmo_cc_get_ie_notify(msg, 0, &notify);
+	if (rc >= 0) {
+		LOGP(DCALL, LOGL_INFO, "Received NOTIFY from osmo-cc: notify=0x%02x (callref=%d)\n", notify, callref);
+		/* Handle remote hold/retrieve notifications */
+		switch (notify) {
+		case OSMO_CC_NOTIFY_USER_SUSPENDED:
+		case OSMO_CC_NOTIFY_REMOTE_HOLD:
+			LOGP(DCALL, LOGL_INFO, "Remote party put call on hold\n");
+			/* Play recall tone to indicate remote hold to mobile user */
+			call_tone_recall(callref, 1);
+			break;
+		case OSMO_CC_NOTIFY_USER_RESUMED:
+		case OSMO_CC_NOTIFY_REMOTE_RETRIEVAL:
+			LOGP(DCALL, LOGL_INFO, "Remote party retrieved call from hold\n");
+			/* Stop recall tone - call is active again */
+			call_tone_recall(callref, 0);
+			break;
+		default:
+			LOGP(DCALL, LOGL_DEBUG, "Unhandled notify type: 0x%02x\n", notify);
+			break;
+		}
+	}
+}
+
 /* messages received from fixed network */
 static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t callref, osmo_cc_msg_t *msg)
 {
@@ -1706,83 +1786,12 @@ static void ll_msg_cb(osmo_cc_endpoint_t __attribute__((unused)) *ep, uint32_t c
 		ll_rel_req(process, callref, msg);
 		break;
 	case OSMO_CC_MSG_INFO_REQ:
-	    {
-		char digits[33];
-		uint8_t duration_ms, pause_ms, dtmf_mode;
-		
-		LOGP(DCALL, LOGL_NOTICE, "CALL-INFO-REQ: received from SIP side (callref=%d)\n", callref);
-		
-		/* Try IE_DTMF first (from SIP INFO or RFC 4733) */
-		rc = osmo_cc_get_ie_dtmf(msg, 0, &duration_ms, &pause_ms, &dtmf_mode, digits, sizeof(digits));
-		/* a flash from the far end (SIP hookflash): the mobile cannot be given one */
-		if (rc >= 0 && digits[0] == '!') {
-			LOGP(DCALL, LOGL_INFO, "Flash from the network: not for the mobile, ignored (callref=%d)\n", callref);
-			break;
-		}
-		if (rc >= 0 && digits[0]) {
-			LOGP(DCALL, LOGL_NOTICE, "CALL-INFO-REQ: DTMF '%s' from SIP -> queue for TX to mobile (callref=%d)\n", digits, callref);
-			LOGP(DCALL, LOGL_INFO, "INFO_REQ: DTMF '%s' received via IE_DTMF (callref=%d)\n", digits, callref);
-			call_dtmf_queue(callref, digits);
-			break;
-		}
-		
-		/* Fall back to IE_KEYPAD */
-		rc = osmo_cc_get_ie_keypad(msg, 0, digits, sizeof(digits));
-		if (rc >= 0 && digits[0]) {
-			LOGP(DCALL, LOGL_NOTICE, "CALL-INFO-REQ: KEYPAD '%s' from SIP -> queue for TX to mobile (callref=%d)\n", digits, callref);
-			LOGP(DCALL, LOGL_INFO, "INFO_REQ: DTMF '%s' received via IE_KEYPAD (callref=%d)\n", digits, callref);
-			call_dtmf_queue(callref, digits);
-		} else {
-			LOGP(DCALL, LOGL_NOTICE, "CALL-INFO-REQ: no DTMF/KEYPAD IE found (callref=%d)\n", callref);
-		}
+		ll_info_req(callref, msg);
 		break;
-	    }
-	/*
-	 * Handle NOTIFY messages from the network (e.g., remote party flash/hold).
-	 *
-	 * When the remote SIP endpoint sends a NOTIFY (e.g., via SIP NOTIFY or
-	 * interpreted from SIP INFO with hookflash), we receive it here.
-	 *
-	 * Common scenarios:
-	 * - Remote party pressed flash for three-way calling or call waiting
-	 * - Remote party put us on hold (USER_SUSPENDED / REMOTE_HOLD)
-	 * - Remote party retrieved us from hold (USER_RESUMED / REMOTE_RETRIEVAL)
-	 *
-	 * For 1G analog networks, we play a recall tone to indicate hold status
-	 * to the mobile user, similar to how landline phones indicate hold.
-	 *
-	 * Note: We handle both NOTIFY_IND (from SIP endpoint) and NOTIFY_REQ
-	 * for compatibility with different osmo-cc routing configurations.
-	 */
 	case OSMO_CC_MSG_NOTIFY_IND:  /* Flash/hold from SIP INFO (SIP endpoint -> call.c) */
 	case OSMO_CC_MSG_NOTIFY_REQ:  /* Alternative routing path */
-	    {
-		uint8_t notify;
-		
-		rc = osmo_cc_get_ie_notify(msg, 0, &notify);
-		if (rc >= 0) {
-			LOGP(DCALL, LOGL_INFO, "Received NOTIFY from osmo-cc: notify=0x%02x (callref=%d)\n", notify, callref);
-			/* Handle remote hold/retrieve notifications */
-			switch (notify) {
-			case OSMO_CC_NOTIFY_USER_SUSPENDED:
-			case OSMO_CC_NOTIFY_REMOTE_HOLD:
-				LOGP(DCALL, LOGL_INFO, "Remote party put call on hold\n");
-				/* Play recall tone to indicate remote hold to mobile user */
-				call_tone_recall(callref, 1);
-				break;
-			case OSMO_CC_NOTIFY_USER_RESUMED:
-			case OSMO_CC_NOTIFY_REMOTE_RETRIEVAL:
-				LOGP(DCALL, LOGL_INFO, "Remote party retrieved call from hold\n");
-				/* Stop recall tone - call is active again */
-				call_tone_recall(callref, 0);
-				break;
-			default:
-				LOGP(DCALL, LOGL_DEBUG, "Unhandled notify type: 0x%02x\n", notify);
-				break;
-			}
-		}
+		ll_notify(callref, msg);
 		break;
-	    }
 	}
 	osmo_cc_free_msg(msg);
 }
