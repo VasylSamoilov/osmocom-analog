@@ -105,7 +105,7 @@ function calibrationView() {
 			facts.append(
 				row('Result', 'measured'),
 				row('Clock error', r.ppm.toFixed(3) + ' ppm'),
-				row('Clock source', show(r.clock_source) + (r.temperature == null ? '' : ', the radio at ' + r.temperature.toFixed(1) + ' \u00b0C')),
+				row('Clock source', show(r.clock_source) + (r.reference ? ', reference ' + r.reference : '') + (r.temperature == null ? '' : ', the radio at ' + r.temperature.toFixed(1) + ' \u00b0C')),
 				row('Towers used', r.agree + ' of ' + r.towers + (r.disagree ? ', the others disagree' : '') + ', spread ' + r.spread_ppm.toFixed(3) + ' ppm'),
 				row('Stored', r.stored ? 'yes, in ' + r.stored : 'no'),
 				row('Measured with', 'gain ' + r.rx_gain_db + ' dB, ' + r.samplerate + ' S/s, in ' + r.time_s + ' s'));
@@ -125,7 +125,7 @@ function calibrationView() {
 }
 
 App.pages.check = (() => {
-	let select, rxRadio, txRadio, centre, tx, message, calMessage, spectrum, panels, panelsNode, children, calRadio, calBand, calView, calButton, shownFor;
+	let select, rxRadio, txRadio, centre, tx, message, calMessage, spectrum, panels, panelsNode, children, calRadio, calClock, calClocks, calBand, calView, calButton, shownFor;
 
 	function measure() {
 		const rx = rxRadio.value(), send = txRadio.value();
@@ -140,6 +140,18 @@ App.pages.check = (() => {
 		startProgram('osmo-sdr-backend', args.concat(radiosArgs(needs, rx, send))).then(a => setText(message, a.ok ? '' : (a.reason || a.error)));
 	}
 
+	/* The clock sources of the radio to calibrate; the first choice is the one set on its card */
+	function updateCalClock() {
+		const r = calRadio.value();
+		const names = (r && r.parameters && r.parameters.clock_sources) || [];
+		const key = JSON.stringify([r && r.id, r && r.clock, names]);
+
+		if (key === calClocks) return;
+		calClocks = key;
+		calClock.replaceChildren(el('option', { value: '' }, 'as on its card: ' + ((r && r.clock) || 'default')), ...names.map(n => el('option', { value: n }, n)));
+		calClock.disabled = !names.length;
+	}
+
 	function calibrate() {
 		const r = calRadio.value();
 		const args = ['-j'];
@@ -148,7 +160,7 @@ App.pages.check = (() => {
 		setText(calMessage, refused);
 		if (refused) return;
 		if (calBand.value.trim()) args.push('--band', calBand.value.trim());
-		startProgram('recalibrate', args.concat(radioArgs(r, ['rx']))).then(a => {
+		startProgram('recalibrate', args.concat(radioArgs(calClock.value ? Object.assign({}, r, { clock: calClock.value }) : r, ['rx']))).then(a => {
 			setText(calMessage, a.ok ? '' : (a.reason || a.error));
 			if (!a.ok) return;
 			Calibration.child = a.started.child;
@@ -194,6 +206,8 @@ App.pages.check = (() => {
 			rxRadio = radioSelect('rx');
 			txRadio = radioSelect('tx');
 			calRadio = radioSelect('rx');
+			calClock = el('select', { 'data-key': 'calclock' });
+			calClocks = '';
 			centre = el('input', { type: 'text', class: 'narrow' });
 			tx = el('input', { type: 'text', class: 'narrow' });
 			calBand = el('input', { type: 'text', class: 'narrow', placeholder: 'all' });
@@ -215,9 +229,9 @@ App.pages.check = (() => {
 					el('div', { class: 'row' }, labelled('Program', select.node)),
 					spectrum.node, panelsNode),
 				card('Calibrate the clock of a receiver',
-					el('div', { class: 'row' }, labelled('Radio', calRadio.node), labelled('Bands (900, 1800, lte3 ...)', calBand),
+					el('div', { class: 'row' }, labelled('Radio', calRadio.node), labelled('Clock source', calClock), labelled('Bands (900, 1800, lte3 ...)', calBand),
 						calButton, calMessage),
-					el('p', { class: 'help' }, 'recalibrate needs the radio for itself and takes minutes. It measures the clock source that is set for the radio on page 1. Its result goes to the calibration store; a program on the same clock source uses it when the clock correction of the radio is "stored measurement". Its output is below.'),
+					el('p', { class: 'help' }, 'recalibrate needs the radio for itself and takes minutes. It measures one clock source of the radio; one that is not locked is not stored. Its result goes to the calibration store; a program on the same clock source uses it when the clock correction of the radio is "stored measurement". Its output is below.'),
 					calView.node),
 				card('Started from here', children.node));
 		},
@@ -225,6 +239,7 @@ App.pages.check = (() => {
 			rxRadio.update(true);
 			txRadio.update(true);
 			calRadio.update();
+			updateCalClock();
 			select.update();
 			const cal = Calibration.child && App.children.find(c => c.child === Calibration.child);
 			if (Calibration.child && (!cal || cal.state === 'ended')) {

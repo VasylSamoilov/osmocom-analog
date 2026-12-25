@@ -23,7 +23,7 @@ const ARGS_HELP = {
 
 /* The radios the user has picked, kept by the bridge in its file:
  * { id, name, driver, args, connection, rxfile, txfile, rate, rxgain, txgain, rxant, txant, ppm, correction, use,
- *   timestamps, clock, more, parameters: { at, rx, tx, clock_sources, duplex, time_stamps } } with the parameters as
+ *   timestamps, clock, more, parameters: { at, rx, tx, clock_sources, clock, duplex, time_stamps } } with the parameters as
  * osmo-sdr-list --probe gives them and connection as it lists it ('usb', 'network', 'local' or empty).
  * use is 'rx' or 'tx' for a radio that is opened in one direction only, timestamps '1' or '0', correction
  * 'none', 'stored' or 'ppm' (see correctionOf()), clock the clock source, empty for the device's own choice. */
@@ -106,6 +106,28 @@ function radioUser(r) {
 	};
 
 	return App.children.find(c => c.state !== 'ended' && ['', 'rx-', 'tx-'].some(side => uses(c.args, side)));
+}
+
+/* The clock of a radio: { source, reference, gps, temperature, now }, from the program that runs on it
+ * alone (now is its name) or from the last reading of its parameters, or null */
+function radioClock(r) {
+	const user = radioUser(r);
+	const name = user && user.args.includes('--sdr-' + r.driver) && App.names.find(n => App.programs[n] && App.programs[n].hello && App.programs[n].hello.pid === user.pid);
+	const v = n => App.programs[name].values['sdr/clock.' + n];
+
+	if (name && v('clock_source')) return { source: v('clock_source'), reference: v('reference'), gps: v('gps'), temperature: v('temperature'), now: name };
+	return (r.parameters && r.parameters.clock) || null;
+}
+
+/* That clock in words; the chosen source is named when it is another one */
+function radioClockText(r) {
+	const c = radioClock(r);
+
+	if (!c) return 'Clock: its source and lock are told when the parameters are read';
+	return 'Clock: ' + [c.source || 'source not told', c.reference ? 'reference ' + c.reference : 'lock not told', c.gps ? 'GPS ' + c.gps : '',
+		c.temperature == null ? '' : c.temperature.toFixed(1) + ' \u00b0C'].filter(x => x).join(', ')
+		+ (c.now ? ' (now, ' + c.now + ')' : ' (when the parameters were read)')
+		+ (r.clock && c.source && r.clock !== c.source ? (c.now ? '; ' + r.clock + ' from the next start' : '; not read on ' + r.clock + ' yet') : '');
 }
 
 /* Why a program that needs these directions ('rx', 'tx') cannot be started with rx as the radio that
@@ -285,7 +307,7 @@ function takeProbe(child, id) {
 		const last = plain(a.text || '').trim().split('\n').pop();
 
 		if (r && out) {
-			r.parameters = { at: Math.floor(Date.now() / 1000), rx: out.probe.rx, tx: out.probe.tx, clock_sources: out.probe.clock_sources,
+			r.parameters = { at: Math.floor(Date.now() / 1000), rx: out.probe.rx, tx: out.probe.tx, clock_sources: out.probe.clock_sources, clock: out.probe.clock,
 				duplex: out.probe.duplex, time_stamps: out.probe.time_stamps };
 			for (const [side, gain, ant] of [['rx', 'rxgain', 'rxant'], ['tx', 'txgain', 'txant']]) {
 				const l = r.parameters[side];
@@ -355,7 +377,7 @@ App.pages.radios = (() => {
 
 	function probe(r) {
 		Radios.notes[r.id] = 'Reading ...';
-		startProgram('osmo-sdr-list', ['--probe', r.driver, r.args || '']).then(a => {
+		startProgram('osmo-sdr-list', (r.clock ? ['--clock-source', r.clock] : []).concat(['--probe', r.driver, r.args || ''])).then(a => {
 			if (a.ok) Radios.probing[a.started.child] = r.id;
 			else Radios.notes[r.id] = 'Not read: ' + (a.reason || a.error);
 			changed();
@@ -460,6 +482,7 @@ App.pages.radios = (() => {
 		const button = el('button', { onclick: () => probe(r) }, 'Read parameters');
 		const state = el('span', { class: 'state', 'data-state': 'parameters' });
 		const failed = el('p', { class: 'bad', 'data-state': 'failed', hidden: true });
+		const clock = isLive(r) ? el('p', { class: 'duplex', 'data-state': 'clock' }) : null;
 		const rx = sideGroup(r, 'rx'), tx = sideGroup(r, 'tx');
 		const clocks = (r.parameters && r.parameters.clock_sources) || [];
 
@@ -476,7 +499,7 @@ App.pages.radios = (() => {
 					el('span', { class: 'fixed' }, DRIVERS[r.driver] + (CONNECTIONS[r.connection] ? ', ' + CONNECTIONS[r.connection] : ''))),
 				!probed ? null : [labelled('Device arguments', textInput(r, 'args', { placeholder: 'the first device' }), null, 'args'), button, state],
 				el('button', { class: 'danger last', onclick: () => { Radios.list = Radios.list.filter(x => x !== r); saveRadios(); } }, 'Remove'),
-				file ? null : el('p', { class: 'duplex', 'data-state': 'duplex' }, (told ? DUPLEX_WORDS[duplex] : '') + (r.driver === 'rpitx' ? '; the program corrects the carrier by the NTP time of the computer' : ''))),
+				file ? null : el('p', { class: 'duplex', 'data-state': 'duplex' }, (told ? DUPLEX_WORDS[duplex] : '') + (r.driver === 'rpitx' ? '; the program corrects the carrier by the NTP time of the computer' : '')), clock),
 			failed,
 			el('div', { class: 'groups' },
 				el('div', { class: 'group both', 'data-group': 'both' }, el('h3', {}, file || duplex === 'full' || duplex === 'half' ? 'Both directions' : 'Radio'), el('div', { class: 'fields' }, both)),
@@ -492,6 +515,11 @@ App.pages.radios = (() => {
 			button.disabled = busy || !App.connected;
 			setText(state, busy || note === 'Reading ...' ? 'Reading ...' : note ? 'Not read' : r.parameters ? 'Read ' + ageText(r.parameters.at * 1000) : 'Not read yet');
 			state.title = r.parameters ? when(r.parameters.at) : '';
+			if (clock) {
+				const c = radioClock(r);
+				setText(clock, radioClockText(r));
+				clock.classList.toggle('bad', !!c && c.reference === 'unlocked');
+			}
 			failed.hidden = !note.startsWith('Not read');
 			setText(failed, note.startsWith('Not read') ? note : '');
 			if (rate.classList.contains('invalid')) {

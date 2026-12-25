@@ -192,6 +192,15 @@ static void form_parameters(json_out_t *out, const char *key, const sdr_paramete
 	json_close(out, '}');
 }
 
+/* A lock as the control sockets tell it: "locked", "unlocked", or null when it is not told */
+static void form_lock(json_out_t *out, const char *name, int locked)
+{
+	if (locked < 0)
+		json_number(out, name, NAN);
+	else
+		json_string(out, name, locked ? "locked" : "unlocked");
+}
+
 void sdr_form_probe(json_out_t *out, const char *driver, const char *args, const sdr_probe_t *probe)
 {
 	int i;
@@ -211,6 +220,12 @@ void sdr_form_probe(json_out_t *out, const char *driver, const char *args, const
 	for (i = 0; i < probe->clock_count; i++)
 		json_string(out, NULL, probe->clocks[i]);
 	json_close(out, ']');
+	json_open(out, "clock", '{');
+	json_string(out, "source", probe->clock);
+	form_lock(out, "reference", probe->ref_locked);
+	form_lock(out, "gps", probe->gps_locked);
+	json_number(out, "temperature", probe->temperature);
+	json_close(out, '}');
 	json_close(out, '}');
 	json_close(out, '}');
 }

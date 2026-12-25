@@ -509,6 +509,10 @@ static void store_result(const calibrate_result_t *r, double ppm, char *text, si
 		snprintf(text, tsize, "(not stored: %d tower(s) disagree)", r->disagree);
 		return;
 	}
+	if (strcasecmp(sdr_cal_clock(0), "internal") && sdr_clock_status(&clock) == 0 && clock.ref_locked == 0) {
+		snprintf(text, tsize, "(not stored: the clock source '%s' is not locked)", sdr_cal_clock(0));
+		return;
+	}
 	if (sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) < 0) {
 		snprintf(text, tsize, "(not stored: no device identity, e.g. an IQ file)");
 		return;
@@ -1061,6 +1065,8 @@ int main(int argc, char *argv[])
 		printf("\"clock_source\": \"%s\", ", sdr_cal_clock(0));
 		if (sdr_clock_status(&clock) == 0 && !isnan(clock.temperature))
 			printf("\"temperature\": %.1f, ", clock.temperature);
+		if (sdr_clock_status(&clock) == 0 && clock.ref_locked >= 0)
+			printf("\"reference\": \"%s\", ", clock.ref_locked ? "locked" : "unlocked");
 		if (applied_ppm != 0.0)
 			printf("\"applied_ppm\": %.6f, \"residual_ppm\": %.6f, ", applied_ppm, result.ppm_offset);
 		printf("\"towers\": %d, \"agree\": %d, \"disagree\": %s, \"spread_ppm\": %.6f, ",

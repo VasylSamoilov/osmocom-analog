@@ -53,7 +53,10 @@ two radios the programs send without them, and the choice is not passed.
 
 "Clock source" (`--sdr-clock-source`, with two radios `--sdr-rx-clock-source` and `--sdr-tx-clock-source`) is
 one of those that the radio has, once its parameters are read. Left at default the device decides. A
-calibration measures the clock source set here, and is used on that one only.
+calibration measures this clock source, or another one chosen beside it on the Check page, and is used on
+that one only. The line "Clock" of the card tells the source in use, whether its reference and the GPS are
+locked and the temperature: from the program that runs on the radio, else from the last reading of the
+parameters. A calibration on an external source that is not locked is not stored.
 
 "Clock correction" is one of:
 
@@ -121,7 +124,10 @@ parameters; a direction that the device has not is `null`, rates are ranges of l
 `time_stamps` tells whether the device has hardware time, `null` when that is only known while it
 runs (docs/SDR-FRONTENDS.md, "Directions and time stamps"):
 
-    {"probe":{"driver":"uhd","args":"serial=...","duplex":"rx","time_stamps":true,"rx":{"gain_min":0,"gain_max":76,"gain_step":1,"antennas":["TX/RX","RX2"],"rates":[[200000,56000000]]},"tx":null,"clock_sources":["internal","external"]}}
+    {"probe":{"driver":"uhd","args":"serial=...","duplex":"rx","time_stamps":true,"rx":{"gain_min":0,"gain_max":76,"gain_step":1,"antennas":["TX/RX","RX2"],"rates":[[200000,56000000]]},"tx":null,"clock_sources":["internal","external"],"clock":{"source":"internal","reference":"locked","gps":null,"temperature":38.4}}}
+
+`--clock-source <name>` before `--probe` sets that clock source and waits up to 3 s for its lock.
+`reference` and `gps` are `locked`, `unlocked` or `null` when the device does not tell.
 
 Exit code 0, 1 when the device cannot be opened, 2 when the driver is not built in. The Radios
 page runs it on "Read parameters", keeps the result with the radio and then takes a gain

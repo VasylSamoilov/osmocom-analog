@@ -30,6 +30,9 @@ typedef struct sdr_probe {
 	int		time_stamps;		/* 1: hardware time, 0: none, -1: not known before it runs */
 	char		clocks[SDR_FORM_NAMES][SDR_FORM_NAME_BYTES];
 	int		clock_count;
+	char		clock[SDR_FORM_NAME_BYTES];	/* the source in use, "": not told */
+	int		ref_locked, gps_locked;	/* 1: locked, 0: not, -1: not told */
+	double		temperature;		/* C, NAN: not told */
 } sdr_probe_t;
 
 /* Split "key=value,key=value" in place. Returns the pairs, at most max */
@@ -55,7 +58,8 @@ void sdr_form_rtl(json_out_t *out, int index, const char *name, const char *manu
 void sdr_form_add_name(char names[][SDR_FORM_NAME_BYTES], int *count, const char *name);
 /* A range of sample rates into the parameters; more than fit become one range from the lowest to the highest */
 void sdr_form_add_rate(sdr_parameters_t *parameters, double min, double max);
-/* The parameters of a device: {"probe":{"driver","args","duplex","time_stamps","rx":{...},"tx":{...},"clock_sources":[...]}} */
+/* The parameters of a device: {"probe":{"driver","args","duplex","time_stamps","rx":{...},"tx":{...},"clock_sources":[...],
+ * "clock":{"source","reference","gps","temperature"}}}, a lock as "locked", "unlocked" or null */
 void sdr_form_probe(json_out_t *out, const char *driver, const char *args, const sdr_probe_t *probe);
 
 #endif /* _OSMOWEB_SDR_FORM_H */

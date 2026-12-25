@@ -226,6 +226,10 @@ static void test_sdr_form(void)
 	json_reset(&out);
 
 	probe.duplex = SDR_DUPLEX_RX;
+	snprintf(probe.clock, sizeof(probe.clock), "external");
+	probe.ref_locked = 0;
+	probe.gps_locked = -1;
+	probe.temperature = 38.5;
 	probe.time_stamps = 1;
 	probe.rx.present = 1;
 	probe.rx.gain_known = 1;
@@ -240,8 +244,9 @@ static void test_sdr_form(void)
 	sdr_form_add_name(probe.clocks, &probe.clock_count, "external");
 	sdr_form_probe(&out, "uhd", "serial=TEST123", &probe);
 	check(!strcmp(out.text, "{\"probe\":{\"driver\":\"uhd\",\"args\":\"serial=TEST123\",\"duplex\":\"rx\",\"time_stamps\":true,\"rx\":{\"gain_min\":0,\"gain_max\":76,\"gain_step\":1,"
-		"\"antennas\":[\"TX/RX\",\"RX2\"],\"rates\":[[200000,56000000]]},\"tx\":null,\"clock_sources\":[\"internal\",\"external\"]}}"),
-		"the parameters of a device: gain range, antennas, rates; a direction it has not is null");
+		"\"antennas\":[\"TX/RX\",\"RX2\"],\"rates\":[[200000,56000000]]},\"tx\":null,\"clock_sources\":[\"internal\",\"external\"],"
+		"\"clock\":{\"source\":\"external\",\"reference\":\"unlocked\",\"gps\":null,\"temperature\":38.5}}}"),
+		"the parameters of a device: gain range, antennas, rates, the clock and its lock; a direction it has not is null");
 	printf("%s\n", out.text);
 	json_reset(&out);
 	probe.duplex = SDR_DUPLEX_HALF;

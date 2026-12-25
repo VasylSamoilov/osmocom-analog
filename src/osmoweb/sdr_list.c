@@ -8,13 +8,16 @@
  *
  * --probe: {"probe":{"driver":"soapy","args":"...","duplex":"rx","time_stamps":true,
  *  "rx":{"gain_min":0,"gain_max":76,"gain_step":1,"antennas":["RX2"],"rates":[[200000,56000000]]},
- *  "tx":null,"clock_sources":["internal"]}}
+ *  "tx":null,"clock_sources":["internal"],
+ *  "clock":{"source":"internal","reference":"locked","gps":null,"temperature":38.4}}}
  */
 
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <math.h>
+#include <unistd.h>
 #ifdef HAVE_SOAPY
 #include <SoapySDR/Device.h>
 #include <SoapySDR/Types.h>
@@ -29,14 +32,17 @@
 #include "sdr_form.h"
 
 #define RTL_STICKS_MAX	32
+#define LOCK_WAIT_MS	3000	/* for a clock source that was just set */
+#define LOCK_STEP_MS	100
 
 static void print_help(const char *name)
 {
 	printf("Usage: %s [--driver <driver>] [--args <arguments>]\n", name);
-	printf("       %s --probe <driver> <arguments>\n", name);
+	printf("       %s [--clock-source <name>] --probe <driver> <arguments>\n", name);
 	printf("\nLists the SDR devices that the drivers find, as one line of JSON. It opens none:\n");
 	printf("each driver is asked for its list. With --probe it opens one device for a moment\n");
-	printf("and tells its parameters: directions, gain range, antennas, sample rates, clock sources.\n\n");
+	printf("and tells its parameters: directions, gain range, antennas, sample rates, clock\n");
+	printf("sources, whether its clock is locked.\n\n");
 	printf(" -h --help\n");
 	printf("        This help\n");
 	printf("    --driver uhd | soapy | rtl\n");
@@ -44,6 +50,9 @@ static void print_help(const char *name)
 	printf("    --args <arguments>\n");
 	printf("        Only the devices that match, as the driver takes them, for example\n");
 	printf("        driver=rtlsdr with SoapySDR or serial=<serial> with UHD (default = all)\n");
+	printf("    --clock-source <name>\n");
+	printf("        Before --probe: set this clock source and wait up to 3 s for its lock\n");
+	printf("        (default = the one that the device starts with)\n");
 	printf("    --probe <driver> <arguments>\n");
 	printf("        The parameters of the device that these arguments select, as --sdr-device-args\n");
 	printf("        takes them. The device must be free: no program may use it meanwhile.\n");
@@ -104,13 +113,56 @@ static void probe_soapy_side(SoapySDRDevice *dev, int direction, sdr_parameters_
 	free(rates);
 }
 
+/* A lock sensor of a SoapySDR device: 1 locked, 0 not, -1 it has none */
+static int soapy_lock(SoapySDRDevice *dev, const char *sensor)
+{
+	size_t count = 0, i;
+	char **names = SoapySDRDevice_listSensors(dev, &count), *value;
+	int locked = -1;
+
+	for (i = 0; names && i < count; i++) {
+		if (strcmp(names[i], sensor))
+			continue;
+		value = SoapySDRDevice_readSensor(dev, sensor);
+		if (value && *value)
+			locked = !strcasecmp(value, "true") || !strcasecmp(value, "locked") || !strcmp(value, "1");
+		free(value);
+	}
+	if (names)
+		SoapySDRStrings_clear(&names, count);
+	return locked;
+}
+
+/* Sets the clock source if one is given, and reads the one in use and its locks. 0, or -1 with a message */
+static int probe_soapy_clock(SoapySDRDevice *dev, const char *source, sdr_probe_t *probe)
+{
+	char *name;
+	int waited;
+
+	if (*source && SoapySDRDevice_setClockSource(dev, source) != 0) {
+		fprintf(stderr, "SoapySDR refuses the clock source '%s': %s\n", source, SoapySDRDevice_lastError());
+		return -1;
+	}
+	name = SoapySDRDevice_getClockSource(dev);
+	snprintf(probe->clock, sizeof(probe->clock), "%s", name ? name : "");
+	free(name);
+	probe->ref_locked = soapy_lock(dev, "ref_locked");
+	for (waited = 0; *source && probe->ref_locked == 0 && waited < LOCK_WAIT_MS; waited += LOCK_STEP_MS) {
+		usleep(LOCK_STEP_MS * 1000);
+		probe->ref_locked = soapy_lock(dev, "ref_locked");
+	}
+	probe->gps_locked = soapy_lock(dev, "gps_locked");
+	return 0;
+}
+
 /* 0, or -1 with a message if the device cannot be opened */
-static int probe_soapy(const char *args, sdr_probe_t *probe)
+static int probe_soapy(const char *args, const char *source, sdr_probe_t *probe)
 {
 	SoapySDRKwargs kwargs = SoapySDRKwargs_fromString(args);
 	SoapySDRDevice *dev = SoapySDRDevice_make(&kwargs);
 	size_t count = 0, i;
 	char **names, *name;
+	int rc;
 
 	SoapySDRKwargs_clear(&kwargs);
 	if (!dev) {
@@ -132,8 +184,9 @@ static int probe_soapy(const char *args, sdr_probe_t *probe)
 		sdr_form_add_name(probe->clocks, &probe->clock_count, names[i]);
 	if (names)
 		SoapySDRStrings_clear(&names, count);
+	rc = probe_soapy_clock(dev, source, probe);
 	SoapySDRDevice_unmake(dev);
-	return 0;
+	return rc;
 }
 #endif
 
@@ -203,11 +256,67 @@ static void probe_uhd_side(uhd_usrp_handle usrp, int tx, sdr_parameters_t *param
 	uhd_meta_range_free(&range);
 }
 
+/* A sensor of the UHD device, its mainboard's or with rx that of the first receiver: for a lock
+ * 1 or 0, with value the number goes there and 0 is returned. -1: it has none */
+static int uhd_sensor(uhd_usrp_handle usrp, int rx, const char *name, double *value)
+{
+	uhd_string_vector_handle names = NULL;
+	uhd_sensor_value_handle sensor = NULL;
+	char has[64];
+	size_t count = 0, i;
+	bool locked;
+	int rc = -1;
+
+	if (uhd_string_vector_make(&names) != UHD_ERROR_NONE)
+		return -1;
+	if ((rx ? uhd_usrp_get_rx_sensor_names(usrp, 0, &names) : uhd_usrp_get_mboard_sensor_names(usrp, 0, &names)) == UHD_ERROR_NONE)
+		uhd_string_vector_size(names, &count);
+	for (i = 0; i < count; i++) {
+		if (uhd_string_vector_at(names, i, has, sizeof(has)) == UHD_ERROR_NONE && !strcmp(has, name))
+			break;
+	}
+	uhd_string_vector_free(&names);
+	if (i >= count || uhd_sensor_value_make(&sensor) != UHD_ERROR_NONE)
+		return -1;
+	if ((rx ? uhd_usrp_get_rx_sensor(usrp, name, 0, &sensor) : uhd_usrp_get_mboard_sensor(usrp, name, 0, &sensor)) == UHD_ERROR_NONE) {
+		if (value)
+			rc = (uhd_sensor_value_to_realnum(sensor, value) == UHD_ERROR_NONE) ? 0 : -1;
+		else if (uhd_sensor_value_to_bool(sensor, &locked) == UHD_ERROR_NONE)
+			rc = locked;
+	}
+	uhd_sensor_value_free(&sensor);
+	return rc;
+}
+
+/* Sets the clock source if one is given, and reads the one in use, its locks and the temperature.
+ * 0, or -1 with a message */
+static int probe_uhd_clock(uhd_usrp_handle usrp, const char *source, sdr_probe_t *probe)
+{
+	int waited;
+
+	if (*source && uhd_usrp_set_clock_source(usrp, source, 0) != UHD_ERROR_NONE) {
+		fprintf(stderr, "UHD refuses the clock source '%s'\n", source);
+		return -1;
+	}
+	if (uhd_usrp_get_clock_source(usrp, 0, probe->clock, sizeof(probe->clock)) != UHD_ERROR_NONE)
+		probe->clock[0] = '\0';
+	probe->ref_locked = uhd_sensor(usrp, 0, "ref_locked", NULL);
+	for (waited = 0; *source && probe->ref_locked == 0 && waited < LOCK_WAIT_MS; waited += LOCK_STEP_MS) {
+		usleep(LOCK_STEP_MS * 1000);
+		probe->ref_locked = uhd_sensor(usrp, 0, "ref_locked", NULL);
+	}
+	probe->gps_locked = uhd_sensor(usrp, 0, "gps_locked", NULL);
+	if (uhd_sensor(usrp, 1, "temp", &probe->temperature) < 0)
+		probe->temperature = NAN;
+	return 0;
+}
+
 /* 0, or -1 with a message if the device cannot be opened */
-static int probe_uhd(const char *args, sdr_probe_t *probe)
+static int probe_uhd(const char *args, const char *source, sdr_probe_t *probe)
 {
 	uhd_usrp_handle usrp = NULL;
 	uhd_string_vector_handle names = NULL;
+	int rc;
 
 	if (uhd_usrp_make(&usrp, args) != UHD_ERROR_NONE || !usrp) {
 		fprintf(stderr, "UHD cannot open '%s'\n", args);
@@ -223,8 +332,9 @@ static int probe_uhd(const char *args, sdr_probe_t *probe)
 			take_uhd_names(names, probe->clocks, &probe->clock_count);
 		uhd_string_vector_free(&names);
 	}
+	rc = probe_uhd_clock(usrp, source, probe);
 	uhd_usrp_free(&usrp);
-	return 0;
+	return rc;
 }
 #endif
 
@@ -332,19 +442,22 @@ static int probe_rtl(const char *args, sdr_probe_t *probe)
 #endif
 
 /* The parameters of one device as a line of JSON. Exit code: 0, 1: it cannot be opened, 2: no such driver */
-static int probe(const char *driver, const char *args)
+static int probe(const char *driver, const char *args, const char *source)
 {
 	static sdr_probe_t result;
 	json_out_t out = { 0 };
 	int rc = -2;
 
+	(void)source;
+	result.ref_locked = result.gps_locked = -1;
+	result.temperature = NAN;
 #ifdef HAVE_SOAPY
 	if (!strcmp(driver, "soapy"))
-		rc = probe_soapy(args, &result);
+		rc = probe_soapy(args, source, &result);
 #endif
 #ifdef HAVE_UHD
 	if (!strcmp(driver, "uhd"))
-		rc = probe_uhd(args, &result);
+		rc = probe_uhd(args, source, &result);
 #endif
 #ifdef HAVE_RTLSDR
 	if (!strcmp(driver, "rtl"))
@@ -372,7 +485,7 @@ static int wanted(const char *only, const char *driver)
 
 int main(int argc, char *argv[])
 {
-	const char *args = "", *only = NULL;
+	const char *args = "", *only = NULL, *source = "";
 	json_out_t out = { 0 };
 	int i;
 
@@ -381,8 +494,10 @@ int main(int argc, char *argv[])
 			args = argv[++i];
 		} else if (!strcmp(argv[i], "--driver") && i + 1 < argc) {
 			only = argv[++i];
+		} else if (!strcmp(argv[i], "--clock-source") && i + 1 < argc) {
+			source = argv[++i];
 		} else if (!strcmp(argv[i], "--probe") && i + 2 < argc) {
-			return probe(argv[i + 1], argv[i + 2]);
+			return probe(argv[i + 1], argv[i + 2], source);
 		} else {
 			print_help(argv[0]);
 			return (!strcmp(argv[i], "-h") || !strcmp(argv[i], "--help")) ? 0 : 2;
