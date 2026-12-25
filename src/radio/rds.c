@@ -12909,6 +12909,20 @@ static void rds_group_other(rds_decoder_t *rds, int group_type, int version)
 /* location codes of a first group that name a foreign location table (ISO 14819-1 6.7.2) */
 #define TMC_FOREIGN_FIRST	64512
 #define TMC_FOREIGN_LAST	65532
+/* an alternative frequency code of the tuning information as text: codes 1 to 204 are
+ * 87.6 to 107.9 MHz in steps of 100 kHz, 205 is the filler code */
+static void rds_tmc_af_text(uint8_t code, char *text, size_t size)
+{
+	int freq = rds_af_code_to_freq(code);
+
+	if (freq)
+		snprintf(text, size, "%d.%d MHz", freq / 10, freq % 10);
+	else if (code == 205)
+		snprintf(text, size, "filler");
+	else
+		snprintf(text, size, "code %u", code);
+}
+
 /* group 8A with T = 1: tuning information of the traffic message channel */
 static void rds_tmc_tuning_info(rds_decoder_t *rds)
 {
@@ -12916,11 +12930,15 @@ static void rds_tmc_tuning_info(rds_decoder_t *rds)
 	uint16_t b3 = rds->blocks[2];
 	uint16_t b4 = rds->blocks[3];
 
-	/* T=1: tuning info variants 4-9 (redsea tmc.cc) */
+	/* X3-X0 give the variant; 4 to 9 are defined (ISO 14819-1 7.5.3.2, figure 5) */
 	int variant = b2 & 0x0F;
+	char af1[24], af2[24];
+
+	if ((rds->group_mask & 0x0C) != 0x0C)
+		return;
 	switch (variant) {
-	case 4: /* Provider name chars 1-4 */
-	case 5: /* Provider name chars 5-8 */
+	case 4: /* characters 1-4 of the service provider name */
+	case 5: /* characters 5-8 of the service provider name */
 		if (rds->verbose) {
 			char c[5] = {(char)(b3>>8), (char)(b3&0xFF),
 				     (char)(b4>>8), (char)(b4&0xFF), 0};
@@ -12929,23 +12947,36 @@ static void rds_tmc_tuning_info(rds_decoder_t *rds)
 			     variant, c);
 		}
 		break;
-	case 6: /* Other-network AF list (ON PI in b4, AFs in b3) */
-		if (rds->verbose)
+	case 6: /* two frequencies of the same service on another network, whose PI code is in block 4 */
+		if (rds->verbose) {
+			rds_tmc_af_text(b3 >> 8, af1, sizeof(af1));
+			rds_tmc_af_text(b3 & 0xFF, af2, sizeof(af2));
 			LOGP(DRADIO, LOGL_INFO,
-			     "RDS 8A TMC tuning: ON PI=%04X AFs=%04X\n",
-			     b4, b3);
+			     "RDS 8A TMC tuning: ON PI=%04X AF %s, %s\n",
+			     b4, af1, af2);
+		}
 		break;
-	case 8: /* Other-network PI codes */
+	case 7: /* a frequency of the other network that is used only while tuned to the given frequency */
+		if (rds->verbose) {
+			rds_tmc_af_text(b3 >> 8, af1, sizeof(af1));
+			rds_tmc_af_text(b3 & 0xFF, af2, sizeof(af2));
+			LOGP(DRADIO, LOGL_INFO,
+			     "RDS 8A TMC tuning: ON PI=%04X tuned %s mapped %s\n",
+			     b4, af1, af2);
+		}
+		break;
+	case 8: /* PI codes of two other networks that carry the same service */
 		if (rds->verbose)
 			LOGP(DRADIO, LOGL_INFO,
 			     "RDS 8A TMC tuning: ON PI1=%04X PI2=%04X\n",
 			     b3, b4);
 		break;
-	case 9: /* ON service info: SID+MGS+LTN */
+	case 9: /* another network with another service: Y15-Y10 location table number,
+		 * Y9-Y6 message geographical scope, Y5-Y0 service identifier, block 4 its PI code */
 		if (rds->verbose)
 			LOGP(DRADIO, LOGL_INFO,
-			     "RDS 8A TMC tuning: service SID=%u MGS=%u LTN=%u\n",
-			     b4 & 0x3F, (b3>>6)&0xF, (b3>>10)&0x3F);
+			     "RDS 8A TMC tuning: ON PI=%04X service SID=%u MGS=%u LTN=%u\n",
+			     b4, b3 & 0x3F, (b3>>6)&0xF, (b3>>10)&0x3F);
 		break;
 	default:
 		if (rds->debug)
