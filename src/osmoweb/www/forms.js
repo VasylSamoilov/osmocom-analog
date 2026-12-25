@@ -146,10 +146,10 @@ function componentPanel(name, path, names) {
 
 /* Named values in a fixed grid: items are [label, function that gives the text] */
 function factTable(items) {
-	const cells = items.map(i => ({ get: i[1], td: el('td', {}) }));
-	const table = el('table', { class: 'pairs' }, items.map((i, n) => el('tr', {}, el('th', {}, i[0]), cells[n].td)));
+	const cells = items.map(i => ({ get: i[1], text: el('span', {}) }));
+	const table = el('table', { class: 'pairs' }, items.map((i, n) => el('tr', {}, el('th', {}, i[0]), el('td', {}, cells[n].text, i[2] ? ' ' : null, i[2] || null))));
 
-	return { node: table, update: () => { for (const c of cells) setText(c.td, String(c.get())); } };
+	return { node: table, update: () => { for (const c of cells) setText(c.text, String(c.get())); } };
 }
 
 /* A table whose rows are kept by a key: a row is changed in place and new ones go to the end.

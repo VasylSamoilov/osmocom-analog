@@ -144,8 +144,15 @@ function audioPlayer() {
 
 /* Another network of rds.networks (EON) */
 function networkText(n) {
-	return [n.pi + (n.name ? ' ' + n.name : ''), n.pty != null ? 'type ' + n.pty : '', n.tp ? 'traffic programme' : '', n.ta ? 'announcement now' : '', n.af.join(', ')]
+	return [(n.pi === '0000' ? 'announced without a station code' : n.pi) + (n.name ? ' ' + n.name : ''), n.pty != null ? 'type ' + n.pty : '', n.tp ? 'traffic programme' : '', n.ta ? 'announcement now' : '', n.af.join(', ')]
 		.filter(x => x).join(', ');
+}
+
+/* The two traffic flags of a station: together they have the four meanings of EN 50067 table 8 */
+function trafficText(tp, ta) {
+	if (tp == null || ta == null) return '\u2013';
+	if (tp) return ta ? 'traffic announcement now' : 'has traffic announcements, none now';
+	return ta ? 'none here, another station has them' : 'no traffic announcements';
 }
 
 /* One received station: what the receiver measures, RDS, the audio, the settings */
@@ -153,6 +160,8 @@ function receivedStation(name, path) {
 	const v = n => { const p = App.programs[name]; return p ? p.values[path + '/' + n] : undefined; };
 	const num = (n, unit, digits) => { const x = v(n); return typeof x === 'number' ? x.toFixed(digits === undefined ? 1 : digits) + ' ' + unit : '\u2013'; };
 	const yes = (n, a, b) => { const x = v(n); return x == null ? '\u2013' : (x ? a : b); };
+	const afcAnswer = el('span', {});
+	const afc = el('button', { onclick: () => request(name, { op: 'set', addr: path + '/receiver.afc', value: !v('receiver.afc') }).then(a => showAnswer(afcAnswer, a)) });
 	const facts = factTable([
 		['Frequency', () => mhz(v('receiver.freq'))],
 		['Level', () => num('receiver.level', 'dBFS')],
@@ -160,7 +169,7 @@ function receivedStation(name, path) {
 		['Carrier to noise', () => num('receiver.cnr', 'dB')],
 		['Stereo pilot', () => yes('receiver.pilot', 'locked, ' + num('receiver.pilot_level', '%'), 'none')],
 		['Stereo now', () => v('receiver.blend_low') == null ? '\u2013' : num('receiver.blend_low', '%', 0) + ' (above 3 kHz ' + num('receiver.blend_high', '%', 0) + ')'],
-		['Frequency error (AFC)', () => num('receiver.afc_error', 'Hz', 0)],
+		['Frequency error (AFC)', () => v('receiver.afc') === false ? 'AFC is off' : num('receiver.afc_error', 'Hz', 0), el('span', {}, afc, ' ', afcAnswer)],
 	]);
 	const rds = factTable([
 		['RDS', () => yes('rds.sync', 'in step', 'no signal')],
@@ -171,7 +180,7 @@ function receivedStation(name, path) {
 		['Text tags', () => show([].concat(v('rds.tags') || [], v('rds.ert_tags') || []).map(t => t.type + ': ' + t.text))],
 		['Programme type', () => show(v('rds.pty')) + (v('rds.ptyn') ? ' ' + v('rds.ptyn') : '') + ', ' + yes('rds.music', 'music', 'speech')],
 		['Clock', () => v('rds.clock') == null ? '\u2013' : when(v('rds.clock')) + (typeof v('rds.clock_offset') === 'number' ? ', station time UTC' + (v('rds.clock_offset') < 0 ? '' : '+') + v('rds.clock_offset') + ' h' : '')],
-		['Traffic', () => yes('rds.tp', 'traffic programme', 'no traffic programme') + ', ' + yes('rds.ta', 'announcement now', 'no announcement')],
+		['Traffic', () => trafficText(v('rds.tp'), v('rds.ta'))],
 		['Programme item', () => show(v('rds.item'))],
 		['Other networks', () => (v('rds.networks') || []).map(networkText).join('; ') || '\u2013'],
 		['Blocks', () => show(v('rds.blocks_ok')) + ' good, ' + show(v('rds.blocks_bad')) + ' bad, ' + num('rds.errors', '%') + ' errors, ' + show(v('rds.groups')) + ' groups'],
@@ -183,7 +192,7 @@ function receivedStation(name, path) {
 	return {
 		node: el('div', { class: 'panel' }, el('h3', {}, 'Received: ' + path), player.node,
 			el('div', { class: 'columns' }, facts.node, rds.node), el('details', {}, el('summary', {}, 'Receiver settings'), settings.node)),
-		update: () => { facts.update(); rds.update(); settings.update(); },
+		update: () => { facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); settings.update(); },
 		stop: player.stop,
 	};
 }
