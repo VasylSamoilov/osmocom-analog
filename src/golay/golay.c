@@ -3627,7 +3627,7 @@ void golay_msg_send(const char *text)
 	}
 
 	/* Parse type prefix (a, n, v) followed by comma */
-	switch ((message[0] << 8) | message[1]) {
+	switch (message[0] ? (message[0] << 8) | message[1] : 0) {
 	case ('a' << 8) | ',':
 		type = TYPE_ALPHA;
 		message += 2;
