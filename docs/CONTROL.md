@@ -26,7 +26,7 @@ it was done, 1 when the program refused, 2 without a connection or with a wrong 
 
 ## Where the socket is
 
-`$XDG_RUNTIME_DIR/osmocom/<program>.sock` (without that variable `/run/user/<user id>/osmocom/`).
+`$XDG_RUNTIME_DIR/osmocom/<program>.sock` (without that variable `/run/user/<user id>/osmocom/`, for root `/run/osmocom/`).
 A second process of the same program gets `<program>-<process id>.sock`. The option `--control`
 changes it:
 

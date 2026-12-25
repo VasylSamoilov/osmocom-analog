@@ -16,6 +16,8 @@ int control_private_path(char *path, size_t len, const char *name)
 
 	if (base && base[0] == '/')
 		n = snprintf(dir, sizeof(dir), "%s/osmocom", base);
+	else if (getuid() == 0)
+		n = snprintf(dir, sizeof(dir), "/run/osmocom");
 	else
 		n = snprintf(dir, sizeof(dir), "/run/user/%u/osmocom", (unsigned int)getuid());
 	if (n < 0 || (size_t)n >= sizeof(dir))

@@ -62,6 +62,8 @@ static void runtime_dir(char *dir, size_t len)
 
 	if (base && base[0] == '/')
 		snprintf(dir, len, "%s/osmocom", base);
+	else if (getuid() == 0)
+		snprintf(dir, len, "/run/osmocom");
 	else
 		snprintf(dir, len, "/run/user/%u/osmocom", (unsigned int)getuid());
 }
