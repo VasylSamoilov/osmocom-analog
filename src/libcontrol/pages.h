@@ -25,6 +25,8 @@ enum page_priority {
 	PAGE_PRIORITY_HIGH,
 };
 extern const char *const page_priority_names[];
+/* The value of such a word (1: high, 0: one of the others), -1: it is none of them */
+int page_priority_is_high(const char *word);
 
 /* The result of an action that puts a message into the queue */
 extern const control_field_t page_result[];

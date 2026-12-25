@@ -128,6 +128,7 @@ typedef struct pocsag_page {
 	double			polarity;		/* -1.0 = normal, +1.0 = inverted, 0.0: that of the channel */
 	int			repeat;			/* transmissions after the first one */
 	double			interval, delay;	/* s between transmissions, s before the first one */
+	int			priority;		/* 1: sent before those without */
 } pocsag_page_t;
 
 typedef struct pocsag_msg {
@@ -144,6 +145,7 @@ typedef struct pocsag_msg {
 	char			padding;		/* EOT or other padding */
 
 	/* per-message TX parameters */
+	int			priority;		/* 1: before those without in the queue */
 	int			speed;			/* baud rate: 512, 1200, 2400 */
 	double			polarity;		/* -1.0 = normal, +1.0 = inverted */
 

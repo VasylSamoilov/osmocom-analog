@@ -205,6 +205,7 @@ void print_help(const char *arg0)
 	printf("            repeat=N          retransmissions after initial TX (0-10, default 0)\n");
 	printf("            delay=N           defer initial TX by N seconds (default 0)\n");
 	printf("            interval=N        seconds between retransmissions (default 10)\n");
+	printf("            priority=high     sent before the messages without it\n");
 	printf("          message: text content\n");
 	printf("        Examples:\n");
 	printf("          1234567A,alpha,,Hello World\n");

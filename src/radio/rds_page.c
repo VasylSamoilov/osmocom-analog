@@ -61,11 +61,11 @@ static int paging_decode_hex_escapes(char *msg, int len)
 }
 
 /* Parse space-separated key=value options for paging FIFO.
- * Supported: repeat=N interval=N tonetype=N ni=0|1 cc=NNN opc=N */
+ * Supported: repeat=N interval=N tonetype=N ni=0|1 cc=NNN opc=N priority=high|normal */
 static void paging_parse_options(const char *opts, int opts_len,
 				 int *repeat, double *interval,
 				 uint8_t *tonetype, uint8_t *ni,
-				 uint16_t *country_code, uint8_t *opc)
+				 uint16_t *country_code, uint8_t *opc, int *priority)
 {
 	char buf[256];
 	char *p, *token, *saveptr;
@@ -76,6 +76,7 @@ static void paging_parse_options(const char *opts, int opts_len,
 	*ni = 0;
 	*country_code = 0;
 	*opc = 0;
+	*priority = 0;
 
 	if (!opts || opts_len <= 0)
 		return;
@@ -102,6 +103,13 @@ static void paging_parse_options(const char *opts, int opts_len,
 				*country_code = (uint16_t)atoi(p);
 			else if (!strcasecmp(token, "opc"))
 				*opc = (uint8_t)atoi(p);
+			else if (!strcasecmp(token, "priority")) {
+				*priority = page_priority_is_high(p);
+				if (*priority < 0) {
+					LOGP(DRADIO, LOGL_NOTICE, "RDS paging FIFO: invalid priority '%s', use high or normal\n", p);
+					*priority = 0;
+				}
+			}
 		}
 	}
 }
@@ -116,6 +124,7 @@ static void paging_parse_options(const char *opts, int opts_len,
  *   ni=0|1        national/international (default 0)
  *   cc=NNN        E.212 MCC for international (e.g. 255=Ukraine)
  *   opc=N         Operator Code 1-15 for international
+ *   priority=high the first transmission before the calls without
  * Message: everything after 3rd comma (commas in payload preserved) */
 void rds_page_line(rds_tx_app_t *app, char *line)
 {
@@ -142,7 +151,7 @@ void rds_page_line(rds_tx_app_t *app, char *line)
 		     "RDS paging FIFO: format is address,type,options,message\n"
 		     "  address: 0-999999\n"
 		     "  types:   tone|numeric|numeric10|numeric18|alpha|vnum|functions|intl15|intlfunc\n"
-		     "  options: repeat=N interval=N tonetype=N ni=0|1 cc=NNN opc=N\n"
+		     "  options: repeat=N interval=N tonetype=N ni=0|1 cc=NNN opc=N priority=high\n"
 		     "  message: payload after 3rd comma (commas allowed)\n"
 		     "  examples:\n"
 		     "    200078,tone,,\n"
@@ -172,7 +181,7 @@ void rds_page_line(rds_tx_app_t *app, char *line)
 	/* Parse options */
 	paging_parse_options(line + comma2 + 1, comma3 - comma2 - 1,
 			     &page.sends, &page.interval, &page.tonetype, &page.ni,
-			     &page.country_code, &page.opc);
+			     &page.country_code, &page.opc, &page.priority);
 
 	/* Message is everything after 3rd comma */
 	msg = line + comma3 + 1;
@@ -222,6 +231,7 @@ const setting_t rds_page_args[] = {
 	{ ARG(charset), .type = SETTING_ENUM, .choices = page_charsets, .help = "of an alpha text: standard: table E.1 of EN 50067; pager: the table read from the display of a pager, only the characters it shows, $ is code 0x24" },
 	{ ARG_INT(repeat, 0, RDS_PAGING_COUNTER_MAX - 1), .help = "transmissions after the first one" },
 	{ ARG(interval), .type = SETTING_DOUBLE, .min = 1, .max = 86400, .range = SETTING_REFUSE, .def = RDS_PAGING_DEFAULT_INTERVAL, .unit = "s", .help = "between transmissions" },
+	{ ARG(priority), .type = SETTING_ENUM, .choices = page_priority_names, .help = "high: its first transmission before the others; not told to the pager, default and low are normal" },
 	{ ARG_INT(tonetype, 0, 7), .help = "of a tone" },
 	{ ARG_INT(ni, 0, 1), .help = "1: an international message" },
 	{ ARG_INT(cc, 0, 999), .help = "mobile country code of an international message, 0: --rds-paging-cc with ni=1" },
@@ -281,6 +291,7 @@ int rds_page_run(rds_tx_app_t *app, const void *args, json_out_t *result, char *
 	rds_page_t page = {
 		.type = page_type_values[a->type], .text = text, .sends = a->repeat + 1, .interval = a->interval,
 		.tonetype = a->tonetype, .ni = a->ni, .country_code = a->cc, .opc = a->opc,
+		.priority = (a->priority == PAGE_PRIORITY_HIGH),
 	};
 	int rc;
 

@@ -752,6 +752,7 @@ static void print_help(const char *arg0)
 	printf("          ni=0|1        NI = National/International flag (default 0=national)\n");
 	printf("          cc=NNN        MCC = Mobile Country Code per ITU E.212 (e.g. 255=Ukraine)\n");
 	printf("          opc=N         OPC = Operator Code 1-15 for international messages\n");
+	printf("          priority=high the first transmission before the calls without it\n");
 	printf("        International mode (ni=1, EN 50067 M.3.5.7):\n");
 	printf("          Requires cc= and opc= (per-message or --rds-paging-cc/opc).\n");
 	printf("          Only alpha and vnum support NI. Tone and basic numeric do not.\n");

@@ -1193,6 +1193,40 @@ static pocsag_msg_t *ready_msg(pocsag_t *pocsag, int pol, int spd, int frame, do
 	return msg;
 }
 
+/* The codewords of a message, with its address */
+static int count_codewords(const pocsag_msg_t *msg)
+{
+	int i, characters = 0;
+
+	for (i = 0; i < msg->data_length; i++)
+		characters += !(msg->data[i] & 0x80);
+	switch (msg->msg_type) {
+	case POCSAG_MSG_TYPE_NUMERIC:
+		return 1 + (characters ? (characters + 4) / 5 : 1);
+	case POCSAG_MSG_TYPE_ALPHA:
+		return 1 + (characters ? (characters * 7 + 19) / 20 : 1);
+	default:
+		return 1;
+	}
+}
+
+/* Whether a message without priority that starts in this half (0, 1) of a frame would still be sent in the frame of one with priority */
+static int gives_way(pocsag_t *pocsag, const pocsag_msg_t *msg, int pol, int spd, int frame, int part, double now)
+{
+	const pocsag_msg_t *other;
+	int i, count;
+
+	if (msg->priority)
+		return 0;
+	count = count_codewords(msg);
+	for (i = 1; i < 8 && 2 * i - part < count; i++) {
+		other = ready_msg(pocsag, pol, spd, (frame + i) & 7, now);
+		if (other && other->priority)
+			return 1;
+	}
+	return 0;
+}
+
 /* Whether a message of this polarity and speed can be sent */
 static int group_ready(pocsag_t *pocsag, int pol, int spd, double now)
 {
@@ -1327,6 +1361,8 @@ static uint32_t send_message(pocsag_t *pocsag)
 static uint32_t batch_codeword(pocsag_t *pocsag)
 {
 	int frame = (pocsag->word_count - 1) >> 1, part = (pocsag->word_count - 1) & 1;
+	int pol = pocsag_pol_index(pocsag->tx_polarity), spd = pocsag_speed_index(pocsag->tx_speed);
+	double now;
 	pocsag_msg_t *msg;
 	uint32_t word;
 
@@ -1343,8 +1379,9 @@ static uint32_t batch_codeword(pocsag_t *pocsag)
 		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of message codeword 0x%08x (frame %d.%d).\n", word, frame, part);
 		return word;
 	}
-	msg = ready_msg(pocsag, pocsag_pol_index(pocsag->tx_polarity), pocsag_speed_index(pocsag->tx_speed), frame, time_now());
-	if (msg) {
+	now = time_now();
+	msg = ready_msg(pocsag, pol, spd, frame, now);
+	if (msg && !gives_way(pocsag, msg, pol, spd, frame, part, now)) {
 		word = send_address(pocsag, msg);
 		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Sending 32 bits of address codeword 0x%08x (frame %d.%d).\n", word, frame, part);
 		return word;

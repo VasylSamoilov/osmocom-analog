@@ -977,6 +977,18 @@ static void rds_paging_msg_free(rds_paging_msg_t *msg)
 /* the queue (application) */
 static void rds_paging_enqueue(rds_paging_queue_t *q, rds_paging_msg_t *msg)
 {
+	rds_paging_msg_t **at = &q->queue_head;
+
+	if (msg->priority && !msg->is_repeat) {
+		while (*at && (*at)->priority && !(*at)->is_repeat)
+			at = &(*at)->next;
+		msg->next = *at;
+		*at = msg;
+		if (!msg->next)
+			q->queue_tail = msg;
+		q->queue_count++;
+		return;
+	}
 	msg->next = NULL;
 	if (q->queue_tail)
 		q->queue_tail->next = msg;
@@ -1778,6 +1790,7 @@ int rds_tx_app_page(rds_tx_app_t *app, const rds_page_t *page, char *why, size_t
 		}
 	}
 	msg->app = app;
+	msg->priority = page->priority;
 	rc = pages_queue_add(&app->pages, &msg->page, msg);
 	rds_paging_enqueue(q, msg);
 	rds_enc_paging_kick(app->enc);

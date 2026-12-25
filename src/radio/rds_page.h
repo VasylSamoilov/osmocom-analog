@@ -17,6 +17,7 @@ typedef struct rds_page_args {
 	int	charset;
 	int	repeat;
 	double	interval;
+	int	priority;
 	int	tonetype, ni, cc, opc;
 } rds_page_args_t;
 

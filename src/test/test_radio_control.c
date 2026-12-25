@@ -16,6 +16,7 @@
 #include "../liblogging/logging.h"
 #include "../libcontrol/control.h"
 #include "../radio/radio.h"
+#include "../radio/rds_page.h"
 #include "../radio/signal_meter.h"
 #include "../radio/radio_control.h"
 
@@ -714,6 +715,34 @@ static void test_paging(void)
 	   && refused(page("\"to\":\"1\",\"text\":\"\343\203\251\""), "no code") && refused(page("\"to\":\"1\",\"type\":\"tone\",\"text\":\"x\""), "EINVAL")
 	   && refused(page("\"to\":\"1\",\"type\":\"intl15\",\"text\":\"12\""), "cc=NNN") && refused(page("\"to\":\"1\",\"text\":\"x\",\"repeat\":15"), "ERANGE"),
 	      "calls that cannot be sent are refused, with the reason");
+	{
+		const rds_paging_msg_t *m;
+
+		check(refused(page("\"to\":\"1\",\"priority\":\"urgent\""), "EINVAL"), "a priority that does not exist is refused");
+		/* the repeat of the first call, then an empty queue: the next call is sent at once */
+		run("tx/ch0/rds/queue/1.cancel", "");
+		for (i = 0; i < 200 && (tx.rds_tx_app.paging_queue.queue_head || tx.rds_enc.paging.tx_msg); i++)
+			on_air(0.1, 0.0);
+		page("\"to\":\"10\",\"text\":\"sent\"");
+		page("\"to\":\"11\",\"text\":\"normal\"");
+		page("\"to\":\"12\",\"text\":\"high\",\"priority\":\"high\",\"repeat\":1,\"interval\":600");
+		snprintf(many, sizeof(many), "13,alpha,priority=high,second");
+		rds_page_line(&tx.rds_tx_app, many);
+		snprintf(many, sizeof(many), "14,alpha,priority=normal,last");
+		rds_page_line(&tx.rds_tx_app, many);
+		m = tx.rds_tx_app.paging_queue.queue_head;
+		check(m && m->address == 12 && m->next && m->next->address == 13 && m->next->next && m->next->next->address == 11
+		   && m->next->next->next && m->next->next->next->address == 14 && tx.rds_tx_app.paging_queue.queue_tail == m->next->next->next,
+		   "calls with priority go to the top in their order, behind the one that is sent");
+		for (i = 0; i < 100 && (m = tx.rds_tx_app.paging_queue.queue_head) && m->address != 11; i++)
+			on_air(0.1, 0.0);
+		m = tx.rds_tx_app.paging_queue.queue_tail;
+		check(m && tx.rds_tx_app.paging_queue.queue_head->address == 11 && m->address == 12 && m->is_repeat, "the repeat of one waits at the end");
+		on_air(12.0, 0.0);
+		check(!strcmp(get("tx/ch0/rds/queue.waiting"), "1") && call(12, "high") == 1 && call(13, "second") == 1 && call(11, "normal") == 1,
+		      "the others are sent before it");
+		check(m && rds_pages.cancel((void *)m, many, sizeof(many)) == 0, "it is cancelled");
+	}
 	n = tx.rds_tx_app.paging_queue.queue_count;
 	for (i = n; i < RDS_PAGING_QUEUE_MAX + 1; i++) {
 		snprintf(many, sizeof(many), "\"to\":\"%d\",\"text\":\"wait\"", i);

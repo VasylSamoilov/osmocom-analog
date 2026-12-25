@@ -216,6 +216,61 @@ int main(void)
 		   && moment("/7.due_at") < 0.0 && moment("/7.due_at") > -3.0, "a message that is due keeps its moment, nothing is told");
 	}
 
+	/* priority */
+	{
+		const pocsag_msg_t *list;
+		int order[4], n = 0, waited = 0;
+
+		pocsag.state = POCSAG_MESSAGE;
+		pocsag.word_count = 0;
+		pocsag.network_mode = 1;
+		ask("{\"op\":\"do\",\"addr\":\"pocsag/queue/7.cancel\"}");
+		check(strstr(page("\"to\":\"301\",\"priority\":\"urgent\""), "EINVAL") != NULL, "a priority that does not exist is refused");
+		/* RIC 304 and 312: frame 0, 309: frame 5; 60 characters take the frames 0 to 7 and 3 more */
+		page("\"to\":\"304\",\"text\":\"012345678901234567890123456789012345678901234567890123456789\",\"type\":\"alpha\",\"repeat\":1,\"interval\":0.1");
+		page("\"to\":\"312\",\"text\":\"normal\",\"priority\":\"low\"");
+		page("\"to\":\"320\",\"text\":\"first\",\"priority\":\"high\"");
+		pocsag_msg_send(pocsag.charset, "328,alpha,priority=high,second", 30);
+		pocsag_msg_send(pocsag.charset, "336,alpha,priority=normal,last", 30);
+		list = pocsag.msg_list[pocsag_pol_index(-1.0)][pocsag_speed_index(1200)][0];
+		check(list && list->ric == 320 && list->next && list->next->ric == 328 && list->next->next && list->next->next->ric == 304
+		   && list->next->next->next && list->next->next->next->ric == 312 && list->next->next->next->next && list->next->next->next->next->ric == 336,
+		   "high goes to the top, behind the high ones that wait, the others keep their order");
+		while (queued(320) || queued(328) || queued(312) || queued(336) || (queued(304) && !queued(304)->retransmit_count))
+			get_codeword(&pocsag);
+		while (queued(304))
+			pocsag_msg_destroy((pocsag_msg_t *)queued(304));
+
+		/* long messages of frame 0 and one with priority in frame 5 */
+		pocsag.word_count = 0;
+		page("\"to\":\"304\",\"text\":\"012345678901234567890123456789012345678901234567890123456789\",\"type\":\"alpha\"");
+		page("\"to\":\"312\",\"text\":\"012345678901234567890123456789012345678901234567890123456789\",\"type\":\"alpha\"");
+		page("\"to\":\"320\",\"text\":\"123\"");
+		page("\"to\":\"309\",\"text\":\"now\",\"priority\":\"high\"");
+		for (i = 0; i < 1000 && (queued(304) || queued(312) || queued(320) || queued(309)); i++) {
+			const pocsag_msg_t *before = pocsag.current_msg;
+
+			get_codeword(&pocsag);
+			if (pocsag.current_msg && pocsag.current_msg != before && n < 4)
+				order[n++] = pocsag.current_msg->ric;
+			if (!n)
+				waited++;
+		}
+		check(n == 4 && order[0] == 309 && order[1] == 304 && order[2] == 312 && order[3] == 320 && waited == 11,
+		      "a long message waits until the frame of the one with priority is over");
+		pocsag.word_count = 0;
+		page("\"to\":\"304\",\"text\":\"short\",\"type\":\"alpha\"");
+		page("\"to\":\"309\",\"text\":\"now\",\"priority\":\"high\"");
+		for (i = 0, n = 0; i < 17; i++) {
+			const pocsag_msg_t *before = pocsag.current_msg;
+
+			get_codeword(&pocsag);
+			if (pocsag.current_msg && pocsag.current_msg != before && n < 4)
+				order[n++] = pocsag.current_msg->ric;
+		}
+		check(n == 2 && order[0] == 304 && order[1] == 309 && !queued(304) && !queued(309), "a short one goes before it in the same batch");
+	}
+
 	pages_close();
 	control_stop();
 	close(fd);

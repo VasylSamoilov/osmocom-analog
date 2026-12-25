@@ -199,10 +199,14 @@ The arguments of `page`: `to` (the pager), `type` and `text` (UTF-8; a character
 `osmo-ctl <pager> list <pager>`. An argument that is marked `required` there must be given, in the form of
 its `pattern` (an extended regular expression for the whole text) if it has one; without it an action is
 refused with `EINVAL`. `result` lists the members of an action's result, for a message `msg`, its number in
-the queue. `priority` has the same words in every system: `default`, `low`, `normal` and `high`; FLEX and
-Golay have only messages with and without priority, `default` and `low` are `normal` there:
+the queue. `priority` has the same words in every system: `default`, `low`, `normal` and `high`; only ERMES
+has all of them, with the others `default` and `low` are `normal`. POCSAG and RDS paging know no priority on the
+air: a message with `high` goes to the top of the queue, behind those with `high` that wait already. The
+speed, polarity and frames of POCSAG and the windows of RDS battery saving stay as they are, only the first
+transmission of an RDS call is moved forward:
 - POCSAG: `charset`, `repeat` (transmissions after the first one), `interval` and `delay` in seconds,
-  `polarity`, `speed`
+  `priority`, `polarity`, `speed`. A message without priority also waits while it would still be on the air in the
+  frame of one with `high`
 - Golay: `priority`, `polarity`
 - FLEX: several capcodes in `to` are a temporary group; `charset`, `priority`, `polarity`, `speed`, `phase`,
   with `--network` also `repeat`, `interval`, `delay`; the options of the types (hex, secure, numbered, short,
@@ -213,7 +217,7 @@ Golay have only messages with and without priority, `default` and `low` are `nor
   (the number of transmissions times the collapse cycle), then the new values are sent. Messages given
   meanwhile wait, a temporary group is refused. The result `idle_frames` is the number of those frames, the
   event `flex.network_changed` tells when the new values are on air. One change at a time
-- RDS paging: `repeat`, `interval`, `tonetype`; `ni`, `cc` and `opc` for an international message. The types
+- RDS paging: `repeat`, `interval`, `priority`, `tonetype`; `ni`, `cc` and `opc` for an international message. The types
   `vnum` and `functions` and `ni=1` are enhanced paging, which not every pager has. `charset` of an alpha
   text: `standard` (table E.1 of EN 50067) or `pager`, the table read from the display of a pager: only the
   characters it shows, and `$` is code 0x24, which the standard table has as `¤`

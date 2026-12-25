@@ -1575,6 +1575,7 @@ typedef struct rds_paging_msg {
 	uint8_t		opc;		/* Operator Code, 4 bits (1-15, 0=not set) */
 	uint8_t		defer_logged;	/* deferral to its interval window was logged */
 	uint8_t		ngroups;	/* groups on air, 0 = not computed yet */
+	uint8_t		priority;	/* 1: its first transmission before the calls without */
 	struct rds_tx_app *app;		/* NULL: a call of the address scan */
 	page_t		page;		/* on the control socket */
 } rds_paging_msg_t;
@@ -3138,6 +3139,7 @@ typedef struct rds_page {
 	uint8_t		ni;		/* 1: international */
 	uint16_t	country_code;	/* E.212 MCC, 0: that of the encoder */
 	uint8_t		opc;		/* 1-15, 0: that of the encoder */
+	int		priority;	/* 1: its first transmission before the calls without */
 } rds_page_t;
 
 /* Check a call against its format (EN 50067 Annex M) and queue it - the

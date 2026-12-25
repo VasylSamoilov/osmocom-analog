@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stddef.h>
 #include <string.h>
+#include <strings.h>
 #include <errno.h>
 #include <math.h>
 #include "../libtime/get_time.h"
@@ -83,6 +84,17 @@ static const control_field_t queue_fields[] = {
 
 /* in the order of enum page_priority */
 const char *const page_priority_names[] = { "default", "low", "normal", "high", NULL };
+
+int page_priority_is_high(const char *word)
+{
+	int i;
+
+	for (i = 0; page_priority_names[i]; i++) {
+		if (!strcasecmp(word, page_priority_names[i]))
+			return i == PAGE_PRIORITY_HIGH;
+	}
+	return -1;
+}
 
 /* the number is no member of a struct, run() writes it */
 const control_field_t page_result[] = {

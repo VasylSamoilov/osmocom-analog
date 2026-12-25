@@ -277,7 +277,7 @@ void pocsag_new_state(pocsag_t *pocsag, enum pocsag_state new_state)
  * per the POCSAG standard. The function bits provide 4 sub-addresses,
  * while msg_type determines how the message content is encoded.
  */
-static pocsag_msg_t *pocsag_msg_create(pocsag_t *pocsag, uint32_t callref, uint32_t ric, enum pocsag_function function, enum pocsag_msg_type msg_type, const char *message, size_t message_length, int speed, double polarity)
+static pocsag_msg_t *pocsag_msg_create(pocsag_t *pocsag, uint32_t callref, uint32_t ric, enum pocsag_function function, enum pocsag_msg_type msg_type, const char *message, size_t message_length, int speed, double polarity, int priority)
 {
 	pocsag_msg_t *msg, **msgp;
 
@@ -305,6 +305,7 @@ static pocsag_msg_t *pocsag_msg_create(pocsag_t *pocsag, uint32_t callref, uint3
 	msg->padding = pocsag->padding;
 	msg->speed = speed;
 	msg->polarity = polarity;
+	msg->priority = priority;
 
 	/* link to per-frame, per-polarity queue.
 	 * The bucket is derived from msg->speed/msg->polarity, so these MUST
@@ -318,9 +319,10 @@ static pocsag_msg_t *pocsag_msg_create(pocsag_t *pocsag, uint32_t callref, uint3
 		int pol = pocsag_pol_index(msg->polarity);
 		int spd = pocsag_speed_index(msg->speed);
 		msgp = &pocsag->msg_list[pol][spd][frame];
-		while ((*msgp))
+		while (*msgp && (!priority || (*msgp)->priority))
 			msgp = &(*msgp)->next;
-		(*msgp) = msg;
+		msg->next = *msgp;
+		*msgp = msg;
 	}
 
 	pages_add(&msg->page, msg);
@@ -424,7 +426,7 @@ static int pocsag_scan_or_loopback(pocsag_t *pocsag)
 				  pocsag_msg_type_name(pocsag->default_msg_type), message);
 			pocsag_msg_create(pocsag, 0, ric, pocsag->default_function,
 					  pocsag->default_msg_type, message, strlen(message),
-					  pocsag->default_speed, pocsag->default_polarity);
+					  pocsag->default_speed, pocsag->default_polarity, 0);
 			queued++;
 		}
 
@@ -437,7 +439,7 @@ static int pocsag_scan_or_loopback(pocsag_t *pocsag)
 	if (pocsag->sender.loopback) {
 		LOGP(DPOCSAG, LOGL_INFO, "Sending message for loopback test.\n");
 		pocsag_msg_create(pocsag, 0, 1234567, POCSAG_FUNCTION_A, POCSAG_MSG_TYPE_NUMERIC, "1234", 4,
-				  pocsag->default_speed, pocsag->default_polarity);
+				  pocsag->default_speed, pocsag->default_polarity, 0);
 		return 1;
 	}
 
@@ -612,7 +614,7 @@ static int parse_pocsag_options(const char *opts, int opts_len,
 				 const struct pager_charset **charset_out,
 				 int *speed_out, double *polarity_out,
 				 int *repeat_out, double *delay_out,
-				 double *interval_out)
+				 double *interval_out, int *priority_out)
 {
 	char buf[256];
 	char *p, *key, *val;
@@ -699,6 +701,13 @@ static int parse_pocsag_options(const char *opts, int opts_len,
 			else
 				*interval_out = iv;
 		}
+		else if (!strcmp(key, "priority")) {
+			int high = page_priority_is_high(val);
+			if (high < 0)
+				LOGP(DPOCSAG, LOGL_NOTICE, "FIFO: invalid priority '%s', use high/normal.\n", val);
+			else
+				*priority_out = high;
+		}
 	}
 
 	return 0;
@@ -718,6 +727,7 @@ static int parse_pocsag_options(const char *opts, int opts_len,
  *       charset=<vendor-model-charset>  codepage of the message (overrides --charset)
  *       speed=512|1200|2400
  *       polarity=normal|inverted
+ *       priority=high|normal            high: before the others
  *   - message: message content (UTF-8, may contain escape sequences)
  *
  * Examples:
@@ -817,7 +827,7 @@ int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length,
 		return -EINVAL;
 	}
 
-	msg = pocsag_msg_create(pocsag, 0, ric, function, type, message, length, speed, polarity);
+	msg = pocsag_msg_create(pocsag, 0, ric, function, type, message, length, speed, polarity, page->priority);
 	msg->retransmit_max = page->repeat;
 	msg->retransmit_interval = page->interval;
 	msg->send_delay = page->delay;
@@ -868,7 +878,7 @@ void pocsag_msg_send_channel(const char *kanal, const struct pager_charset *char
 		LOGP(DPOCSAG, LOGL_NOTICE, "Illegal type '%s'. Use auto/tone/numeric/alpha.\n", type_string);
 		return;
 	}
-	if (parse_pocsag_options(opts + 1, data - opts - 1, &page.charset, &page.speed, &page.polarity, &page.repeat, &page.delay, &page.interval) < 0)
+	if (parse_pocsag_options(opts + 1, data - opts - 1, &page.charset, &page.speed, &page.polarity, &page.repeat, &page.delay, &page.interval, &page.priority) < 0)
 		return;
 	if (data + 1 < end)
 		message_length = scan_message(data + 1, end - data - 1, message, sizeof(message));
@@ -887,7 +897,7 @@ typedef struct page_args {
 	char	text[4096], charset[64];
 	int	repeat;
 	double	interval, delay;
-	int	polarity, speed;
+	int	priority, polarity, speed;
 } page_args_t;
 
 static const char *const polarity_choices[] = { "default", "normal", "inverted", NULL };
@@ -904,6 +914,7 @@ static const setting_t page_args[] = {
 	{ ARG(repeat), .type = SETTING_INT, .min = 0, .max = 10, .range = SETTING_REFUSE, .help = "transmissions after the first one" },
 	{ ARG(interval), .type = SETTING_DOUBLE, .def = 10, .min = 0.1, .max = 86400, .range = SETTING_REFUSE, .unit = "s", .help = "between transmissions" },
 	{ ARG(delay), .type = SETTING_DOUBLE, .min = 0, .max = 86400 * 7, .range = SETTING_REFUSE, .unit = "s", .help = "before the first one" },
+	{ ARG(priority), .type = SETTING_ENUM, .choices = page_priority_names, .help = "high: before the others; not told to the pager, default and low are normal" },
 	{ ARG(polarity), .type = SETTING_ENUM, .choices = polarity_choices, .help = "default: that of the channel" },
 	{ ARG(speed), .type = SETTING_ENUM, .choices = speed_choices, .unit = "bit/s", .help = "default: that of the channel" },
 	{ .name = NULL }
@@ -915,6 +926,7 @@ static int run_page(void __attribute__((unused)) *obj, const void *args, json_ou
 	const pocsag_t *pocsag = (pocsag_t *)sender_head;
 	pocsag_page_t page = {
 		.type = a->type, .repeat = a->repeat, .interval = a->interval, .delay = a->delay,
+		.priority = (a->priority == PAGE_PRIORITY_HIGH),
 		.speed = a->speed ? atoi(speed_choices[a->speed]) : 0,
 		.polarity = (a->polarity == 1) ? -1.0 : (a->polarity == 2) ? 1.0 : 0.0,
 	};
@@ -1119,7 +1131,7 @@ int call_down_setup(int callref, const char *caller_id, enum number_type __attri
 			return -CAUSE_INVALNUMBER;
 		}
 		msg = pocsag_msg_create(pocsag, callref, ric, function, msg_type, text, len,
-					pocsag->default_speed, pocsag->default_polarity);
+					pocsag->default_speed, pocsag->default_polarity, 0);
 		if (!msg)
 			return -CAUSE_INVALNUMBER;
 		return -CAUSE_NORMAL;
@@ -1127,7 +1139,7 @@ int call_down_setup(int callref, const char *caller_id, enum number_type __attri
 
 	/* create call process to page station */
 	msg = pocsag_msg_create(pocsag, callref, ric, function, msg_type, message, strlen(message),
-				pocsag->default_speed, pocsag->default_polarity);
+				pocsag->default_speed, pocsag->default_polarity, 0);
 	if (!msg)
 		return -CAUSE_INVALNUMBER;
 	return -CAUSE_NORMAL;
