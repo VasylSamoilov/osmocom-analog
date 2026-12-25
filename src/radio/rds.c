@@ -13153,46 +13153,6 @@ static void rds_decode_group(rds_decoder_t *rds)
 	else
 		rds_group_other(rds, group_type, version);
 	
-	/* Debug: detailed group dump */
-
-	// {
-	// 	int addr = b2 & 0x1F;  /* Lower 5 bits = address/segment */
-	// 	uint8_t c_hi = (b3 >> 8) & 0xFF;
-	// 	uint8_t c_lo = b3 & 0xFF;
-	// 	uint8_t d_hi = (b4 >> 8) & 0xFF;
-	// 	uint8_t d_lo = b4 & 0xFF;
-		
-	// 	/* Make printable versions */
-	// 	char c_str[3], d_str[3];
-	// 	c_str[0] = (c_hi >= 0x20 && c_hi <= 0x7E) ? c_hi : '.';
-	// 	c_str[1] = (c_lo >= 0x20 && c_lo <= 0x7E) ? c_lo : '.';
-	// 	c_str[2] = '\0';
-	// 	d_str[0] = (d_hi >= 0x20 && d_hi <= 0x7E) ? d_hi : '.';
-	// 	d_str[1] = (d_lo >= 0x20 && d_lo <= 0x7E) ? d_lo : '.';
-	// 	d_str[2] = '\0';
-		
-
-	// 	LOGP(DRADIO, LOGL_DEBUG, 
-	// 		"%04X %04X %04X %04X   %d%c  %d %d%d%d%d%d %d%d%d%d%d  "
-	// 		"%d%d%d%d%d%d%d%d %d%d%d%d%d%d%d%d  %d%d%d%d%d%d%d%d %d%d%d%d%d%d%d%d  "
-	// 		"%3d %3d  %3d %3d  '%s' '%s'\n",
-	// 		pi, b2, b3, b4,
-	// 		group_type, version ? 'B' : 'A',
-	// 		tp,
-	// 		(pty >> 4) & 1, (pty >> 3) & 1, (pty >> 2) & 1, (pty >> 1) & 1, pty & 1,
-	// 		(addr >> 4) & 1, (addr >> 3) & 1, (addr >> 2) & 1, (addr >> 1) & 1, addr & 1,
-	// 		(c_hi >> 7) & 1, (c_hi >> 6) & 1, (c_hi >> 5) & 1, (c_hi >> 4) & 1,
-	// 		(c_hi >> 3) & 1, (c_hi >> 2) & 1, (c_hi >> 1) & 1, c_hi & 1,
-	// 		(c_lo >> 7) & 1, (c_lo >> 6) & 1, (c_lo >> 5) & 1, (c_lo >> 4) & 1,
-	// 		(c_lo >> 3) & 1, (c_lo >> 2) & 1, (c_lo >> 1) & 1, c_lo & 1,
-	// 		(d_hi >> 7) & 1, (d_hi >> 6) & 1, (d_hi >> 5) & 1, (d_hi >> 4) & 1,
-	// 		(d_hi >> 3) & 1, (d_hi >> 2) & 1, (d_hi >> 1) & 1, d_hi & 1,
-	// 		(d_lo >> 7) & 1, (d_lo >> 6) & 1, (d_lo >> 5) & 1, (d_lo >> 4) & 1,
-	// 		(d_lo >> 3) & 1, (d_lo >> 2) & 1, (d_lo >> 1) & 1, d_lo & 1,
-	// 		c_hi, c_lo, d_hi, d_lo,
-	// 		c_str, d_str);
-	// }
-
 	/* Check for ODA groups that need routing to specific decoders */
 	int group_code = (group_type << 1) | version;
 	if (rds->oda_apps[group_code].registered) {

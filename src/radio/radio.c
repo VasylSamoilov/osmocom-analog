@@ -4494,67 +4494,6 @@ int radio_start(radio_t __attribute__((unused)) *radio)
 	return 0;
 }
 
-#if 0 /* TX pipeline debug instrumentation - uncomment to enable */
-/* TX pipeline debug: compute peak, min, DC, and detect discontinuities */
-static void tx_debug_stats(const char *stage, const sample_t *buf, int len, int ch,
-                           double *prev_last, int *disc_count)
-{
-	double peak = 0.0, mn = 0.0, sum = 0.0, val;
-	int i;
-	int zero_count = 0;
-	double max_jump = 0.0;
-
-	if (len <= 0) return;
-
-	mn = buf[0];
-	for (i = 0; i < len; i++) {
-		val = buf[i];
-		if (fabs(val) > peak) peak = fabs(val);
-		if (val < mn) mn = val;
-		sum += val;
-		if (val == 0.0) zero_count++;
-		/* detect sample-to-sample jumps */
-		if (i > 0) {
-			double jump = fabs(val - buf[i - 1]);
-			if (jump > max_jump) max_jump = jump;
-		} else if (*prev_last != 0.0 || i == 0) {
-			/* check jump from previous block's last sample */
-			double jump = fabs(val - *prev_last);
-			if (jump > max_jump) max_jump = jump;
-		}
-	}
-	double dc = sum / len;
-
-	/* detect discontinuity: jump > 0.3 is suspicious for audio */
-	if (max_jump > 0.3 && disc_count)
-		(*disc_count)++;
-
-	LOGP(DRADIO, LOGL_DEBUG, "TX[%s] ch%d: n=%d peak=%.4f min=%.4f dc=%.6f maxjump=%.4f zeros=%d\n",
-	     stage, ch, len, peak, mn, dc, max_jump, zero_count);
-
-	if (len > 0)
-		*prev_last = buf[len - 1];
-}
-
-/* Persistent inter-block boundary tracker for source audio */
-static struct {
-	double last_sample_ch0;
-	double last_sample_ch1;
-	int initialized;
-	int boundary_pop_count;
-} tx_boundary = { 0 };
-
-/* TX debug state (persistent across calls) */
-static struct {
-	int call_count;
-	int dump_interval;  /* dump every N calls */
-	double prev_last[8]; /* last sample per stage/channel */
-	int disc_count[8];   /* discontinuity counters */
-	unsigned long total_audio_samples;
-	unsigned long total_signal_samples;
-} tx_dbg = { .dump_interval = 333 }; /* ~1s at 3ms blocks */
-#endif /* TX pipeline debug instrumentation */
-
 /* The keying of the transmitter for one block: files opened and closed, the tail, the log of what changed */
 static void radio_tx_keying(radio_t *radio, int signal_num, txctl_out_t *ko)
 {
@@ -4613,15 +4552,6 @@ static void radio_tx_keying(radio_t *radio, int signal_num, txctl_out_t *ko)
 static void radio_tx_read_wave(radio_t *radio, sample_t **audio_samples, int audio_num)
 {
 	int wave_got = wave_read(&radio->wave_tx_play, audio_samples, audio_num);
-#if 0 /* TX debug */
-	/* Track short reads from wave file - these cause sample gaps and pops */
-	if (wave_got < audio_num && wave_got > 0) {
-		static int short_read_count = 0;
-		short_read_count++;
-		LOGP(DRADIO, LOGL_NOTICE, "TX WAVE SHORT READ #%d at call %d: requested=%d got=%d (gap=%d samples)\n",
-		     short_read_count, tx_dbg.call_count, audio_num, wave_got, audio_num - wave_got);
-	}
-#endif
 	(void)wave_got;
 
 	/* the loop ended: a list from stdin read once, or an error (a bad
@@ -4743,10 +4673,6 @@ static void radio_tx_audio_rate(radio_t *radio, sample_t **audio_samples, int au
 	int i;
 
 	/* remove DC */
-	// iir_process(&radio->tx_dc_removal[0], audio_samples[0], audio_num);
-	// if (radio->stereo)
-	// 	iir_process(&radio->tx_dc_removal[1], audio_samples[1], audio_num);
-	
 	/* DC blocker: y[n] = x[n] - x[n-1] + R * y[n-1]; its cut-off is (1 - R) x rate / (2 pi),
 	 * 3.8 Hz at 48 kHz */
 	{
@@ -4996,13 +4922,6 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	txctl_out_t ko;
 	int src_mode, off;
 	enum radio_test_signal test_signal;
-#if 0 /* TX debug */
-	int tx_debug_this_call;
-#endif
-#if 0 /* TX debug */
-	tx_dbg.call_count++;
-	tx_debug_this_call = (tx_dbg.call_count % tx_dbg.dump_interval == 0);
-#endif
 
 	if (signal_num > radio->buffer_size) {
 		LOGP(DRADIO, LOGL_ERROR, "signal_num > buffer_size, please fix!.\n");
@@ -5104,62 +5023,9 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 			}
 	}
 
-#if 0 /* TX debug: boundary pop detection */
-	/* === TX DEBUG: Check EVERY call for inter-block boundary pops === */
-	if (audio_num > 1 && tx_boundary.initialized) {
-		double boundary_jump = fabs(audio_samples[0][0] - tx_boundary.last_sample_ch0);
-		/* Compare boundary jump to the max intra-block jump */
-		double max_intra_jump = 0.0;
-		for (i = 1; i < audio_num; i++) {
-			double j = fabs(audio_samples[0][i] - audio_samples[0][i-1]);
-			if (j > max_intra_jump) max_intra_jump = j;
-		}
-		/* A real pop: boundary jump is significantly larger than any jump within the block.
-		 * This means the discontinuity is at the block boundary, not in the audio content. */
-		if (boundary_jump > 0.1 && boundary_jump > max_intra_jump * 2.0) {
-			tx_boundary.boundary_pop_count++;
-			LOGP(DRADIO, LOGL_NOTICE, "TX POP #%d at call %d: boundary=%.4f vs intra=%.4f (ratio=%.1fx) prev_last=%.4f first=%.4f\n",
-			     tx_boundary.boundary_pop_count, tx_dbg.call_count,
-			     boundary_jump, max_intra_jump, boundary_jump / (max_intra_jump + 1e-9),
-			     tx_boundary.last_sample_ch0, audio_samples[0][0]);
-		}
-	}
-	if (audio_num > 0) {
-		tx_boundary.last_sample_ch0 = audio_samples[0][audio_num - 1];
-		if (radio->tx_audio_channels == 2)
-			tx_boundary.last_sample_ch1 = audio_samples[1][audio_num - 1];
-		tx_boundary.initialized = 1;
-	}
-
-	/* === TX DEBUG: Stage 1 - After audio source read === */
-	if (tx_debug_this_call) {
-		LOGP(DRADIO, LOGL_DEBUG, "TX call #%d: audio_num=%d signal_num=%d mode=%d\n",
-		     tx_dbg.call_count, audio_num, signal_num, radio->tx_audio_mode);
-		tx_debug_stats("1_src", audio_samples[0], audio_num, 0, &tx_dbg.prev_last[0], &tx_dbg.disc_count[0]);
-		if (radio->tx_audio_channels == 2)
-			tx_debug_stats("1_src", audio_samples[1], audio_num, 1, &tx_dbg.prev_last[1], &tx_dbg.disc_count[1]);
-	}
-#endif
-
 	radio_tx_matrix(radio, audio_samples, audio_num);
 
-#if 0 /* TX debug: Stage 2 */
-	/* === TX DEBUG: Stage 2 - After stereo matrix === */
-	if (tx_debug_this_call) {
-		tx_debug_stats("2_matrix", audio_samples[0], audio_num, 0, &tx_dbg.prev_last[2], &tx_dbg.disc_count[2]);
-		if (radio->stereo)
-			tx_debug_stats("2_matrix", audio_samples[1], audio_num, 1, &tx_dbg.prev_last[3], &tx_dbg.disc_count[3]);
-	}
-#endif
-
 	radio_tx_audio_rate(radio, audio_samples, audio_num);
-
-#if 0 /* TX debug: Stage 3 */
-	/* === TX DEBUG: Stage 3 - After DC removal + volume === */
-	if (tx_debug_this_call) {
-		tx_debug_stats("3_dc_vol", audio_samples[0], audio_num, 0, &tx_dbg.prev_last[4], &tx_dbg.disc_count[4]);
-	}
-#endif
 
 	/* upsample (or resample with polyphase) */
 	if (radio->use_polyphase) {
@@ -5198,64 +5064,13 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	memset(baseband, 0, sizeof(float) * 2 * signal_num);
 	memset(signal_power, ko.carrier ? 1 : 0, signal_num);
 
-#if 0 /* TX debug: Stage 4 */
-	/* === TX DEBUG: Stage 4 - After upsample === */
-	if (tx_debug_this_call) {
-		tx_debug_stats("4_upsamp", signal_samples[0], signal_num, 0, &tx_dbg.prev_last[5], &tx_dbg.disc_count[5]);
-	}
-#endif
-
 	/* filter audio (remove DC, remove high frequencies, pre-emphasis)
 	 * and modulate */
 	switch (radio->modulation) {
 	case MODULATION_FM:
 		radio_tx_fm_clip(radio, signal_samples, signal_num);
 
-#if 0 /* TX debug: Stage 5 - clipper */
-		/* === TX DEBUG: Stage 5 - After pre-emphasis + clipper === */
-		if (tx_debug_this_call) {
-			double peak5 = 0.0;
-			for (i = 0; i < signal_num; i++) {
-				double v = fabs(signal_samples[0][i]);
-				if (v > peak5) peak5 = v;
-			}
-			LOGP(DRADIO, LOGL_DEBUG,
-			     "TX CLIPPER: sum_peak=%.4f clip_at=%.4f %s\n",
-			     peak5, radio->clip_level,
-			     (peak5 >= radio->clip_level - 0.01) ? "(clipper active)" : "(no clipping)");
-			tx_debug_stats("5_emph_clip", signal_samples[0], signal_num, 0, &tx_dbg.prev_last[6], &tx_dbg.disc_count[6]);
-		}
-#endif
-		
 		radio_tx_fm_multiplex(radio, signal_samples, signal_num);
-
-#if 0 /* TX debug: Stage 6 - deviation */
-		/* === TX DEBUG: Stage 6 - Final composite (after pilot+RDS, before FM mod) === */
-		if (tx_debug_this_call) {
-			/* Measure peak composite BEFORE deviation scaling (normalized 0..1) */
-			double peak_norm = 0.0;
-			for (i = 0; i < signal_num; i++) {
-				double v = fabs(signal_samples[0][i]) / radio->fm_deviation;
-				if (v > peak_norm) peak_norm = v;
-			}
-			double peak_khz = peak_norm * radio->fm_deviation / 1000.0;
-			int clipping = (peak_norm > 1.0);
-			LOGP(DRADIO, LOGL_DEBUG,
-			     "TX DEVIATION: peak=%.3f (%.1f kHz / +/-%.0f kHz = %.1f%%)%s\n",
-			     peak_norm, peak_khz, radio->fm_deviation / 1000.0,
-			     peak_norm * 100.0, clipping ? " ** OVER-DEVIATION **" : "");
-
-			tx_debug_stats("6_composite", signal_samples[0], signal_num, 0, &tx_dbg.prev_last[7], &tx_dbg.disc_count[7]);
-			/* Summary: discontinuity counts across all stages */
-			LOGP(DRADIO, LOGL_DEBUG, "TX disc counts: src=%d matrix=%d dc_vol=%d upsamp=%d emph=%d composite=%d\n",
-			     tx_dbg.disc_count[0], tx_dbg.disc_count[2], tx_dbg.disc_count[4],
-			     tx_dbg.disc_count[5], tx_dbg.disc_count[6], tx_dbg.disc_count[7]);
-			tx_dbg.total_audio_samples += audio_num;
-			tx_dbg.total_signal_samples += signal_num;
-			LOGP(DRADIO, LOGL_DEBUG, "TX totals: calls=%d audio_samples=%lu signal_samples=%lu\n",
-			     tx_dbg.call_count, tx_dbg.total_audio_samples, tx_dbg.total_signal_samples);
-		}
-#endif
 
 		/* a frequency-only transmitter (rpitx) holds each sample's frequency for a sample
 		 * period: the multiplex reaches the air through that hold, sin(x)/x, -0.4 dB at 38 kHz
