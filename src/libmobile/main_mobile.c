@@ -749,28 +749,15 @@ void main_mobile_add_options(void)
 #endif
 };
 
-int main_mobile_handle_options(int short_option, int argi, char **argv)
+/* What an option group returns for an option that is not one of its own */
+#define OPTION_NOT_HERE	2
+
+/* An option of the sound card and its audio path; OPTION_NOT_HERE for an option of another group */
+static int main_mobile_sound_option(int short_option, int argi, char **argv)
 {
 	double gain_db;
-	int rc;
 
 	switch (short_option) {
-	case 'h':
-		print_help(argv[0]);
-		return 0;
-	case 'v':
-		rc = parse_logging_opt(argv[argi]);
-		if (rc > 0)
-			return 0;
-		if (rc < 0) {
-			fprintf(stderr, "Failed to parse logging option, please use -h for help.\n");
-			return rc;
-		}
-		break;
-	case 'k':
-	case OPT_CHANNEL:
-		OPT_ARRAY(num_kanal, kanal, argv[argi])
-		break;
 	case 'a':
 		OPT_ARRAY(num_device, dsp_device, options_strdup(argv[argi]))
 		break;
@@ -811,6 +798,17 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 		gain_db = atof(argv[argi]);
 		tx_gain = pow(10, gain_db / 20.0);
 		break;
+	default:
+		return OPTION_NOT_HERE;
+	}
+
+	return 1;
+}
+
+/* An option of the calls, the console and the control socket; OPTION_NOT_HERE for an option of another group */
+static int main_mobile_call_option(int short_option, int argi, char **argv)
+{
+	switch (short_option) {
 	case 'e':
 		echo_test = 1;
 		break;
@@ -866,15 +864,30 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 		}
 		send_patterns = atoi(argv[argi]);
 		break;
-	case 'l':
-		loopback = atoi(argv[argi]);
+	case OPT_MOBILE_TONES:
+		mobile_tones = atoi(argv[argi]);
 		break;
-	case 'r':
-		rt_prio = atoi(argv[argi]);
+	case OPT_TONE_REPEATS:
+		call_tone_repeats = atoi(argv[argi]);
+		if (call_tone_repeats < 1)
+			call_tone_repeats = 1;
 		break;
-	case OPT_FAST_MATH:
-		fast_math = 1;
+	case OPT_TONE_TIMEOUT:
+		call_tone_timeout = atof(argv[argi]);
+		if (call_tone_timeout < 1.0)
+			call_tone_timeout = 1.0;
 		break;
+	default:
+		return OPTION_NOT_HERE;
+	}
+
+	return 1;
+}
+
+/* An option of the wave files or the start time of a batch; OPTION_NOT_HERE for an option of another group */
+static int main_mobile_wave_option(int short_option, int argi, char **argv)
+{
+	switch (short_option) {
 	case OPT_WRITE_RX_WAVE:
 		write_rx_wave = options_strdup(argv[argi]);
 		break;
@@ -920,59 +933,22 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 	case OPT_READ_SKIP_BAD:
 		wave_rec_option(WAVE_REC_OPT_READ_SKIP_BAD, NULL);
 		break;
-#ifdef HAVE_SDR
-	case OPT_LIMESDR:
-		if (allow_sdr) {
-			char *argv_lime[] = { argv[0],
-				"--sdr-soapy",
-				"--sdr-device-args", "driver=lime",
-				"--sdr-rx-antenna", "LNAL",
-				"--sdr-rx-gain", "30",
-				"--sdr-tx-gain", "30",
-				"--sdr-samplerate", "5000000",
-				"--sdr-bandwidth", "15000000",
-				"-s", "200000",
-			};
-			int argc_lime = sizeof(argv_lime) / sizeof (*argv_lime);
-			return options_command_line(argc_lime, argv_lime, main_mobile_handle_options);
-		}
-		break;
-	case OPT_LIMESDR_MINI:
-		if (allow_sdr) {
-			char *argv_lime[] = { argv[0],
-				"--sdr-soapy",
-				"--sdr-device-args", "driver=lime",
-				"--sdr-rx-antenna", "LNAW",
-				"--sdr-tx-antenna", "BAND2",
-				"--sdr-rx-gain", "25",
-				"--sdr-tx-gain", "30",
-				"--sdr-samplerate", "5000000",
-				"--sdr-bandwidth", "15000000",
-				"-s", "200000",
-			};
-			int argc_lime = sizeof(argv_lime) / sizeof (*argv_lime);
-			return options_command_line(argc_lime, argv_lime, main_mobile_handle_options);
-		}
-		break;
-#endif
+	default:
+		return OPTION_NOT_HERE;
+	}
+
+	return 1;
+}
+
+/* An option of the echo suppressor and the echo analysis; OPTION_NOT_HERE for an option of another group */
+static int main_mobile_echo_option(int short_option, int argi, char **argv)
+{
+	switch (short_option) {
 	case OPT_ECHO_SUPPRESSOR:
 		echo_suppressor_config.enabled = 1;
 		break;
 	case OPT_NO_ECHO_SUPPRESSOR:
 		echo_suppressor_config.enabled = 0;
-		break;
-	case OPT_MOBILE_TONES:
-		mobile_tones = atoi(argv[argi]);
-		break;
-	case OPT_TONE_REPEATS:
-		call_tone_repeats = atoi(argv[argi]);
-		if (call_tone_repeats < 1)
-			call_tone_repeats = 1;
-		break;
-	case OPT_TONE_TIMEOUT:
-		call_tone_timeout = atof(argv[argi]);
-		if (call_tone_timeout < 1.0)
-			call_tone_timeout = 1.0;
 		break;
 	case OPT_ECHO_THRESHOLD:
 		echo_suppressor_config.threshold_db = atof(argv[argi]);
@@ -1019,6 +995,87 @@ int main_mobile_handle_options(int short_option, int argi, char **argv)
 			echo_analysis_duration = 1;
 		break;
 	default:
+		return OPTION_NOT_HERE;
+	}
+
+	return 1;
+}
+
+int main_mobile_handle_options(int short_option, int argi, char **argv)
+{
+	int rc;
+
+	switch (short_option) {
+	case 'h':
+		print_help(argv[0]);
+		return 0;
+	case 'v':
+		rc = parse_logging_opt(argv[argi]);
+		if (rc > 0)
+			return 0;
+		if (rc < 0) {
+			fprintf(stderr, "Failed to parse logging option, please use -h for help.\n");
+			return rc;
+		}
+		break;
+	case 'k':
+	case OPT_CHANNEL:
+		OPT_ARRAY(num_kanal, kanal, argv[argi])
+		break;
+	case 'l':
+		loopback = atoi(argv[argi]);
+		break;
+	case 'r':
+		rt_prio = atoi(argv[argi]);
+		break;
+	case OPT_FAST_MATH:
+		fast_math = 1;
+		break;
+#ifdef HAVE_SDR
+	case OPT_LIMESDR:
+		if (allow_sdr) {
+			char *argv_lime[] = { argv[0],
+				"--sdr-soapy",
+				"--sdr-device-args", "driver=lime",
+				"--sdr-rx-antenna", "LNAL",
+				"--sdr-rx-gain", "30",
+				"--sdr-tx-gain", "30",
+				"--sdr-samplerate", "5000000",
+				"--sdr-bandwidth", "15000000",
+				"-s", "200000",
+			};
+			int argc_lime = sizeof(argv_lime) / sizeof (*argv_lime);
+			return options_command_line(argc_lime, argv_lime, main_mobile_handle_options);
+		}
+		break;
+	case OPT_LIMESDR_MINI:
+		if (allow_sdr) {
+			char *argv_lime[] = { argv[0],
+				"--sdr-soapy",
+				"--sdr-device-args", "driver=lime",
+				"--sdr-rx-antenna", "LNAW",
+				"--sdr-tx-antenna", "BAND2",
+				"--sdr-rx-gain", "25",
+				"--sdr-tx-gain", "30",
+				"--sdr-samplerate", "5000000",
+				"--sdr-bandwidth", "15000000",
+				"-s", "200000",
+			};
+			int argc_lime = sizeof(argv_lime) / sizeof (*argv_lime);
+			return options_command_line(argc_lime, argv_lime, main_mobile_handle_options);
+		}
+		break;
+#endif
+	default:
+		rc = main_mobile_sound_option(short_option, argi, argv);
+		if (rc == OPTION_NOT_HERE)
+			rc = main_mobile_call_option(short_option, argi, argv);
+		if (rc == OPTION_NOT_HERE)
+			rc = main_mobile_wave_option(short_option, argi, argv);
+		if (rc == OPTION_NOT_HERE)
+			rc = main_mobile_echo_option(short_option, argi, argv);
+		if (rc != OPTION_NOT_HERE)
+			return rc;
 #ifdef HAVE_SDR
 		if (allow_sdr)
 			return sdr_config_handle_options(short_option, argi, argv);
