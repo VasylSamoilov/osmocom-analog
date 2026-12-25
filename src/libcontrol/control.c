@@ -603,11 +603,28 @@ static void do_hello(json_out_t *out, const json_node_t *request)
 	answer_end(out);
 }
 
-static void list_setting(json_out_t *out, const setting_t *s, const char *apply)
+static const char *apply_name(enum setting_apply apply)
+{
+	static const char *const names[] = { "live", "reinit", "restart" };
+
+	return names[apply];
+}
+
+/* c: the component of the setting, NULL: it is an argument of an action */
+static void list_setting(json_out_t *out, const control_component_t *c, const setting_t *s)
 {
 	static const char *const types[] = { "bool", "int", "octal", "double", "enum", "string" };
 	static const char *const ranges[] = { "refuse", "clamp", "warn" };
+	control_limits_t device = { .min = NAN, .max = NAN };
+	double min = s->min, max = s->max;
 	int i;
+
+	if (c && c->limits)
+		c->limits(c->obj, s, &device);
+	if (isfinite(device.min) && isfinite(device.max)) {
+		min = device.min;
+		max = device.max;
+	}
 
 	json_open(out, NULL, '{');
 	json_string(out, "name", s->name);
@@ -617,6 +634,8 @@ static void list_setting(json_out_t *out, const setting_t *s, const char *apply)
 	if (s->type == SETTING_STRING) {
 		json_string(out, "default", s->def_text ? s->def_text : "");
 		json_integer(out, "length", (long long)s->max - 1);
+		if (device.choices[0])
+			json_text(out, "choices", device.choices);
 	} else if (s->type == SETTING_ENUM) {
 		json_string(out, "default", choice(s->choices, (int)s->def));
 		json_open(out, "choices", '[');
@@ -627,24 +646,17 @@ static void list_setting(json_out_t *out, const setting_t *s, const char *apply)
 		json_bool(out, "default", s->def != 0.0);
 	} else {
 		json_number(out, "default", s->def);
-		if (s->min != s->max) {
-			json_number(out, "min", s->min);
-			json_number(out, "max", s->max);
+		if (min != max) {
+			json_number(out, "min", min);
+			json_number(out, "max", max);
 			json_string(out, "range", ranges[s->range]);
 		}
 	}
-	if (apply)
-		json_string(out, "apply", apply);
+	if (c)
+		json_string(out, "apply", apply_name(apply_class(c, s)));
 	if (s->help)
 		json_string(out, "help", s->help);
 	json_close(out, '}');
-}
-
-static const char *apply_name(enum setting_apply apply)
-{
-	static const char *const names[] = { "live", "reinit", "restart" };
-
-	return names[apply];
 }
 
 static void list_field(json_out_t *out, const control_field_t *f)
@@ -689,7 +701,7 @@ static void list_component(json_out_t *out, const control_component_t *c)
 	if (c->settings) {
 		json_open(out, "settings", '[');
 		for (s = c->settings; s->name; s++)
-			list_setting(out, s, apply_name(apply_class(c, s)));
+			list_setting(out, c, s);
 		json_close(out, ']');
 	}
 	if (c->status) {
@@ -707,7 +719,7 @@ static void list_component(json_out_t *out, const control_component_t *c)
 				json_string(out, "help", a->help);
 			json_open(out, "args", '[');
 			for (s = a->args; s && s->name; s++)
-				list_setting(out, s, NULL);
+				list_setting(out, NULL, s);
 			json_close(out, ']');
 			json_close(out, '}');
 		}

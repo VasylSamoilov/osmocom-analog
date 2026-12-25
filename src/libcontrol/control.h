@@ -86,6 +86,12 @@ typedef struct control_option {
 	const char		*(*choose)(const void *cfg, char *value, size_t len);
 } control_option_t;
 
+/* What a setting can be on the device in use, where the device decides it */
+typedef struct control_limits {
+	double		min, max;	/* not finite: as the table says */
+	char		choices[600];	/* a JSON list as text, written with json_list_add(); empty: as the table says */
+} control_limits_t;
+
 typedef struct control_component {
 	const char		*path;
 	const char		*help;
@@ -100,6 +106,8 @@ typedef struct control_component {
 	int			(*apply)(void *obj, const void *cfg, char *why, size_t len);
 	/* How a change applies on this device; NULL: as the table says */
 	enum setting_apply	(*apply_class)(void *obj, const setting_t *s);
+	/* The range or the choices of a setting on this device, for list; NULL: as the table says */
+	void			(*limits)(void *obj, const setting_t *s, control_limits_t *limits);
 	const control_option_t	*options;	/* of the settings that have one, ends with a NULL setting; NULL: none */
 	const char		*option_list;	/* NULL or the option that takes all settings as <name>=<value> */
 	const char		*option_list_also;	/* as also in control_option_t */

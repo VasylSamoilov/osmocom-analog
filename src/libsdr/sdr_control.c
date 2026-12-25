@@ -239,6 +239,39 @@ static enum setting_apply direction_apply_class(void *obj, const setting_t *s)
 	return s->apply;
 }
 
+/* The names that a device gives, separated by spaces */
+static void antenna_list(const char *names, char *list, size_t size)
+{
+	char copy[256], *name, *next;
+	json_out_t item = { 0 };
+
+	snprintf(copy, sizeof(copy), "%s", names);
+	for (name = strtok_r(copy, " ", &next); name; name = strtok_r(NULL, " ", &next)) {
+		json_reset(&item);
+		json_string(&item, NULL, name);
+		json_list_add(list, size, &item);
+	}
+	json_free(&item);
+}
+
+static void front_limits(const setting_t *s, double gain_min, double gain_max, const char *antennas, control_limits_t *limits)
+{
+	if (!strcmp(s->name, "gain")) {
+		limits->min = gain_min;
+		limits->max = gain_max;
+	} else if (!strcmp(s->name, "antenna")) {
+		antenna_list(antennas, limits->choices, sizeof(limits->choices));
+	}
+}
+
+static void direction_limits(void *obj, const setting_t *s, control_limits_t *limits)
+{
+	sdr_front_end_t f;
+
+	if (sdr_get_front_end(obj != NULL, &f) == 0)
+		front_limits(s, f.gain_min, f.gain_max, f.antennas, limits);
+}
+
 static int direction_apply(void *obj, const void *cfg, char *why, size_t len)
 {
 	const direction_cfg_t *c = cfg;
@@ -437,19 +470,12 @@ static int client_apply(void *obj, const void *cfg, char *why, size_t len)
 	return sdr_client_set_front(client, &m, CLIENT_SET_MS, why, len);
 }
 
-/* The names that a device gives, separated by spaces */
-static void antenna_list(const char *names, char *list, size_t size)
+static void client_limits(void *obj, const setting_t *s, control_limits_t *limits)
 {
-	char copy[256], *name, *next;
-	json_out_t item = { 0 };
+	sdr_front_msg_t m;
 
-	snprintf(copy, sizeof(copy), "%s", names);
-	for (name = strtok_r(copy, " ", &next); name; name = strtok_r(NULL, " ", &next)) {
-		json_reset(&item);
-		json_string(&item, NULL, name);
-		json_list_add(list, size, &item);
-	}
-	json_free(&item);
+	if (front_of_backend(obj != NULL, &m))
+		front_limits(s, m.gain_min, m.gain_max, m.antennas, limits);
 }
 
 static void direction_get_status(void *obj, void *status)
@@ -961,7 +987,7 @@ static void channel_tap(int number, const float *iq, int num)
 
 static const control_component_t rx = {
 	.path = "sdr/rx", .help = "reception", .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
-	.apply = direction_apply, .apply_class = direction_apply_class, .options = rx_options,
+	.apply = direction_apply, .apply_class = direction_apply_class, .limits = direction_limits, .options = rx_options,
 	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 	.streams = rx_streams,
 };
@@ -1029,7 +1055,7 @@ static const control_component_t rx_bias = {
 };
 static const control_component_t tx = {
 	.path = "sdr/tx", .help = "transmission", .obj = &instance, .settings = direction_settings, .cfg_size = sizeof(direction_cfg_t), .get_cfg = direction_get_cfg,
-	.apply = direction_apply, .apply_class = direction_apply_class, .options = tx_options,
+	.apply = direction_apply, .apply_class = direction_apply_class, .limits = direction_limits, .options = tx_options,
 	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 static const control_component_t tx_rpitx = {
@@ -1053,12 +1079,12 @@ static const control_component_t device_clock = {
 /* on a backend, which has the device and decides about its settings */
 static const control_component_t client_rx = {
 	.path = "sdr/rx", .help = "reception, by the SDR backend",
-	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .not_own = 1, .owner = "backend",
+	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .limits = client_limits, .not_own = 1, .owner = "backend",
 	.status = rx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 static const control_component_t client_tx = {
 	.path = "sdr/tx", .help = "transmission, by the SDR backend", .obj = &instance,
-	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .not_own = 1, .owner = "backend",
+	.settings = client_settings, .cfg_size = sizeof(client_cfg_t), .get_cfg = client_get_cfg, .apply = client_apply, .limits = client_limits, .not_own = 1, .owner = "backend",
 	.status = tx_fields, .status_size = sizeof(direction_status_t), .get_status = direction_get_status,
 };
 

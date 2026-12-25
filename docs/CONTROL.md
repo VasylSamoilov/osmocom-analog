@@ -94,9 +94,9 @@ What can be changed while the program runs:
 
 | address | what |
 |---|---|
-| `sdr/rx.gain`, `sdr/tx.gain` | the gain in dB, from `gain_min` to `gain_max` of the device. With `--sdr-rx-rtl` 0 is the automatic gain |
+| `sdr/rx.gain`, `sdr/tx.gain` | the gain in dB, from `gain_min` to `gain_max` of the device, which `list` tells as `min` and `max` once the device is open. With `--sdr-rx-rtl` 0 is the automatic gain |
 | `sdr/rx.bandwidth`, `sdr/tx.bandwidth` | the analog filter in Hz; a device may lose or disturb some samples while it sets the filter |
-| `sdr/rx.antenna`, `sdr/tx.antenna` | one of `antennas`; not with `--sdr-rx-rtl` |
+| `sdr/rx.antenna`, `sdr/tx.antenna` | one of `antennas`, in `list` its `choices`; not with `--sdr-rx-rtl` |
 | `sdr/rx.ppm`, `sdr/tx.ppm` | the frequency correction. A USRP changes it without a gap, other devices are tuned anew. A trim by `--sdr-clock-trim` starts anew from it |
 | `sdr/clock/drift.trim` | `off`, `dry` or `on`: steer the TX carrier by the drift against UTC (USRP only). `off` takes the trim back |
 | `sdr/rpitx.drive`, `sdr/rpitx.keying` | rpitx: the drive level of the pin (0 to 7), and whether the level of the samples switches the carrier |

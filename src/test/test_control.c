@@ -148,8 +148,18 @@ static const control_component_t rx = {
 	.path = "sdr/rx", .settings = settings, .cfg_size = sizeof(cfg_t), .get_cfg = get_cfg, .apply = apply,
 	.status = fields, .status_size = sizeof(status_t), .get_status = get_status, .actions = actions, .events = events,
 };
+static void device_limits(void __attribute__((unused)) *obj, const setting_t *s, control_limits_t *limits)
+{
+	if (!strcmp(s->name, "gain")) {
+		limits->min = -3.0;
+		limits->max = 71.5;
+	} else if (!strcmp(s->name, "name")) {
+		strcpy(limits->choices, "[\"one\",\"two\"]");
+	}
+}
+
 static const control_component_t fixed = {
-	.path = "sdr/rx2", .settings = settings, .cfg_size = sizeof(cfg_t), .get_cfg = get_cfg,
+	.path = "sdr/rx2", .settings = settings, .cfg_size = sizeof(cfg_t), .get_cfg = get_cfg, .limits = device_limits,
 };
 static const control_component_t dotted = { .path = "a.b" };
 
@@ -421,7 +431,10 @@ static void test_operations(int fd)
 	check(strstr(got, "{\"name\":\"gain\",\"type\":\"double\",\"unit\":\"dB\",\"default\":20,\"min\":0,\"max\":60,\"range\":\"refuse\",\"apply\":\"live\"}")
 	      && strstr(got, "{\"name\":\"mode\",\"type\":\"enum\",\"default\":\"off\",\"choices\":[\"off\",\"tone\",\"code\"],\"apply\":\"reinit\"}")
 	      && strstr(got, "{\"name\":\"page\",\"args\":[{\"name\":\"ric\""), "list");
-	check(count(ask(fd, "{\"op\":\"list\",\"addr\":\"sdr/rx2\"}"), "\"apply\":\"restart\"") == 5, "without apply all settings are for the start");
+	got = ask(fd, "{\"op\":\"list\",\"addr\":\"sdr/rx2\"}");
+	check(count(got, "\"apply\":\"restart\"") == 5, "without apply all settings are for the start");
+	check(strstr(got, "\"default\":20,\"min\":-3,\"max\":71.5,") && strstr(got, "\"length\":15,\"choices\":[\"one\",\"two\"],") && strstr(got, "\"min\":0,\"max\":511,"),
+	      "the range and the choices of the device, else those of the table");
 	check(strstr(ask(fd, "{\"op\":\"x\"}"), "\"error\":\"EINVAL\"") && strstr(ask(fd, "[]"), "\"error\":\"EINVAL\"")
 	      && strstr(ask(fd, "{\"op\":\"get\",\"addr\":1}"), "\"error\":\"EINVAL\"") && strstr(ask(fd, "x"), "\"error\":\"EINVAL\""), "wrong requests are answered");
 	check(count(ask(fd, "{\"op\":\"hello\"}\r\n\n{\"op\":\"hello\"}"), "\n") == 2, "two requests at once, CR LF, an empty line");

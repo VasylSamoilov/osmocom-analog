@@ -25,7 +25,7 @@ function showValue(value, meta) {
 /* An input for a setting or an argument of an action, by its type */
 function inputFor(meta) {
 	if (meta.type === 'bool') return el('input', { type: 'checkbox' });
-	if (meta.type === 'enum') return el('select', {}, (meta.choices || []).map(c => el('option', { value: c }, c)));
+	if (meta.choices) return el('select', {}, (meta.type === 'enum' ? [] : ['']).concat(meta.choices).map(c => el('option', { value: c }, c || 'default')));
 	return el('input', { type: 'text', class: (meta.type === 'string') ? '' : 'narrow', maxlength: meta.length || null });
 }
 
