@@ -335,6 +335,12 @@ connection, and the time in UTC:
 
     {"event":"changed","addr":"sdr/rx.overflows","seq":80,"t":"2026-12-24T02:10:03.120Z","value":1}
 
+A moment is a value of the type `time`: seconds since 1970 (UTC) as a number, with a fraction where
+the program knows it, `null` when it is not known. A value that counts time, the position in a file
+or the length of a recording, is marked `ticks` in `list`: `get`, the snapshot and `added` have it,
+`changed` never comes for it, also not for a subscription to this one value. A client that shows it
+asks with `get`.
+
 A component that is offered after `synced`, a queued message or a call, comes as one event `added`
 with all its values by name, at most 5 ms after the program has offered it. `removed` names a
 component that is gone, at the moment it goes; changes of it that were not told yet come before.

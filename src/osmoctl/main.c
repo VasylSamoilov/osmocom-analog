@@ -298,6 +298,8 @@ static void print_item(const char *path, const json_node_t *n, int setting)
 		printf(", default = %s", text_of(n, "default"));
 	if (json_get(n, "apply") && strcmp(text_of(n, "apply"), "live"))
 		printf(", %s", text_of(n, "apply"));
+	if (!strcmp(text_of(n, "ticks"), "true"))
+		printf(", ticks");
 	printf(")\n");
 }
 

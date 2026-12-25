@@ -349,6 +349,7 @@ static void write_field(json_out_t *out, const char *key, const control_field_t 
 		json_integer(out, key, *(const unsigned long *)p);
 		break;
 	case CONTROL_DOUBLE:
+	case CONTROL_TIME:
 		json_number(out, key, *(const double *)p);
 		break;
 	case CONTROL_ENUM:
@@ -372,6 +373,7 @@ static int same_field(const control_field_t *f, const void *a, const void *b)
 	case CONTROL_ULONG:
 		return !memcmp(p, q, sizeof(long));
 	case CONTROL_DOUBLE:
+	case CONTROL_TIME:
 		return !memcmp(p, q, sizeof(double));
 	case CONTROL_STRING:
 		return !strcmp(p, q);
@@ -543,7 +545,7 @@ static const char *apply_name(enum setting_apply apply)
 
 static void list_field(json_out_t *out, const control_field_t *f)
 {
-	static const char *const types[] = { "bool", "int", "int", "int", "double", "enum", "string", "string" };
+	static const char *const types[] = { "bool", "int", "int", "int", "double", "enum", "string", "string", "time" };
 	int i;
 
 	json_open(out, NULL, '{');
@@ -557,6 +559,8 @@ static void list_field(json_out_t *out, const control_field_t *f)
 			json_string(out, NULL, f->choices[i]);
 		json_close(out, ']');
 	}
+	if (f->ticks)
+		json_bool(out, "ticks", 1);
 	if (f->help)
 		json_string(out, "help", f->help);
 	json_close(out, '}');
@@ -1011,6 +1015,8 @@ static void tell_value(void *arg, const char *addr, const setting_t *s, const co
 	if (tell->only && strcmp(tell->only, name))
 		return;
 	if (tell->named && !is_named(tell->client, tell->named, name))
+		return;
+	if (tell->before && f && f->ticks)
 		return;
 	if (tell->before && (s ? same_setting(s, tell->before, data) : same_field(f, tell->before + tell->cfg_size, data)))
 		return;
@@ -1883,7 +1889,7 @@ static const char *const program_kinds[] = { "tool", "network", "pager", "radio"
 static const control_field_t program_fields[] = {
 	{ .name = "root", .type = CONTROL_STRING, .offset = offsetof(program_status_t, root), .help = "path of the program's own components, empty: none" },
 	{ .name = "kind", .type = CONTROL_ENUM, .offset = offsetof(program_status_t, kind), .choices = program_kinds },
-	{ .name = "started_at", .type = CONTROL_DOUBLE, .offset = offsetof(program_status_t, started_at), .unit = "s", .help = "since 1970" },
+	{ .name = "started_at", .type = CONTROL_TIME, .offset = offsetof(program_status_t, started_at) },
 	{ .name = NULL }
 };
 

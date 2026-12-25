@@ -35,6 +35,7 @@ enum control_type {
 	CONTROL_ENUM,		/* int: the index into choices, any other value: not known */
 	CONTROL_STRING,		/* char[] */
 	CONTROL_TEXT,		/* const char *, NULL: not known */
+	CONTROL_TIME,		/* double: a moment, seconds since 1970 (UTC), not finite: not known */
 };
 
 /* A status field: what the program measures or knows, read only */
@@ -44,6 +45,7 @@ typedef struct control_field {
 	size_t			offset;		/* in the status struct */
 	const char *const	*choices;	/* CONTROL_ENUM: the names, NULL terminated */
 	const char		*unit, *help;
+	int			ticks;		/* it counts time: read with get and in snapshots, not told as a change */
 } control_field_t;
 
 /* Something a program does once */

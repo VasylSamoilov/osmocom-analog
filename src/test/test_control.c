@@ -152,6 +152,28 @@ static const control_component_t fixed = {
 	.path = "sdr/rx2", .settings = settings, .cfg_size = sizeof(cfg_t), .get_cfg = get_cfg,
 };
 static const control_component_t dotted = { .path = "a.b" };
+
+typedef struct timed {
+	double	at, run;
+	int	n;
+} timed_t;
+
+static timed_t timed;
+
+static void get_timed(void *obj, void *s)
+{
+	(void)obj;
+	*(timed_t *)s = timed;
+}
+
+static const control_field_t timed_fields[] = {
+	{ .name = "at", .type = CONTROL_TIME, .offset = offsetof(timed_t, at) },
+	{ .name = "run", .type = CONTROL_DOUBLE, .offset = offsetof(timed_t, run), .unit = "s", .ticks = 1 },
+	{ .name = "n", .type = CONTROL_INT, .offset = offsetof(timed_t, n) },
+	{ .name = NULL }
+};
+
+static const control_component_t timer = { .path = "timer/1", .status = timed_fields, .status_size = sizeof(timed_t), .get_status = get_timed };
 static const control_component_t row = { .path = "row/1", .status = fields, .status_size = sizeof(status_t), .get_status = get_status };
 
 static void check(int ok, const char *what)
@@ -654,6 +676,51 @@ static void test_rows(int fd)
 
 static void run_tool(const char *path, const char *args, int status, const char *expected);
 
+/* Moments, and values that count time */
+static void test_time(int fd)
+{
+	const char *got;
+	int i, lines = 0;
+
+	timed = (timed_t){ .at = 1766678400.25, .run = 1.5, .n = 1 };
+	control_add(&timer);
+	got = ask(fd, "{\"op\":\"list\",\"addr\":\"timer/1\"}");
+	check(strstr(got, "{\"name\":\"at\",\"type\":\"time\"}") && strstr(got, "{\"name\":\"run\",\"type\":\"double\",\"unit\":\"s\",\"ticks\":true}"),
+	      "list: a moment has the type time, a value that counts has ticks");
+	expect(fd, "{\"op\":\"get\",\"addr\":\"timer/1.at\"}", "{\"ok\":true,\"value\":1766678400.25}");
+	timed.at = NAN;
+	expect(fd, "{\"op\":\"get\",\"addr\":\"timer/1.at\"}", "{\"ok\":true,\"value\":null}");
+	got = ask(fd, "{\"op\":\"subscribe\",\"addr\":\"timer\",\"every\":0.05}");
+	check(strstr(got, "\"addr\":\"timer/1.run\"") && strstr(got, "\"value\":1.5}"), "the snapshot has the value that counts");
+	for (i = 0; i < 100; i++) {
+		timed.run += 0.0078125;
+		poll_control(1);
+		lines += count(take(fd), "\n");
+	}
+	check(lines == 0, "a value that counts gives no line while it counts");
+	expect(fd, "{\"op\":\"get\",\"addr\":\"timer/1.run\"}", "{\"ok\":true,\"value\":2.28125}");
+	timed.n = 2;
+	timed.at = 1766678401.5;
+	timed.run += 0.5;
+	control_changed(&timer);
+	got = take(fd);
+	check(count(got, "\n") == 2 && strstr(got, "\"addr\":\"timer/1.at\"") && strstr(got, "\"value\":1766678401.5}") && strstr(got, "\"addr\":\"timer/1.n\""),
+	      "the other values of its component are told, a moment as a number");
+	control_remove(&timer);
+	control_add(&timer);
+	got = take(fd);
+	check(strstr(got, "\"values\":{\"at\":1766678401.5,\"run\":2.78125,\"n\":2}}") != NULL, "added has all values");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"timer\"}", "{\"ok\":true}");
+	got = ask(fd, "{\"op\":\"subscribe\",\"addr\":\"timer/1.run\",\"every\":0.05}");
+	check(count(got, "\"event\":\"snapshot\"") == 1, "a subscription to the value that counts has its snapshot");
+	timed.run += 1.0;
+	poll_control(12);
+	check(!take(fd)[0], "and no changes");
+	expect(fd, "{\"op\":\"unsubscribe\",\"addr\":\"timer/1.run\"}", "{\"ok\":true}");
+	run_tool(control_where(), "list timer/1", 0, "  timer/1.at  (time)\n  timer/1.run  (double, s, ticks)\n");
+	control_remove(&timer);
+}
+
 static void test_clients(const char *path)
 {
 	static char big[70000];
@@ -861,6 +928,7 @@ static void test_program(const char *path)
 	got = ask(fd, "{\"op\":\"get\",\"addr\":\"program\"}");
 	check(strstr(got, "{\"ok\":true,\"values\":{\"program.root\":\"sdr\",\"program.kind\":\"radio\",\"program.started_at\":") == got
 	   && fabs(atof(strstr(got, "started_at") + 12) - (double)time(NULL)) < 5.0, "the program: what the first call has said, and the time of its start");
+	check(strstr(ask(fd, "{\"op\":\"list\",\"addr\":\"program\"}"), "{\"name\":\"started_at\",\"type\":\"time\"}") != NULL, "the start is a moment");
 	ask(fd, "{\"op\":\"subscribe\",\"addr\":\"program\"}");
 	ask(other, "{\"op\":\"subscribe\",\"addr\":\"sdr\"}");
 	control_exit_code(3);
@@ -1072,6 +1140,7 @@ int main(void)
 	test_overlap(fd);
 	test_answer_first(fd);
 	test_rows(fd);
+	test_time(fd);
 	test_clients(path);
 	test_half_close(path);
 	test_idle(path);
