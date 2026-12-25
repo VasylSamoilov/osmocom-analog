@@ -163,18 +163,11 @@ static const char *line_scope(const char *line, const char *end, int *scope)
 	return p;
 }
 
-int options_config_file(int argc, char *argv[], const char *_config_file, int (*handle_options)(int short_option, int argi, char *argv[]))
+/* The path of the config file into config. Returns 1: read it, 0: no file to read, negative: error */
+static int config_file_path(int argc, char *argv[], const char *_config_file, char *config, int size)
 {
 	static const char *home;
-	char config[256];
-	FILE *fp;
-	char buffer[256], opt[256], param[256], *p, *args[16];
-	char params[1024];
-	const char *start;
-	int line, len;
-	int rc = 1;
-	int i, j, quote, scope;
-	option_t *option;
+	int len;
 
 	/* select for alternative config file */
 	if (argc > 2 && !strcmp(argv[1], "--config"))
@@ -186,21 +179,124 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 	if (argc > 1 && !strcmp(argv[1], "--no-config")) {
 		selected_config_file = NULL;
 		config_path[0] = '\0';
-		return 1;
+		return 0;
 	}
 
 	/* add home directory */
 	if (selected_config_file[0] == '~' && selected_config_file[1] == '/') {
 		home = getenv("HOME");
 		if (home == NULL)
-			return 1;
-		len = snprintf(config, sizeof(config), "%s/%s", home, selected_config_file + 2);
+			return 0;
+		len = snprintf(config, size, "%s/%s", home, selected_config_file + 2);
 	} else
-		len = snprintf(config, sizeof(config), "%s", selected_config_file);
-	if (len < 0 || len >= (int)sizeof(config)) {
-		LOGP(DOPTIONS, LOGL_ERROR, "Config file '%s': its full path is longer than %d characters.\n", selected_config_file, (int)sizeof(config) - 1);
+		len = snprintf(config, size, "%s", selected_config_file);
+	if (len < 0 || len >= size) {
+		LOGP(DOPTIONS, LOGL_ERROR, "Config file '%s': its full path is longer than %d characters.\n", selected_config_file, size - 1);
 		return -EINVAL;
 	}
+
+	return 1;
+}
+
+/* The parameters of a config file line: copies in args (up to args_max), quoted in params. Returns their number */
+static int config_line_params(char *p, char *args[], int args_max, char *params)
+{
+	char param[256];
+	int i, j, quote;
+
+	/* get param from line */
+	params[0] = '\0';
+	i = 0;
+	while (*p) {
+		/* copy parameter */
+		j = 0;
+		quote = 0;
+		while (*p) {
+			/* escape allows all following characters */
+			if (*p == '\\') {
+				p++;
+				if (*p)
+					param[j++] = *p++;
+				continue;
+			}
+			/* no quote, check for them or break on white space */
+			if (quote == 0) {
+				if (*p == '\'') {
+					quote = 1;
+					p++;
+					continue;
+				}
+				if (*p == '\"') {
+					quote = 2;
+					p++;
+					continue;
+				}
+				if (is_white(*p))
+					break;
+			}
+			/* single quote, check for unquote */
+			if (quote == 1 && *p == '\'') {
+				quote = 0;
+				p++;
+				continue;
+			}
+			/* double quote, check for unquote */
+			if (quote == 2 && *p == '\"') {
+				quote = 0;
+				p++;
+				continue;
+			}
+			/* copy character */
+			param[j++] = *p++;
+		}
+		param[j] = '\0';
+		if (i < args_max)
+			args[i] = options_strdup(param);
+		sprintf(strchr(params, '\0'), " '%s'", param);
+		/* skip white spaces behind option */
+		while (*p && is_white(*p))
+			p++;
+		i++;
+	}
+
+	return i;
+}
+
+/* The option with the name opt (logged with its parameters), NULL when there is none */
+static option_t *config_find_option(const char *opt, const char *params)
+{
+	option_t *option;
+
+	/* search option */
+	for (option = option_head; option; option = option->next) {
+		if (opt[0] == option->short_option && opt[1] == '\0') {
+			LOGP(DOPTIONS, LOGL_INFO, "Config file option '%s' ('%s'), parameter%s\n", opt, option->long_option, params);
+			break;
+		}
+		if (!strcmp(opt, option->long_option)) {
+			LOGP(DOPTIONS, LOGL_INFO, "Config file option '%s', parameter%s\n", opt, params);
+			break;
+		}
+	}
+
+	return option;
+}
+
+int options_config_file(int argc, char *argv[], const char *_config_file, int (*handle_options)(int short_option, int argi, char *argv[]))
+{
+	char config[256];
+	FILE *fp;
+	char buffer[256], opt[256], *p, *args[16];
+	char params[1024];
+	const char *start;
+	int line;
+	int rc;
+	int i, scope;
+	option_t *option;
+
+	rc = config_file_path(argc, argv, _config_file, config, sizeof(config));
+	if (rc <= 0)
+		return rc ? rc : 1;
 
 	strcpy(config_path, config);
 
@@ -241,71 +337,8 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 		/* skip white spaces behind option */
 		while (*p && is_white(*p))
 			p++;
-		/* get param from line */
-		params[0] = '\0';
-		i = 0;
-		while (*p) {
-			/* copy parameter */
-			j = 0;
-			quote = 0;
-			while (*p) {
-				/* escape allows all following characters */
-				if (*p == '\\') {
-					p++;
-					if (*p)
-						param[j++] = *p++;
-					continue;
-				}
-				/* no quote, check for them or break on white space */
-				if (quote == 0) {
-					if (*p == '\'') {
-						quote = 1;
-						p++;
-						continue;
-					}
-					if (*p == '\"') {
-						quote = 2;
-						p++;
-						continue;
-					}
-					if (is_white(*p))
-						break;
-				}
-				/* single quote, check for unquote */
-				if (quote == 1 && *p == '\'') {
-					quote = 0;
-					p++;
-					continue;
-				}
-				/* double quote, check for unquote */
-				if (quote == 2 && *p == '\"') {
-					quote = 0;
-					p++;
-					continue;
-				}
-				/* copy character */
-				param[j++] = *p++;
-			}
-			param[j] = '\0';
-			if (i < (int)(sizeof(args) / sizeof(args[0])))
-				args[i] = options_strdup(param);
-			sprintf(strchr(params, '\0'), " '%s'", param);
-			/* skip white spaces behind option */
-			while (*p && is_white(*p))
-				p++;
-			i++;
-		}
-		/* search option */
-		for (option = option_head; option; option = option->next) {
-			if (opt[0] == option->short_option && opt[1] == '\0') {
-				LOGP(DOPTIONS, LOGL_INFO, "Config file option '%s' ('%s'), parameter%s\n", opt, option->long_option, params);
-				break;
-			}
-			if (!strcmp(opt, option->long_option)) {
-				LOGP(DOPTIONS, LOGL_INFO, "Config file option '%s', parameter%s\n", opt, params);
-				break;
-			}
-		}
+		i = config_line_params(p, args, sizeof(args) / sizeof(args[0]), params);
+		option = config_find_option(opt, params);
 		if (!option) {
 			LOGP(DOPTIONS, LOGL_ERROR, "Given option '%s' in config file '%s' at line %d is not a valid option, use '-h' for help!\n", opt, selected_config_file, line);
 			rc = -EINVAL;
