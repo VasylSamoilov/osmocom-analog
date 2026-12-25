@@ -142,6 +142,42 @@ function audioPlayer() {
 	};
 }
 
+/* The audio players of the received stations. They belong to no page, so the sound goes on while
+ * another page is shown; the header has a button to stop each one. */
+const Players = {
+	all: {},	/* program and address of the audio -> { program, path, player } */
+
+	/* The player of a station, the one that already plays if there is one */
+	of(name, path) {
+		const key = name + ' ' + path;
+
+		if (!this.all[key]) {
+			this.all[key] = { program: name, path: path, player: audioPlayer(), stopper: null };
+			this.all[key].player.bind(name, path + '/receiver.audio');
+		}
+		return this.all[key].player;
+	},
+
+	/* Stop the players whose program has ended, and show the others in the header */
+	update() {
+		for (const p of Object.values(this.all)) {
+			const prog = App.programs[p.program];
+
+			if (p.player.held() && !prog) p.player.stop();
+			if (!p.player.held()) {
+				if (p.stopper) p.stopper.remove();
+				p.stopper = null;
+				continue;
+			}
+			if (!p.stopper) {
+				p.stopper = el('button', { onclick: () => { p.player.stop(); this.update(); }, title: 'Stop the sound of ' + p.program + ' in this browser' });
+				document.getElementById('playing').append(p.stopper);
+			}
+			setText(p.stopper, 'Mute ' + mhz(prog.values[p.path + '/receiver.freq']));
+		}
+	},
+};
+
 /* Another network of rds.networks (EON) */
 function networkText(n) {
 	return [(n.pi === '0000' ? 'announced without a station code' : n.pi) + (n.name ? ' ' + n.name : ''), n.pty != null ? 'type ' + n.pty : '', n.tp ? 'traffic programme' : '', n.ta ? 'announcement now' : '', n.af.join(', ')]
@@ -185,15 +221,13 @@ function receivedStation(name, path) {
 		['Other networks', () => (v('rds.networks') || []).map(networkText).join('; ') || '\u2013'],
 		['Blocks', () => show(v('rds.blocks_ok')) + ' good, ' + show(v('rds.blocks_bad')) + ' bad, ' + num('rds.errors', '%') + ' errors, ' + show(v('rds.groups')) + ' groups'],
 	]);
-	const player = audioPlayer();
+	const player = Players.of(name, path);
 	const settings = componentPanel(name, path + '/receiver', ['stereo', 'mono', 'soft_mute', 'afc', 'deemphasis', 'blend_stereo', 'blend_mono', 'blend_hf_mono']);
 
-	player.bind(name, path + '/receiver.audio');
 	return {
 		node: el('div', { class: 'panel' }, el('h3', {}, 'Received: ' + path), player.node,
 			el('div', { class: 'columns' }, facts.node, rds.node), el('details', {}, el('summary', {}, 'Receiver settings'), settings.node)),
 		update: () => { facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); settings.update(); },
-		stop: player.stop,
 	};
 }
 
@@ -234,7 +268,6 @@ App.pages.radio = (() => {
 	const isRadio = p => Object.keys(p.components).some(c => /^sdr\/(rx|tx)\/ch\d+\/(receiver|rds|modulation)$/.test(c));
 
 	function reset(name) {
-		for (const s of Object.values(stations || {})) s.stop();
 		stations = {};
 		shownFor = name;
 		stationsNode.replaceChildren();

@@ -25,6 +25,7 @@ nav a.current { color: var(--fg); border-bottom-color: var(--accent); }
 nav a.step b { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 1px solid var(--edge); border-radius: 50%; font-size: 12px; font-weight: 600; }
 nav a.step.current b { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 nav .gap { width: 1px; margin: var(--s3) var(--s2); background: var(--line); }
+#playing { display: flex; gap: var(--s2); margin-left: auto; }
 #link { flex: none; padding: 2px var(--s3); border: 1px solid currentColor; border-radius: 12px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 main { padding: var(--s4) var(--s4) 40px; }

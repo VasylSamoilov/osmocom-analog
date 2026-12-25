@@ -300,6 +300,7 @@ function tick() {
 
 	setText(link, App.connected ? 'connected, ' + App.names.length + ' running' : 'not connected');
 	link.className = 'state ' + (App.connected ? 'good' : 'bad');
+	Players.update();
 	if (App.dirty && App.current) {
 		App.dirty = false;
 		App.current.update();
