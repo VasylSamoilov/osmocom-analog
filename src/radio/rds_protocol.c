@@ -3138,32 +3138,32 @@ static void uecp_process_frame(rds_server_t *srv, const uint8_t *frame, int len)
 			break;
 		case UECP_MEC_AF:
 			/* Variable length: DSN + PSN + MEL + data */
-			if (pos + 3 > msg_len) goto frame_err;
+			if (pos + 4 > msg_len) goto frame_err;
 			mel = 3 + msg[pos + 3]; /* DSN + PSN + MEL + data */
 			break;
 		case UECP_MEC_EON_AF:
 			/* Variable length: DSN + PSN + MEL + data */
-			if (pos + 3 > msg_len) goto frame_err;
+			if (pos + 4 > msg_len) goto frame_err;
 			mel = 3 + msg[pos + 3]; /* DSN + PSN + MEL + data */
 			break;
 		case UECP_MEC_PSN_ENABLE:
 			/* Variable length: DSN + MEL + pairs */
-			if (pos + 2 > msg_len) goto frame_err;
+			if (pos + 3 > msg_len) goto frame_err;
 			mel = 2 + msg[pos + 2]; /* DSN + MEL + data */
 			break;
 		case UECP_MEC_MAKE_PSN_LIST:
 			/* Variable length: DSN + MEL + PSN list */
-			if (pos + 2 > msg_len) goto frame_err;
+			if (pos + 3 > msg_len) goto frame_err;
 			mel = 2 + msg[pos + 2]; /* DSN + MEL + data */
 			break;
 		case UECP_MEC_GROUP_SEQ:
 			/* Variable length: DSN + MEL + group types */
-			if (pos + 2 > msg_len) goto frame_err;
+			if (pos + 3 > msg_len) goto frame_err;
 			mel = 2 + msg[pos + 2]; /* DSN + MEL + data */
 			break;
 		case UECP_MEC_GROUP_VARIANT:
 			/* Variable length: DSN + MEL + group type + variants */
-			if (pos + 2 > msg_len) goto frame_err;
+			if (pos + 3 > msg_len) goto frame_err;
 			mel = 2 + msg[pos + 2]; /* DSN + MEL + data */
 			break;
 		case UECP_MEC_FREE_FORMAT:
@@ -3177,7 +3177,7 @@ static void uecp_process_frame(rds_server_t *srv, const uint8_t *frame, int len)
 			break;
 		case UECP_MEC_REQUEST:
 			/* Variable length: MEL + requested_MEC + [DSN + PSN + ...] */
-			if (pos + 1 > msg_len) goto frame_err;
+			if (pos + 2 > msg_len) goto frame_err;
 			mel = 1 + msg[pos + 1]; /* MEL byte + MEL bytes of data */
 			break;
 		case UECP_MEC_CT_ONOFF:
@@ -3203,7 +3203,7 @@ static void uecp_process_frame(rds_server_t *srv, const uint8_t *frame, int len)
 			break;
 		case UECP_MEC_MANUFACTURER:
 			/* Variable length: MEL + mfr_id(2) + data */
-			if (pos + 1 > msg_len) goto frame_err;
+			if (pos + 2 > msg_len) goto frame_err;
 			mel = 1 + msg[pos + 1]; /* MEL byte + MEL bytes of data */
 			break;
 		case UECP_MEC_ACK:
