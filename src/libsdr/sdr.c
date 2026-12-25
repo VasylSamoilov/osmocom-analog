@@ -3121,14 +3121,127 @@ int sdr_rx_clock_fit(double *ppm, double *se_ppm, double *span_s, int *points)
 	return rc;
 }
 
+/* A read of the RX device, by its driver, with the bias when it is on. Returns the samples (count: as it was, when no driver reads) */
+static int sdr_rx_device_receive(sdr_t *sdr, int num, int count)
+{
+#ifdef HAVE_UHD
+	if (rx_driver == 1)
+		count = uhd_receive(sdr->thread_read.buffer2, num);
+#endif
+#ifdef HAVE_SOAPY
+	if (rx_driver == 2)
+		count = soapy_receive(sdr->thread_read.buffer2, num);
+#endif
+#ifdef HAVE_RTLSDR
+	if (rx_driver == 4) {
+		count = rtl_receive(sdr->thread_read.buffer2, num);
+		if (count > 0)
+			sdr_status_hw_rx_accumulate(sdr->thread_read.buffer2, count);
+	}
+#endif
+	if (rx_driver == 8) {
+		int n = num;
+
+		/* fast: only what the channels' rings take (nothing dropped); the call also
+		 * takes the groups' changes, at the end too (a group removed waits for it) */
+		if (sdr->use_engine) {
+			int room = sdr_engine_rx_room(&sdr->engine);
+
+			if (n > room && sdr_file_fast())
+				n = room;
+		}
+		count = sdr_file_rx_receive(sdr->thread_read.buffer2, n);
+	}
+	if (count > 0 && __atomic_load_n(&bias.on, __ATOMIC_ACQUIRE))
+		sdr_bias(sdr->thread_read.buffer2, count);
+
+	return count;
+}
+
+/* What the device delivered into the ring (engine mode: into the channels, the ring takes what fits), samples lost
+ * before it as zeros. Returns the samples that went into the ring */
+static int sdr_rx_store(sdr_t *sdr, int count, int num, int space, long *rxclk_lost_p)
+{
+	int in, s, ss;
+
+	in = sdr->thread_read.in;
+
+	if (sdr->use_engine) {
+		/* the lost samples as zeros (the timeline stays
+		 * continuous), then the packet, into the channels */
+		long gap = sdr_rx_take_gap();
+
+		if (gap > 0)
+			*rxclk_lost_p += gap;
+		while (gap > 0) {
+			int n = (gap > sdr->rx_max_in) ? sdr->rx_max_in : (int)gap;
+
+			memset(sdr->rx_gap_zero, 0, sizeof(float) * 2 * n);
+			sdr_engine_rx_feed(&sdr->engine, sdr->rx_gap_zero, n);
+			gap -= n;
+		}
+		sdr_engine_rx_feed(&sdr->engine, sdr->thread_read.buffer2, count);
+		/* the raw ring: what fits (status, displays) */
+		if (count > space / 2)
+			count = space / 2;
+	} else
+	/* Samples lost before this packet (device overflow), measured
+	 * from device time stamps: insert the same number of zero
+	 * samples, so the sample timeline seen by the DSP stays
+	 * continuous (a fade of the right length, no time jump for
+	 * PLLs and symbol timing). Limited by the free ring space. */
+	{
+		long gap = sdr_rx_take_gap();
+
+		if (gap > 0)
+			*rxclk_lost_p += gap;
+		if (gap > 0) {
+			long room = num - count;	/* free ring space after this packet */
+			long fill_n = (gap < room) ? gap : room;
+			float z[1024];
+
+			if (fill_n < gap)
+				LOGP(DSDR, LOGL_ERROR, "RX gap of %ld samples, ring has room for %ld: %ld samples skipped\n",
+				     gap, fill_n, gap - fill_n);
+			while (fill_n > 0) {
+				int n = (fill_n > 512) ? 512 : (int)fill_n;
+
+				memset(z, 0, sizeof(float) * n * 2);
+				for (s = 0, ss = 0; s < n; s++) {
+					sdr->thread_read.buffer[in++] = z[ss++];
+					sdr->thread_read.buffer[in++] = z[ss++];
+					in %= sdr->thread_read.buffer_size;
+				}
+				fill_n -= n;
+			}
+		}
+	}
+
+	/* into the ring: up to its end, the rest from its start */
+	{
+		int first = (sdr->thread_read.buffer_size - in) / 2;
+
+		if (first > count)
+			first = count;
+		/* the volatile only orders the index updates (with
+		 * __sync_synchronize); the samples are plain copies */
+		memcpy((float *)sdr->thread_read.buffer + in, sdr->thread_read.buffer2, first * 2 * sizeof(float));
+		memcpy((float *)sdr->thread_read.buffer, sdr->thread_read.buffer2 + first * 2, (count - first) * 2 * sizeof(float));
+		in = (in + count * 2) % sdr->thread_read.buffer_size;
+	}
+	__sync_synchronize();  /* Memory barrier to ensure writes are visible */
+	sdr->thread_read.in = in;
+
+	return count;
+}
+
 static void *sdr_read_child(void *arg)
 {
 	sdr_t *sdr = (sdr_t *)arg;
 	rxclk_state_t rxclk_st;
 	long rxclk_lost = 0;
 	int num, count = 0;
-	int space, in;
-	int s, ss;
+	int space;
 
 	sdr_priority_streaming();
 	/* The ring takes the SDR rate IQ as received; sdr_read() channelizes it. */
@@ -3169,36 +3282,7 @@ static void *sdr_read_child(void *arg)
 		if (num > sdr->rx_max_in)
 			num = sdr->rx_max_in;
 		if (num) {
-#ifdef HAVE_UHD
-			if (rx_driver == 1)
-				count = uhd_receive(sdr->thread_read.buffer2, num);
-#endif
-#ifdef HAVE_SOAPY
-			if (rx_driver == 2)
-				count = soapy_receive(sdr->thread_read.buffer2, num);
-#endif
-#ifdef HAVE_RTLSDR
-			if (rx_driver == 4) {
-				count = rtl_receive(sdr->thread_read.buffer2, num);
-				if (count > 0)
-					sdr_status_hw_rx_accumulate(sdr->thread_read.buffer2, count);
-			}
-#endif
-			if (rx_driver == 8) {
-				int n = num;
-
-				/* fast: only what the channels' rings take (nothing dropped); the call also
-				 * takes the groups' changes, at the end too (a group removed waits for it) */
-				if (sdr->use_engine) {
-					int room = sdr_engine_rx_room(&sdr->engine);
-
-					if (n > room && sdr_file_fast())
-						n = room;
-				}
-				count = sdr_file_rx_receive(sdr->thread_read.buffer2, n);
-			}
-			if (count > 0 && __atomic_load_n(&bias.on, __ATOMIC_ACQUIRE))
-				sdr_bias(sdr->thread_read.buffer2, count);
+			count = sdr_rx_device_receive(sdr, num, count);
 			got = count;
 			/* IQ wave at the SDR rate: the recording keeps what goes into the ring */
 			if (count > 0)
@@ -3208,73 +3292,7 @@ static void *sdr_read_child(void *arg)
 #ifdef DEBUG_BUFFER
 				printf("Thread read %d samples from SDR and writes them to read buffer.\n", count);
 #endif
-				in = sdr->thread_read.in;
-
-				if (sdr->use_engine) {
-					/* the lost samples as zeros (the timeline stays
-					 * continuous), then the packet, into the channels */
-					long gap = sdr_rx_take_gap();
-
-					if (gap > 0)
-						rxclk_lost += gap;
-					while (gap > 0) {
-						int n = (gap > sdr->rx_max_in) ? sdr->rx_max_in : (int)gap;
-
-						memset(sdr->rx_gap_zero, 0, sizeof(float) * 2 * n);
-						sdr_engine_rx_feed(&sdr->engine, sdr->rx_gap_zero, n);
-						gap -= n;
-					}
-					sdr_engine_rx_feed(&sdr->engine, sdr->thread_read.buffer2, count);
-					/* the raw ring: what fits (status, displays) */
-					if (count > space / 2)
-						count = space / 2;
-				} else
-				/* Samples lost before this packet (device overflow), measured
-				 * from device time stamps: insert the same number of zero
-				 * samples, so the sample timeline seen by the DSP stays
-				 * continuous (a fade of the right length, no time jump for
-				 * PLLs and symbol timing). Limited by the free ring space. */
-				{
-					long gap = sdr_rx_take_gap();
-
-					if (gap > 0)
-						rxclk_lost += gap;
-					if (gap > 0) {
-						long room = num - count;	/* free ring space after this packet */
-						long fill_n = (gap < room) ? gap : room;
-						float z[1024];
-
-						if (fill_n < gap)
-							LOGP(DSDR, LOGL_ERROR, "RX gap of %ld samples, ring has room for %ld: %ld samples skipped\n",
-							     gap, fill_n, gap - fill_n);
-						while (fill_n > 0) {
-							int n = (fill_n > 512) ? 512 : (int)fill_n;
-
-							memset(z, 0, sizeof(float) * n * 2);
-							for (s = 0, ss = 0; s < n; s++) {
-								sdr->thread_read.buffer[in++] = z[ss++];
-								sdr->thread_read.buffer[in++] = z[ss++];
-								in %= sdr->thread_read.buffer_size;
-							}
-							fill_n -= n;
-						}
-					}
-				}
-
-				/* into the ring: up to its end, the rest from its start */
-				{
-					int first = (sdr->thread_read.buffer_size - in) / 2;
-
-					if (first > count)
-						first = count;
-					/* the volatile only orders the index updates (with
-					 * __sync_synchronize); the samples are plain copies */
-					memcpy((float *)sdr->thread_read.buffer + in, sdr->thread_read.buffer2, first * 2 * sizeof(float));
-					memcpy((float *)sdr->thread_read.buffer, sdr->thread_read.buffer2 + first * 2, (count - first) * 2 * sizeof(float));
-					in = (in + count * 2) % sdr->thread_read.buffer_size;
-				}
-				__sync_synchronize();  /* Memory barrier to ensure writes are visible */
-				sdr->thread_read.in = in;
+				count = sdr_rx_store(sdr, count, num, space, &rxclk_lost);
 			} else {
 				thr_zero_count++;
 			}
