@@ -223,10 +223,11 @@ static inline int flex_subframe_offset(int num_transmissions, int subframe_index
 
 /* ===== Message Limits ===== */
 
-/* Maximum alpha message words: frame capacity minus BIW + addr + vector overhead */
-#define FLEX_MAX_MSG_WORDS_ALPHA	(FLEX_WORDS_PER_FRAME - 4)
-/* 3 characters per 21-bit word, minus 4 bytes overhead (fragment flags, signature, checksum) */
-#define FLEX_MAX_CHARS_ALPHA		((FLEX_MAX_MSG_WORDS_ALPHA * 3) - 4)
+/* Words of the longest alphanumeric message: a frame without one block information word, one address
+ * word and one vector word (STD-43A 4.1) */
+#define FLEX_MAX_MSG_WORDS_ALPHA	(FLEX_WORDS_PER_FRAME - 3)
+/* Its characters: 3 in each word after the header word, one of them the signature (251, STD-43A 4.1) */
+#define FLEX_MAX_CHARS_ALPHA		(((FLEX_MAX_MSG_WORDS_ALPHA - 1) * 3) - 1)
 /* Maximum numeric message words (spec limit) */
 #define FLEX_MAX_MSG_WORDS_NUMERIC	8
 /* 5 nibbles per 21-bit word (21/4=5), minus 2 bits overhead, divided by 4 bits per digit */
@@ -234,7 +235,7 @@ static inline int flex_subframe_offset(int num_transmissions, int subframe_index
 /* Digits of a numbered numeric message: 8 words without 10 bits of checksum and header */
 #define FLEX_MAX_CHARS_NUMBERED		39
 /* Maximum hex message words and characters */
-#define FLEX_MAX_MSG_WORDS_HEX		FLEX_MAX_MSG_WORDS_ALPHA
+#define FLEX_MAX_MSG_WORDS_HEX		(FLEX_WORDS_PER_FRAME - 4)
 /* Digits of one HEX fragment: all data bits of the words after one header
  * word (continuation fragment), 4 bits per digit */
 #define FLEX_MAX_CHARS_HEX		(((FLEX_MAX_MSG_WORDS_HEX - 1) * FLEX_BCH_DATA_BITS) / 4)
