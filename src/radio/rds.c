@@ -10808,25 +10808,271 @@ static void rds_group_basic_tuning(rds_decoder_t *rds, int version, int tp, int 
 	}
 }
 
-/* groups 1A and 1B: programme item number and slow labelling codes */
-static void rds_group_slow_labelling(rds_decoder_t *rds, int version)
+/* group 1A, block C: linkage actuator and the slow labelling code of the variant */
+static void rds_1a_slow_labelling(rds_decoder_t *rds)
 {
 	uint16_t pi = rds->blocks[0];
-	uint16_t b2 = rds->blocks[1];
 	uint16_t b3 = rds->blocks[2];
+
+	rds->linkage_actuator = (b3 & RDS_1A_LA_MASK) >> RDS_1A_LA_BIT;
+	int variant = (b3 & RDS_1A_VARIANT_MASK) >> RDS_1A_VARIANT_SHIFT;
+	int payload = b3 & RDS_1A_PAYLOAD_MASK;
+	uint8_t cc = (pi >> 12) & 0x0F;  /* Country code from PI */
+
+	switch (variant) {
+	case RDS_1A_VARIANT_ECC:
+		/* Variant 0: Extended Country Code + OPC (EN 50067 M.3.2.4.1)
+		 * Bits 11-8: OPC (0=no enhanced paging, 1-15=operator)
+		 * Bits 7-0:  Extended Country Code */
+		rds->ecc = payload & 0xFF;
+		rds->ecc_status = rds->block_status[2];
+		{
+			uint8_t opc_val = (payload >> 8) & 0x0F;
+			/* EN 50067 Table D.1: Valid ECCs are E0-E4, A0-A6, D0-D3, F0-F2.
+			 * Any other value is not defined in the standard. */
+			if (!rds_is_valid_ecc(rds->ecc) && rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: ECC=0x%02X -- "
+				     "not defined in EN 50067\n", rds->ecc);
+			/* Track OPC state (EN 50067 M.3.2.2) */
+			if (rds->paging_enabled) {
+				rds_paging_dec_t *pd = &rds->paging_dec;
+				if (!pd->opc_valid || pd->opc != opc_val) {
+					pd->opc = opc_val;
+					pd->opc_valid = 1;
+					rds_changed(rds, RDS_CHANGE_PAGING_OPC);
+				}
+			}
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: ECC=0x%02X OPC=%d CC=%d LA=%d\n",
+				     rds->ecc, opc_val, cc, rds->linkage_actuator);
+			else if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: ECC=0x%02X (%s), OPC=%d, LA=%d. "
+				     "Country=\"%s\", Linkage=%s\n",
+				     rds->ecc, rds_get_ecc_name(rds->ecc),
+				     opc_val, rds->linkage_actuator,
+				     rds_get_country_code(cc, rds->ecc),
+				     rds->linkage_actuator ? "Yes" : "No");
+		}
+		rds_changed(rds, RDS_CHANGE_ECC);
+		break;
+	case RDS_1A_VARIANT_LANGUAGE:
+		/* Language code */
+		rds->language_code = payload & 0xFF;
+		rds->language_status = rds->block_status[2];
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Language=%d LA=%d\n",
+			     rds->language_code, rds->linkage_actuator);
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 1A: Language Code=%d, "
+			     "Linkage Actuator=%d. "
+			     "Summary: Language=\"%s\", Programme Linkage=%s\n",
+			     rds->language_code, rds->linkage_actuator,
+			     rds_get_language_name(rds->language_code),
+			     rds->linkage_actuator ? "Yes" : "No");
+		break;
+		case RDS_1A_VARIANT_TMC_ID:
+		/* TMC identification (IEC 62106 Table 9)
+		 * Bits 11-0: TMC ID for traffic message channel
+		 * Used with Group 8A for TMC data */
+		rds->tmc_id = payload & RDS_1A_PAYLOAD_MASK;
+		rds->tmc_id_status = rds->block_status[2];
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: TMC ID=0x%03X LA=%d\n",
+			     rds->tmc_id, rds->linkage_actuator);
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 1A: TMC ID=0x%03X (%d), "
+			     "Linkage Actuator=%d\n",
+			     rds->tmc_id, rds->tmc_id, rds->linkage_actuator);
+		break;
+	case RDS_1A_VARIANT_PAGER:
+		/* Paging identification (EN 50067 M.3.2.4.2)
+		 * Bits 11-8: OPC (0=no enhanced paging, 1-15=operator)
+		 * Bits 7-6:  reserved (zero)
+		 * Bits 5-0:  PAC (Paging Area Code, 0=all areas) */
+		if (rds->paging_enabled) {
+			rds_paging_dec_t *pd = &rds->paging_dec;
+			uint8_t opc_val = (payload >> 8) & 0xF;
+			uint8_t pac_val = payload & 0x3F;
+			rds->paging_id = payload & RDS_1A_PAYLOAD_MASK;
+			rds->paging_id_status = rds->block_status[2];
+			/* Track OPC state change */
+			if (!pd->opc_valid || pd->opc != opc_val) {
+				pd->opc = opc_val;
+				pd->opc_valid = 1;
+				rds_changed(rds, RDS_CHANGE_PAGING_OPC);
+			}
+			/* Track PAC state change */
+			if (!pd->pac_valid || pd->pac != pac_val) {
+				pd->pac = pac_val;
+				pd->pac_valid = 1;
+				rds_changed(rds, RDS_CHANGE_PAGING_PAC);
+			}
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Paging OPC=%d PAC=%d LA=%d\n",
+				     opc_val, pac_val, rds->linkage_actuator);
+			else if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Paging OPC=%d, PAC=%d%s, LA=%d\n",
+				     opc_val, pac_val,
+				     pac_val ? "" : " (all areas)",
+				     rds->linkage_actuator);
+		} else if (rds->verbose) {
+			LOGP(DRADIO, LOGL_INFO, "RDS 1A: Paging ID=0x%03X (ignored, "
+			     "%s to decode)\n",
+			     payload & RDS_1A_PAYLOAD_MASK, rds_paging_hint(rds));
+		}
+		break;
+	case RDS_1A_VARIANT_BCAST:
+		/* Broadcaster use (IEC 62106 Table 9)
+		 * Bits 11-0: Broadcaster-defined data */
+		rds->slc_broadcaster = payload & RDS_1A_PAYLOAD_MASK;
+		rds->slc_broadcaster_status = rds->block_status[2];
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Broadcaster=0x%03X LA=%d\n",
+			     rds->slc_broadcaster, rds->linkage_actuator);
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 1A: Broadcaster data=0x%03X, "
+			     "Linkage Actuator=%d\n",
+			     rds->slc_broadcaster, rds->linkage_actuator);
+		break;
+	case RDS_1A_VARIANT_EWS:
+		/* EWS channel ID (IEC 62106 Table 9)
+		 * Bits 11-0: Emergency Warning System channel number */
+		rds->ews_channel = payload & RDS_1A_PAYLOAD_MASK;
+		rds->ews_channel_status = rds->block_status[2];
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: EWS channel=%d LA=%d\n",
+			     rds->ews_channel, rds->linkage_actuator);
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 1A: EWS Channel ID=%d, "
+			     "Linkage Actuator=%d\n",
+			     rds->ews_channel, rds->linkage_actuator);
+		break;
+	default:
+		/* Variants 4-5: Not assigned (IEC 62106 Table 9) */
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 1A: Unassigned variant %d, LA=%d, "
+			     "data=0x%03X\n", variant, rds->linkage_actuator,
+			     payload & RDS_1A_PAYLOAD_MASK);
+		break;
+	}
+}
+
+/* groups 1A and 1B, block D: programme item number, or system information of a paging service */
+static void rds_group1_item_number(rds_decoder_t *rds, int version)
+{
 	uint16_t b4 = rds->blocks[3];
 
-	/* Group 1A/1B: Programme Item Number and slow labeling codes
-	 * See RDS_1A_* and RDS_PIN_* macros in rds.h for bit field definitions
-	 * Block B bits 4-0: Radio Paging (1A, deprecated) or Spare (1B)
-	 */
-	int b2_payload = b2 & RDS_B2_PAYLOAD_MASK;  /* Block B bits 4-0 */
-	
-	/* Group 1A: Radio Paging codes (EN 50067 Annex M)
-	 * Bits 4-2: transmitter network group designation
-	 * Bits 1-0: battery saving interval synchronization
-	 * IEC 62106:2018 removed paging; bits 4-0 are spare (should be 0).
-	 * Group 1B: Spare bits (should be 0) */
+	rds->pin = b4;
+	rds->pin_status = rds->block_status[3];
+	rds->pin_day = (b4 & RDS_PIN_DAY_MASK) >> RDS_PIN_DAY_SHIFT;
+	rds->pin_hour = (b4 & RDS_PIN_HOUR_MASK) >> RDS_PIN_HOUR_SHIFT;
+	rds->pin_minute = b4 & RDS_PIN_MINUTE_MASK;
+
+	/* Validate PIN fields.
+	 * Hour 0-23 = start time; hour 24 = programme end time
+	 * (EN 50067 S.3.1.5.2 Note 2 p.24) -- accept both. */
+	int pin_valid = RDS_VALID_PIN_DAY(rds->pin_day) &&
+	                RDS_VALID_PIN_HOUR(rds->pin_hour) &&
+	                RDS_VALID_MINUTE(rds->pin_minute);
+
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 1%c: PIN=0x%04X day=%d hour=%d min=%d%s\n",
+		     version ? 'B' : 'A', rds->pin, rds->pin_day, rds->pin_hour, rds->pin_minute,
+		     pin_valid ? "" : " [INVALID]");
+
+	/* Paging 1A without valid PIN (day bits 0): block D carries the
+	 * paging system information (EN 50067 M.3.2.4.3, Fig. M.10a/b):
+	 *   bit 10 = 0: sub type 0, PAC bits 9-4, OPC bits 3-0
+	 *   bit 10 = 1: sub type 1, usage bits 9-8 (Table M.7):
+	 *     00 ECC bits 7-0, 11 CCF bits 7-0, 01/10 reserved */
+	if (version == 0 && rds->paging_enabled && rds->pin_day == 0 &&
+	    rds->block_status[3] <= RDS_STATUS_CORRECTED) {
+		rds_paging_dec_t *pd = &rds->paging_dec;
+
+		if (!(b4 & (1 << 10))) {
+			uint8_t pac = (b4 >> 4) & 0x3F, opc = b4 & 0x0F;
+			int changed = !(pd->si_valid & 1) || pd->si_pac != pac || pd->si_opc != opc;
+
+			pd->si_pac = pac;
+			pd->si_opc = opc;
+			pd->si_valid |= 1;
+			if (changed)
+				rds_changed(rds, RDS_CHANGE_PAGING_SI0);
+			/* OPC in block 4 as in blocks 3 of variants 0/2 (M.3.2.5.2) */
+			pd->opc = opc;
+			pd->opc_valid = 1;
+		} else {
+			uint8_t usage = (b4 >> 8) & 0x03, val = b4 & 0xFF;
+
+			if (usage == 0) {
+				int changed = !(pd->si_valid & 2) || pd->si_ecc != val;
+
+				pd->si_ecc = val;
+				pd->si_valid |= 2;
+				if (changed)
+					rds_changed(rds, RDS_CHANGE_PAGING_SI1);
+				/* same ECC as 1A variant 0 (M.3.2.5.2.1: ECC in block 4) */
+				rds->ecc = val;
+				rds->ecc_status = rds->block_status[3];
+			} else if (usage == 3) {
+				if (rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 1A: block D SI sub type 1: CCF=%u\n", val);
+			} else if (rds->debug) {
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: block D SI sub type 1: reserved usage %u\n", usage);
+			}
+		}
+		pin_valid = 0;	/* not a PIN */
+	}
+
+	if (rds->verbose && pin_valid) {
+		if (rds->pin_day != 0) {
+			if (rds->pin_hour == 24) {
+				LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
+				     "Programme end time: Day %d of month at %02d:%02d\n",
+				     version ? 'B' : 'A', rds->pin_day, 0, rds->pin_minute);
+			} else {
+				LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
+				     "Scheduled broadcast: Day %d of month, %02d:%02d\n",
+				     version ? 'B' : 'A', rds->pin_day, rds->pin_hour, rds->pin_minute);
+			}
+		} else {
+			LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
+			     "No scheduled broadcast time (day=0)\n",
+			     version ? 'B' : 'A');
+		}
+	}
+}
+
+/* group 1B, block C: the repeated PI code */
+static void rds_1b_pi_repeat(rds_decoder_t *rds)
+{
+	uint16_t pi = rds->blocks[0];
+	uint16_t b3 = rds->blocks[2];
+
+	uint16_t pi_repeat = b3;
+	/* Validate PI repeat against Block A PI */
+	if (rds->group_mask & (1<<0)) {
+		if (pi_repeat != pi && rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: PI mismatch A=%04X C=%04X\n",
+			     pi, pi_repeat);
+	}
+	/* Use PI repeat if Block A was missing/bad */
+	if (!(rds->group_mask & (1<<0)) || rds->block_status[0] > RDS_STATUS_CORRECTED) {
+		if (rds->block_status[2] <= RDS_STATUS_CORRECTED) {
+			rds->pi = pi_repeat;
+			rds->pi_status = rds->block_status[2];
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: Using PI from Block C: %04X\n",
+				     pi_repeat);
+		}
+	}
+}
+
+/* groups 1A and 1B, last five bits of block B: radio paging codes in 1A, else spare */
+static void rds_group1_block_b(rds_decoder_t *rds, int version, int b2_payload)
+{
+	uint16_t b3 = rds->blocks[2];
+
 	if (version == 0) {
 		rds_paging_dec_detect(rds, b2_payload, b3);
 		if (b2_payload != 0 && rds->paging_enabled) {
@@ -10867,255 +11113,36 @@ static void rds_group_slow_labelling(rds_decoder_t *rds, int version)
 				     b2_payload);
 		}
 	}
+}
+
+/* groups 1A and 1B: programme item number and slow labelling codes */
+static void rds_group_slow_labelling(rds_decoder_t *rds, int version)
+{
+	uint16_t b2 = rds->blocks[1];
+
+	/* Group 1A/1B: Programme Item Number and slow labeling codes
+	 * See RDS_1A_* and RDS_PIN_* macros in rds.h for bit field definitions
+	 * Block B bits 4-0: Radio Paging (1A, deprecated) or Spare (1B)
+	 */
+	int b2_payload = b2 & RDS_B2_PAYLOAD_MASK;  /* Block B bits 4-0 */
+	
+	/* Group 1A: Radio Paging codes (EN 50067 Annex M)
+	 * Bits 4-2: transmitter network group designation
+	 * Bits 1-0: battery saving interval synchronization
+	 * IEC 62106:2018 removed paging; bits 4-0 are spare (should be 0).
+	 * Group 1B: Spare bits (should be 0) */
+	rds_group1_block_b(rds, version, b2_payload);
 	
 	/* Group 1B: Block C contains PI repeat (for fast station ID) */
-	if (version == 1 && (rds->group_mask & (1<<2))) {
-		uint16_t pi_repeat = b3;
-		/* Validate PI repeat against Block A PI */
-		if (rds->group_mask & (1<<0)) {
-			if (pi_repeat != pi && rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: PI mismatch A=%04X C=%04X\n",
-				     pi, pi_repeat);
-		}
-		/* Use PI repeat if Block A was missing/bad */
-		if (!(rds->group_mask & (1<<0)) || rds->block_status[0] > RDS_STATUS_CORRECTED) {
-			if (rds->block_status[2] <= RDS_STATUS_CORRECTED) {
-				rds->pi = pi_repeat;
-				rds->pi_status = rds->block_status[2];
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: Using PI from Block C: %04X\n",
-					     pi_repeat);
-			}
-		}
-	}
+	if (version == 1 && (rds->group_mask & (1<<2)))
+		rds_1b_pi_repeat(rds);
 	/* Decode PIN from Block D (both 1A and 1B) */
-	if (rds->group_mask & (1<<3)) {
-		rds->pin = b4;
-		rds->pin_status = rds->block_status[3];
-		rds->pin_day = (b4 & RDS_PIN_DAY_MASK) >> RDS_PIN_DAY_SHIFT;
-		rds->pin_hour = (b4 & RDS_PIN_HOUR_MASK) >> RDS_PIN_HOUR_SHIFT;
-		rds->pin_minute = b4 & RDS_PIN_MINUTE_MASK;
-		
-		/* Validate PIN fields.
-		 * Hour 0-23 = start time; hour 24 = programme end time
-		 * (EN 50067 S.3.1.5.2 Note 2 p.24) -- accept both. */
-		int pin_valid = RDS_VALID_PIN_DAY(rds->pin_day) &&
-		                RDS_VALID_PIN_HOUR(rds->pin_hour) &&
-		                RDS_VALID_MINUTE(rds->pin_minute);
-		
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 1%c: PIN=0x%04X day=%d hour=%d min=%d%s\n",
-			     version ? 'B' : 'A', rds->pin, rds->pin_day, rds->pin_hour, rds->pin_minute,
-			     pin_valid ? "" : " [INVALID]");
-		
-		/* Paging 1A without valid PIN (day bits 0): block D carries the
-		 * paging system information (EN 50067 M.3.2.4.3, Fig. M.10a/b):
-		 *   bit 10 = 0: sub type 0, PAC bits 9-4, OPC bits 3-0
-		 *   bit 10 = 1: sub type 1, usage bits 9-8 (Table M.7):
-		 *     00 ECC bits 7-0, 11 CCF bits 7-0, 01/10 reserved */
-		if (version == 0 && rds->paging_enabled && rds->pin_day == 0 &&
-		    rds->block_status[3] <= RDS_STATUS_CORRECTED) {
-			rds_paging_dec_t *pd = &rds->paging_dec;
-
-			if (!(b4 & (1 << 10))) {
-				uint8_t pac = (b4 >> 4) & 0x3F, opc = b4 & 0x0F;
-				int changed = !(pd->si_valid & 1) || pd->si_pac != pac || pd->si_opc != opc;
-
-				pd->si_pac = pac;
-				pd->si_opc = opc;
-				pd->si_valid |= 1;
-				if (changed)
-					rds_changed(rds, RDS_CHANGE_PAGING_SI0);
-				/* OPC in block 4 as in blocks 3 of variants 0/2 (M.3.2.5.2) */
-				pd->opc = opc;
-				pd->opc_valid = 1;
-			} else {
-				uint8_t usage = (b4 >> 8) & 0x03, val = b4 & 0xFF;
-
-				if (usage == 0) {
-					int changed = !(pd->si_valid & 2) || pd->si_ecc != val;
-
-					pd->si_ecc = val;
-					pd->si_valid |= 2;
-					if (changed)
-						rds_changed(rds, RDS_CHANGE_PAGING_SI1);
-					/* same ECC as 1A variant 0 (M.3.2.5.2.1: ECC in block 4) */
-					rds->ecc = val;
-					rds->ecc_status = rds->block_status[3];
-				} else if (usage == 3) {
-					if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 1A: block D SI sub type 1: CCF=%u\n", val);
-				} else if (rds->debug) {
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: block D SI sub type 1: reserved usage %u\n", usage);
-				}
-			}
-			pin_valid = 0;	/* not a PIN */
-		}
-
-		if (rds->verbose && pin_valid) {
-			if (rds->pin_day != 0) {
-				if (rds->pin_hour == 24) {
-					LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
-					     "Programme end time: Day %d of month at %02d:%02d\n",
-					     version ? 'B' : 'A', rds->pin_day, 0, rds->pin_minute);
-				} else {
-					LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
-					     "Scheduled broadcast: Day %d of month, %02d:%02d\n",
-					     version ? 'B' : 'A', rds->pin_day, rds->pin_hour, rds->pin_minute);
-				}
-			} else {
-				LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
-				     "No scheduled broadcast time (day=0)\n",
-				     version ? 'B' : 'A');
-			}
-		}
-	}
+	if (rds->group_mask & (1<<3))
+		rds_group1_item_number(rds, version);
 	
 	/* Group 1A: Slow Labeling Codes in Block C */
-	if (version == 0 && (rds->group_mask & (1<<2))) {
-		rds->linkage_actuator = (b3 & RDS_1A_LA_MASK) >> RDS_1A_LA_BIT;
-		int variant = (b3 & RDS_1A_VARIANT_MASK) >> RDS_1A_VARIANT_SHIFT;
-		int payload = b3 & RDS_1A_PAYLOAD_MASK;
-		uint8_t cc = (pi >> 12) & 0x0F;  /* Country code from PI */
-		
-	switch (variant) {
-		case RDS_1A_VARIANT_ECC:
-			/* Variant 0: Extended Country Code + OPC (EN 50067 M.3.2.4.1)
-			 * Bits 11-8: OPC (0=no enhanced paging, 1-15=operator)
-			 * Bits 7-0:  Extended Country Code */
-			rds->ecc = payload & 0xFF;
-			rds->ecc_status = rds->block_status[2];
-			{
-				uint8_t opc_val = (payload >> 8) & 0x0F;
-				/* EN 50067 Table D.1: Valid ECCs are E0-E4, A0-A6, D0-D3, F0-F2.
-				 * Any other value is not defined in the standard. */
-				if (!rds_is_valid_ecc(rds->ecc) && rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: ECC=0x%02X -- "
-					     "not defined in EN 50067\n", rds->ecc);
-				/* Track OPC state (EN 50067 M.3.2.2) */
-				if (rds->paging_enabled) {
-					rds_paging_dec_t *pd = &rds->paging_dec;
-					if (!pd->opc_valid || pd->opc != opc_val) {
-						pd->opc = opc_val;
-						pd->opc_valid = 1;
-						rds_changed(rds, RDS_CHANGE_PAGING_OPC);
-					}
-				}
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: ECC=0x%02X OPC=%d CC=%d LA=%d\n",
-					     rds->ecc, opc_val, cc, rds->linkage_actuator);
-				else if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: ECC=0x%02X (%s), OPC=%d, LA=%d. "
-					     "Country=\"%s\", Linkage=%s\n",
-					     rds->ecc, rds_get_ecc_name(rds->ecc),
-					     opc_val, rds->linkage_actuator,
-					     rds_get_country_code(cc, rds->ecc),
-					     rds->linkage_actuator ? "Yes" : "No");
-			}
-			rds_changed(rds, RDS_CHANGE_ECC);
-			break;
-		case RDS_1A_VARIANT_LANGUAGE:
-			/* Language code */
-			rds->language_code = payload & 0xFF;
-			rds->language_status = rds->block_status[2];
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Language=%d LA=%d\n",
-				     rds->language_code, rds->linkage_actuator);
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Language Code=%d, "
-				     "Linkage Actuator=%d. "
-				     "Summary: Language=\"%s\", Programme Linkage=%s\n",
-				     rds->language_code, rds->linkage_actuator,
-				     rds_get_language_name(rds->language_code),
-				     rds->linkage_actuator ? "Yes" : "No");
-			break;
-			case RDS_1A_VARIANT_TMC_ID:
-			/* TMC identification (IEC 62106 Table 9)
-			 * Bits 11-0: TMC ID for traffic message channel
-			 * Used with Group 8A for TMC data */
-			rds->tmc_id = payload & RDS_1A_PAYLOAD_MASK;
-			rds->tmc_id_status = rds->block_status[2];
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: TMC ID=0x%03X LA=%d\n",
-				     rds->tmc_id, rds->linkage_actuator);
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 1A: TMC ID=0x%03X (%d), "
-				     "Linkage Actuator=%d\n",
-				     rds->tmc_id, rds->tmc_id, rds->linkage_actuator);
-			break;
-		case RDS_1A_VARIANT_PAGER:
-			/* Paging identification (EN 50067 M.3.2.4.2)
-			 * Bits 11-8: OPC (0=no enhanced paging, 1-15=operator)
-			 * Bits 7-6:  reserved (zero)
-			 * Bits 5-0:  PAC (Paging Area Code, 0=all areas) */
-			if (rds->paging_enabled) {
-				rds_paging_dec_t *pd = &rds->paging_dec;
-				uint8_t opc_val = (payload >> 8) & 0xF;
-				uint8_t pac_val = payload & 0x3F;
-				rds->paging_id = payload & RDS_1A_PAYLOAD_MASK;
-				rds->paging_id_status = rds->block_status[2];
-				/* Track OPC state change */
-				if (!pd->opc_valid || pd->opc != opc_val) {
-					pd->opc = opc_val;
-					pd->opc_valid = 1;
-					rds_changed(rds, RDS_CHANGE_PAGING_OPC);
-				}
-				/* Track PAC state change */
-				if (!pd->pac_valid || pd->pac != pac_val) {
-					pd->pac = pac_val;
-					pd->pac_valid = 1;
-					rds_changed(rds, RDS_CHANGE_PAGING_PAC);
-				}
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Paging OPC=%d PAC=%d LA=%d\n",
-					     opc_val, pac_val, rds->linkage_actuator);
-				else if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: Paging OPC=%d, PAC=%d%s, LA=%d\n",
-					     opc_val, pac_val,
-					     pac_val ? "" : " (all areas)",
-					     rds->linkage_actuator);
-			} else if (rds->verbose) {
-				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Paging ID=0x%03X (ignored, "
-				     "%s to decode)\n",
-				     payload & RDS_1A_PAYLOAD_MASK, rds_paging_hint(rds));
-			}
-			break;
-		case RDS_1A_VARIANT_BCAST:
-			/* Broadcaster use (IEC 62106 Table 9)
-			 * Bits 11-0: Broadcaster-defined data */
-			rds->slc_broadcaster = payload & RDS_1A_PAYLOAD_MASK;
-			rds->slc_broadcaster_status = rds->block_status[2];
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Broadcaster=0x%03X LA=%d\n",
-				     rds->slc_broadcaster, rds->linkage_actuator);
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Broadcaster data=0x%03X, "
-				     "Linkage Actuator=%d\n",
-				     rds->slc_broadcaster, rds->linkage_actuator);
-			break;
-		case RDS_1A_VARIANT_EWS:
-			/* EWS channel ID (IEC 62106 Table 9)
-			 * Bits 11-0: Emergency Warning System channel number */
-			rds->ews_channel = payload & RDS_1A_PAYLOAD_MASK;
-			rds->ews_channel_status = rds->block_status[2];
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: EWS channel=%d LA=%d\n",
-				     rds->ews_channel, rds->linkage_actuator);
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 1A: EWS Channel ID=%d, "
-				     "Linkage Actuator=%d\n",
-				     rds->ews_channel, rds->linkage_actuator);
-			break;
-		default:
-			/* Variants 4-5: Not assigned (IEC 62106 Table 9) */
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Unassigned variant %d, LA=%d, "
-				     "data=0x%03X\n", variant, rds->linkage_actuator,
-				     payload & RDS_1A_PAYLOAD_MASK);
-			break;
-		}
-
-	}
+	if (version == 0 && (rds->group_mask & (1<<2)))
+		rds_1a_slow_labelling(rds);
 }
 
 /* groups 2A and 2B: radiotext */
