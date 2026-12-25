@@ -113,6 +113,8 @@ struct pocsag_preamble_track {
 	int		reversals;	/* consecutive reversals */
 	int		since;		/* bits since such a run ended, at most 64 */
 	int		last;		/* the last bit */
+	uint64_t	repeats[4];	/* one flag per bit received, the newest in bit 0 of repeats[0]: 1 = it repeated the bit before */
+	int		bits;		/* bits that repeats[] holds, at most 256 */
 };
 
 /* instance of outgoing message */
@@ -308,6 +310,7 @@ typedef struct pocsag {
 	int			rx_batch_number;	/* batches decoded in this transmission */
 	int			rx_batch_confirmed;	/* its sync codeword confirmed the batch before */
 	int			rx_batch_preamble;	/* a preamble came before the transmission's sync */
+	int			rx_sync_errors;		/* the transmission's first sync codeword had bit errors */
 	int			rx_batch_missed;	/* the sync codeword before this batch was missed */
 	int			rx_batch_whole;		/* the last batch decoded was taken to its end */
 	struct pocsag_preamble_track rx_preamble; /* of the locked decoder's bits */

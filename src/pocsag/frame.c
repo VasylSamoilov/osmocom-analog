@@ -1819,8 +1819,9 @@ static void put_codeword_rx(pocsag_t *pocsag, uint32_t word, int8_t slot, int8_t
 	 * bits corrected (the pager designer's option, POCSAG Recommendation
 	 * Note 4): a codeword received with 3 or more bit errors is corrected
 	 * to some other codeword, an address half of the time (a false call);
-	 * data codewords keep the code's 2 */
-	if (rc > RX_ADDRESS_MAX_CORRECTED && !(word & 0x80000000) && word != CODEWORD_IDLE) {
+	 * data codewords keep the code's 2. In a transmission that began with
+	 * bit errors in its sync codeword no corrected address is taken. */
+	if (rc > (pocsag->rx_sync_errors ? 0 : RX_ADDRESS_MAX_CORRECTED) && !(word & 0x80000000) && word != CODEWORD_IDLE) {
 		LOGP_CHAN(DPOCSAG, LOGL_DEBUG, "Address codeword 0x%08x needed %d corrections, not taken.\n", word, rc);
 		rc = -1;
 		/* it still ends the message before it: the codewords after

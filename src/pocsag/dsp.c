@@ -35,27 +35,15 @@
 
 #define MAX_DISPLAY	1.4	/* something above speech level, no emphasis */
 
-/*
- * Count number of differing bits (hamming distance) between two 32-bit words.
- */
-static inline int hamming32(uint32_t a, uint32_t b)
-{
-	uint32_t x = a ^ b;
-	/* popcount via bit manipulation */
-	x = x - ((x >> 1) & 0x55555555u);
-	x = (x & 0x33333333u) + ((x >> 2) & 0x33333333u);
-	x = (x + (x >> 4)) & 0x0f0f0f0fu;
-	return (int)((x * 0x01010101u) >> 24);
-}
-
-/*
- * Maximum hamming distance for sync word detection.
- * BCH(31,21) can correct up to 2-bit errors, so we accept sync words
- * with up to 2 bit differences. This matches the correction capability
- * without introducing false positives (probability of a random 32-bit
- * word being within hamming distance 2 of SYNC is ~529/2^32 ≈ 1.2e-7).
- */
-#define SYNC_MAX_HAMMING	2
+/* A sync codeword with up to RX_SYNC_ERRORS bit errors starts a transmission
+ * when the RX_PREAMBLE_BITS bits before it were a preamble: reversals with at
+ * most RX_PREAMBLE_REPEATS repeated bits (one bit error gives two). The
+ * preamble has at least 576 bits (CCIR Radiopaging Code No. 1). The address
+ * codewords of such a transmission are taken without bit errors only
+ * (put_codeword_rx()). */
+#define RX_SYNC_ERRORS		4
+#define RX_PREAMBLE_BITS	128
+#define RX_PREAMBLE_REPEATS	8
 
 /* rx_word_quality() of noise: the lowest a codeword got after the signal
  * ended (carrier off in the middle of a batch, white noise in the channel at
@@ -82,10 +70,19 @@ static void rx_preamble_reset(struct pocsag_preamble_track *t)
 	t->reversals = 0;
 	t->since = RX_PREAMBLE_RECENT_BITS;
 	t->last = -1;
+	memset(t->repeats, 0, sizeof(t->repeats));
+	t->bits = 0;
 }
 
 static void rx_preamble_bit(struct pocsag_preamble_track *t, int bit)
 {
+	int i;
+
+	for (i = 3; i > 0; i--)
+		t->repeats[i] = (t->repeats[i] << 1) | (t->repeats[i - 1] >> 63);
+	t->repeats[0] = (t->repeats[0] << 1) | (t->last >= 0 && bit == t->last);
+	if (t->bits < 256)
+		t->bits++;
 	if (t->last >= 0 && bit != t->last)
 		t->reversals++;
 	else
@@ -100,6 +97,21 @@ static void rx_preamble_bit(struct pocsag_preamble_track *t, int bit)
 static int rx_preamble_before(const struct pocsag_preamble_track *t)
 {
 	return t->since < RX_PREAMBLE_RECENT_BITS;
+}
+
+/* The last 32 bits are a sync codeword: exact, or with bit errors after a preamble */
+static int rx_is_sync(uint32_t w, const struct pocsag_preamble_track *t)
+{
+	int i, repeats = 0;
+
+	if (w == CODEWORD_SYNC)
+		return 1;
+	if (__builtin_popcount(w ^ CODEWORD_SYNC) > RX_SYNC_ERRORS || t->bits < 32 + RX_PREAMBLE_BITS)
+		return 0;
+	/* the flags of the preamble's bits but its first one, which has no bit of the preamble before it */
+	for (i = 32; i < 32 + RX_PREAMBLE_BITS - 1; i++)
+		repeats += (t->repeats[i >> 6] >> (i & 63)) & 1;
+	return repeats <= RX_PREAMBLE_REPEATS;
 }
 
 /* Init transceiver instance. */
@@ -345,10 +357,6 @@ static void pocsag_afc_lock(pocsag_t *pocsag, const fsk_pll_t *scan_pll, double 
 /* forward declaration — fsk_decode_resync calls fsk_decode on unlock */
 static void fsk_decode(pocsag_t *pocsag, sample_t *spl, int length);
 
-/* Minimum alternating bits to qualify as preamble (used for
- * BCH-corrected sync gating). */
-#define MIN_PREAMBLE_BITS_BCH	8
-
 /* Count preamble bits preceding a sync word in a 64-bit shift register. */
 static int count_preamble_bits(uint64_t word);
 
@@ -398,7 +406,7 @@ static double rx_word_noise(pocsag_t *pocsag)
 }
 
 /* A transmission was found: its sync codeword, with a preamble before or not */
-static void rx_batch_start(pocsag_t *pocsag, const struct pocsag_preamble_track *preamble)
+static void rx_batch_start(pocsag_t *pocsag, const struct pocsag_preamble_track *preamble, int sync_errors)
 {
 	/* found while a batch was read after a missed sync codeword: that
 	 * batch gives way, the transmission before ended */
@@ -414,6 +422,7 @@ static void rx_batch_start(pocsag_t *pocsag, const struct pocsag_preamble_track 
 	pocsag->rx_batch_missed = 0;
 	pocsag->rx_batch_whole = 0;
 	pocsag->rx_batch_preamble = rx_preamble_before(preamble);
+	pocsag->rx_sync_errors = sync_errors;
 }
 
 /* a codeword of a batch no sync codeword follows is decipherable when it
@@ -553,11 +562,6 @@ static void rx_batch_begin(pocsag_t *pocsag, int index)
 	pocsag->fsk_rx_bit_count = 0;
 }
 
-static int rx_is_sync(uint32_t w)
-{
-	return hamming32(w, CODEWORD_SYNC) <= SYNC_MAX_HAMMING && pocsag_bch_correct(&w, NULL) == 0 && w == CODEWORD_SYNC;
-}
-
 /* A sync codeword at the speed and polarity received: it confirms the batch before it, or starts a transmission */
 static void rx_sync_found(pocsag_t *pocsag, uint32_t w)
 {
@@ -570,10 +574,10 @@ static void rx_sync_found(pocsag_t *pocsag, uint32_t w)
 		bits = count_preamble_bits(pocsag->fsk_rx_word);
 		snprintf(preamble, sizeof(preamble), " (%d%s preamble bits)", bits, (bits >= 31) ? "+" : "");
 		rx_batch_flush(pocsag, 0);
-		rx_batch_start(pocsag, &pocsag->rx_preamble);
+		rx_batch_start(pocsag, &pocsag->rx_preamble, w != CODEWORD_SYNC);
 	}
 	if (w != CODEWORD_SYNC)
-		snprintf(found, sizeof(found), "BCH-corrected FSC (0x%08x)", w);
+		snprintf(found, sizeof(found), "FSC with %d bit errors (0x%08x)", __builtin_popcount(w ^ CODEWORD_SYNC), w);
 	LOGP_CHAN(DDSP, LOGL_INFO, "%s at %d baud, %s polarity%s.\n", found, pocsag->rx_baud_locked, rx_polarity_name(pocsag->fsk_polarity), preamble);
 	pocsag_afc_lock(pocsag, &pocsag->fsk_rx_pll, pocsag->fsk_polarity, 0);
 	put_codeword(pocsag, CODEWORD_SYNC, -1, -1);
@@ -596,7 +600,7 @@ static void rx_sync_inverted(pocsag_t *pocsag)
 	LOGP_CHAN(DDSP, LOGL_INFO, "Inverted FSC in locked mode — flipping to %s polarity (%d%s preamble bits).\n",
 		  rx_polarity_name(polarity), bits, (bits >= 31) ? "+" : "");
 	rx_batch_flush(pocsag, 0);
-	rx_batch_start(pocsag, &pocsag->rx_preamble);
+	rx_batch_start(pocsag, &pocsag->rx_preamble, (uint32_t)~pocsag->fsk_rx_word != CODEWORD_SYNC);
 	dsp_rx_lock(pocsag, pocsag->rx_baud_locked, polarity);
 	pocsag->fsk_rx_pll.last_sample = -pocsag->fsk_rx_pll.last_sample;
 	pocsag->fsk_rx_pll.dc_offset = fitted ? dc * polarity : -pocsag->fsk_rx_pll.dc_offset;
@@ -652,11 +656,11 @@ static void rx_search_bit(pocsag_t *pocsag)
 	uint32_t w = (uint32_t)pocsag->fsk_rx_word;
 
 	pocsag->fsk_rx_bit_count++;
-	if (rx_is_sync(w)) {
+	if (rx_is_sync(w, &pocsag->rx_preamble)) {
 		rx_sync_found(pocsag, w);
 		return;
 	}
-	if (rx_is_sync(~w)) {
+	if (rx_is_sync(~w, &pocsag->rx_preamble)) {
 		rx_sync_inverted(pocsag);
 		if (pocsag->fsk_rx_sync)
 			return;
@@ -697,20 +701,6 @@ static void fsk_block_decode(pocsag_t *pocsag, uint8_t bit)
 }
 
 /*
- * Minimum preamble bits for sync acceptance.
- *
- * Exact sync match (0 bit errors): no preamble required.
- *   False positive rate: 2400 baud × 6 scanners × 2^-32 ≈ 3e-6/sec.
- *   Essentially zero — the 32-bit sync word is sufficient on its own.
- *
- * BCH-corrected sync (1-2 bit errors): require MIN_PREAMBLE_BITS_BCH.
- *   529 words within hamming ≤ 2 of SYNC, so false positive rate without
- *   preamble: 2400 × 6 × 529/2^32 ≈ 1.8e-3/sec (one every ~10 min).
- *   Even 8 alternating preamble bits (probability ~2^-8 for random data)
- *   reduces this to ~7e-6/sec — negligible.
- */
-
-/*
  * Count preamble bits preceding a sync word in a 64-bit shift register.
  * The lower 32 bits hold the sync word, the upper 32 hold the preceding bits.
  * Preamble is alternating 1-0, so we count backward from bit 32 (first bit
@@ -741,14 +731,15 @@ static int rx_scan_sync(pocsag_t *pocsag, const struct rx_baud_state *st, int in
 {
 	uint64_t word = inverted ? st->word_inv : st->word;
 	double scan_polarity = pocsag->fsk_polarity, polarity = inverted ? -scan_polarity : scan_polarity;
-	int exact = ((uint32_t)word == CODEWORD_SYNC), bits = count_preamble_bits(word);
+	int exact = ((uint32_t)word == CODEWORD_SYNC), bits;
 
-	if (!exact && (bits < MIN_PREAMBLE_BITS_BCH || !rx_is_sync((uint32_t)word)))
+	if (!rx_is_sync((uint32_t)word, &st->preamble))
 		return 0;
-	LOGP_CHAN(DDSP, LOGL_INFO, "%s at %d baud, %s polarity (%s%d%s preamble bits).\n", exact ? "Sync detected" : "BCH-corrected sync",
+	bits = count_preamble_bits(word);
+	LOGP_CHAN(DDSP, LOGL_INFO, "%s at %d baud, %s polarity (%s%d%s preamble bits).\n", exact ? "Sync detected" : "Sync with bit errors detected",
 		  st->baudrate, rx_polarity_name(polarity), inverted ? "inverted, " : "", bits, (bits >= 31) ? "+" : "");
 	dsp_rx_lock(pocsag, st->baudrate, polarity);
-	rx_batch_start(pocsag, &st->preamble);
+	rx_batch_start(pocsag, &st->preamble, !exact);
 	fsk_pll_copy_state(&pocsag->fsk_rx_pll, &st->pll);
 	if (inverted) {
 		pocsag->fsk_rx_pll.last_sample = -pocsag->fsk_rx_pll.last_sample;
