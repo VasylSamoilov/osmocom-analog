@@ -4837,8 +4837,39 @@ static void flex_rx_decode_vector(flex_t *flex, flex_phase_data_t *ph, char phas
 	}
 }
 
-/* How many words of the vector field are vectors: up to the last one with a valid checksum.  The addresses after them are
- * tone-only addresses, which are at the end of the address field and have no vector (STD-43A 3.8.1 (6)). */
+/* Whether a vector points to words of the message field.  The short message and the short instruction have their data in the
+ * vector (STD-43A Table 3.9-1). */
+static int flex_vector_has_message(uint32_t viw)
+{
+	return FLEX_VEC_TYPE(viw) != FLEX_VECTOR_TYPE_TONE && FLEX_VEC_TYPE(viw) != FLEX_VECTOR_TYPE_SHORT_INSTR;
+}
+
+/* Where the vector field ends at the latest, as a number of words: the message field begins at the lowest start that a vector
+ * gives.  The vectors are taken in the order of the addresses, one word, or two for a long address.  max: the words to look at. */
+static int flex_rx_vector_field_end(const flex_phase_data_t *ph, int aoffset, int voffset, int max)
+{
+	int end = max, used = 0, words, start, a;
+	uint32_t viw;
+
+	for (a = aoffset; a < voffset && used < end; a++) {
+		/* the second word of the vector of a long address is the first word of its message, and the start of a message
+		 * of one word (STD-43A 3.9.1) */
+		words = (flex_rx_word_ok(ph, a) && flex_addr_is_long(ph->words[a])) ? 2 : 1;
+		viw = ph->words[voffset + used];
+		if (flex_rx_word_ok(ph, voffset + used) && flex_verify_word_checksum(viw) && flex_vector_has_message(viw)) {
+			start = (int)FLEX_VEC_START(viw) - voffset;
+			if (start >= used + words && start < end)
+				end = start;
+		}
+		a += words - 1;
+		used += words;
+	}
+	return end;
+}
+
+/* How many words of the vector field are vectors: up to the last one with a valid checksum before the message field.  The
+ * addresses after them are tone-only addresses, which are at the end of the address field and have no vector (STD-43A 3.8.1
+ * (6)). */
 static int flex_rx_count_vector_words(const flex_t *flex, const flex_phase_data_t *ph, int aoffset, int voffset)
 {
 	int max = voffset - aoffset, count = 0, i;
@@ -4848,6 +4879,7 @@ static int flex_rx_count_vector_words(const flex_t *flex, const flex_phase_data_
 		max++;
 	if (max > FLEX_WORDS_PER_FRAME - voffset)
 		max = FLEX_WORDS_PER_FRAME - voffset;
+	max = flex_rx_vector_field_end(ph, aoffset, voffset, max);
 	for (i = 0; i < max; i++) {
 		if (flex_rx_word_ok(ph, voffset + i) && flex_verify_word_checksum(ph->words[voffset + i]))
 			count = i + 1;
