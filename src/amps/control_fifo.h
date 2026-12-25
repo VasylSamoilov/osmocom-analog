@@ -11,7 +11,7 @@
 
 /* open the control FIFO at path for reading (non-blocking), made with this mode; one another live
  * process reads is left alone. Returns the fd, -EBUSY (in use), or another negative errno. *st: what
- * we created. */
+ * this process created. */
 int control_fifo_open(const char *path, mode_t mode, struct stat *st);
 
 /* close it; the path is removed only if it is still the FIFO we created */
