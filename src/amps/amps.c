@@ -5908,13 +5908,12 @@ static amps_t *assign_voice_channel(transaction_t *trans)
 	return vc;
 }
 
-/* one transaction's turn on the FOCC: itself if its message is to go out, NULL for no message this
- * time (a filler), FOCC_AGAIN when it is gone (the list changed), FOCC_WAIT when it has nothing to
- * send (it waits for the phone or the network) */
 #define FOCC_AGAIN	((transaction_t *)1)
 #define FOCC_WAIT	((transaction_t *)2)
 
-static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
+/* FOCC, the answer to an access of a mobile: registration acknowledge, reject, designation of the voice channel.
+ * Returns FOCC_WAIT if the transaction is in no state of these. */
+static transaction_t *focc_turn_access(amps_t *amps, transaction_t *trans)
 {
 	amps_t *vc;
 
@@ -6002,12 +6001,68 @@ static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
 			assigned_vc_sat(vc);
 		}
 		return NULL;
+	default:
+		return FOCC_WAIT;
+	}
+}
+
+/* FOCC, a page and the silent page (a test of the mobile without a call).
+ * Returns FOCC_WAIT if the transaction is in no state of these. */
+static transaction_t *focc_turn_page(amps_t *amps, transaction_t *trans)
+{
+	amps_t *vc;
+
+	switch (trans->state) {
 	case TRANS_PAGE:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Paging the phone\n");
-		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Creating PAGE transaction on channel %s, MIN1=%u MIN2=%u\n", 
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: Creating PAGE transaction on channel %s, MIN1=%u MIN2=%u\n",
 			amps->sender.kanal, trans->min1, trans->min2);
 		trans_new_state(trans, TRANS_PAGE_SEND);
 		return trans;
+	case TRANS_PAGE_SEND:
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: PAGE sent, moving to PAGE_REPLY state, MIN1=%u MIN2=%u\n",
+			trans->min1, trans->min2);
+		trans_new_state(trans, TRANS_PAGE_REPLY);
+		if (trans->page_retry == PAGE_TRIES)
+			osmo_timer_schedule(&trans->timer, PAGE_TO2);
+		else
+			osmo_timer_schedule(&trans->timer, PAGE_TO1);
+		return NULL;
+	case TRANS_SILENT_PAGE:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: paging the phone for maintenance test\n");
+		trans_new_state(trans, TRANS_SILENT_PAGE_SEND);
+		return trans;
+	case TRANS_SILENT_PAGE_SEND:
+		LOGP_CHAN(DAMPS, LOGL_DEBUG, "Silent Page: page sent, waiting for reply\n");
+		trans_new_state(trans, TRANS_SILENT_PAGE_REPLY);
+		if (trans->page_retry == PAGE_TRIES)
+			osmo_timer_schedule(&trans->timer, PAGE_TO2);
+		else
+			osmo_timer_schedule(&trans->timer, PAGE_TO1);
+		return NULL;
+	case TRANS_SILENT_PAGE_ASSIGN:
+		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: assigning voice channel\n");
+		trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN_SEND);
+		return trans;
+	case TRANS_SILENT_PAGE_ASSIGN_SEND:
+		vc = assign_voice_channel(trans);
+		if (vc) {
+			LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: assignment complete, waiting for SAT\n");
+			trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN_CONFIRM);
+			amps_set_dsp_mode(vc, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
+			assigned_vc_sat(vc);
+		}
+		return NULL;
+	default:
+		return FOCC_WAIT;
+	}
+}
+
+/* FOCC, an order to an idle mobile.
+ * Returns FOCC_WAIT if the transaction is in no state of these. */
+static transaction_t *focc_turn_order(amps_t *amps, transaction_t *trans)
+{
+	switch (trans->state) {
 	case TRANS_AUDIT:
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Sending Audit Order on FOCC\n");
 		trans_new_state(trans, TRANS_AUDIT_SEND);
@@ -6094,44 +6149,24 @@ static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
 		LOGP_CHAN(DAMPS, LOGL_INFO, "Intercept order sent on FOCC - mobile will return to idle\n");
 		destroy_transaction(trans);
 		return FOCC_AGAIN;
-	case TRANS_PAGE_SEND:
-		LOGP_CHAN(DAMPS, LOGL_DEBUG, "DEBUG: PAGE sent, moving to PAGE_REPLY state, MIN1=%u MIN2=%u\n", 
-			trans->min1, trans->min2);
-		trans_new_state(trans, TRANS_PAGE_REPLY);
-		if (trans->page_retry == PAGE_TRIES)
-			osmo_timer_schedule(&trans->timer, PAGE_TO2);
-		else
-			osmo_timer_schedule(&trans->timer, PAGE_TO1);
-		return NULL;
-	/* Silent Page states - page mobile for maintenance test */
-	case TRANS_SILENT_PAGE:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: paging the phone for maintenance test\n");
-		trans_new_state(trans, TRANS_SILENT_PAGE_SEND);
-		return trans;
-	case TRANS_SILENT_PAGE_SEND:
-		LOGP_CHAN(DAMPS, LOGL_DEBUG, "Silent Page: page sent, waiting for reply\n");
-		trans_new_state(trans, TRANS_SILENT_PAGE_REPLY);
-		if (trans->page_retry == PAGE_TRIES)
-			osmo_timer_schedule(&trans->timer, PAGE_TO2);
-		else
-			osmo_timer_schedule(&trans->timer, PAGE_TO1);
-		return NULL;
-	case TRANS_SILENT_PAGE_ASSIGN:
-		LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: assigning voice channel\n");
-		trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN_SEND);
-		return trans;
-	case TRANS_SILENT_PAGE_ASSIGN_SEND:
-		vc = assign_voice_channel(trans);
-		if (vc) {
-			LOGP_CHAN(DAMPS, LOGL_INFO, "Silent Page: assignment complete, waiting for SAT\n");
-			trans_new_state(trans, TRANS_SILENT_PAGE_ASSIGN_CONFIRM);
-			amps_set_dsp_mode(vc, DSP_MODE_AUDIO_RX_SILENCE_TX, 0);
-			assigned_vc_sat(vc);
-		}
-		return NULL;
 	default:
 		return FOCC_WAIT;
 	}
+}
+
+/* one transaction's turn on the FOCC: itself if its message is to go out, NULL for no message this
+ * time (a filler), FOCC_AGAIN when it is gone (the list changed), FOCC_WAIT when it has nothing to
+ * send (it waits for the phone or the network) */
+static transaction_t *focc_turn(amps_t *amps, transaction_t *trans)
+{
+	transaction_t *turn;
+
+	turn = focc_turn_access(amps, trans);
+	if (turn == FOCC_WAIT)
+		turn = focc_turn_page(amps, trans);
+	if (turn == FOCC_WAIT)
+		turn = focc_turn_order(amps, trans);
+	return turn;
 }
 
 /*
