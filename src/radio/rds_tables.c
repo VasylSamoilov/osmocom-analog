@@ -1370,7 +1370,8 @@ static const struct {
 };
 
 /* Decode UTF-8 sequence, return codepoint and advance pointer. A sequence
- * that is cut short gives '?' and ends before the byte that does not belong to it */
+ * that is cut short gives U+FFFD, a character without a code, and ends before
+ * the byte that does not belong to it */
 static uint32_t utf8_decode(const char **p)
 {
 	const uint8_t *s = (const uint8_t *)*p;
@@ -1397,7 +1398,7 @@ static uint32_t utf8_decode(const char **p)
 	for (i = 1; i <= more; i++) {
 		if ((s[i] & 0xC0) != 0x80) {
 			*p += i;
-			return '?';
+			return 0xFFFD;
 		}
 		cp = (cp << 6) | (s[i] & 0x3F);
 	}
