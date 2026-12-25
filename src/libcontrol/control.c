@@ -10,6 +10,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/types.h>
+#include <sys/random.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -66,7 +67,7 @@ typedef struct client {
 	unsigned long	events;
 	subscription_t	*subscriptions;
 	int		local;		/* a Unix socket: descriptors can be passed */
-	int		admitted;	/* over TCP: the first line was a request */
+	int		admitted;	/* over TCP: the first request was hello with the secret */
 	control_stream_t *holds[MAX_HOLDS];	/* NULL: this place is free */
 	struct {
 		size_t	at;		/* in out: the first byte of the answer that it belongs to */
@@ -86,6 +87,7 @@ static client_t clients[MAX_CLIENTS];
 static int listen_fd = -1;
 static char *where_text, *unlink_path;
 static char program_name[64], program_version[64];
+static char secret[CONTROL_SECRET_LEN + 1];	/* of the TCP socket */
 static double next_poll;
 
 /*
@@ -1232,6 +1234,19 @@ static void end_streams(const control_component_t *c)
  * Clients
  */
 
+/* In constant time for a text of the right length */
+static int is_secret(const char *text)
+{
+	unsigned char differ = 0;
+	int i;
+
+	if (!text || strlen(text) != CONTROL_SECRET_LEN)
+		return 0;
+	for (i = 0; i < CONTROL_SECRET_LEN; i++)
+		differ |= text[i] ^ secret[i];
+	return !differ;
+}
+
 /* -1: the connection is closed at once */
 static int serve_request(client_t *client, char *line, double now)
 {
@@ -1247,6 +1262,12 @@ static int serve_request(client_t *client, char *line, double now)
 		if (!op) {
 			LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d is closed, its first line is not a request.\n", (int)(client - clients) + 1);
 			return -1;
+		}
+		if (strcmp(op, "hello") || !is_secret(json_get_string(request, "secret"))) {
+			LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d is refused, it has not sent the secret.\n", (int)(client - clients) + 1);
+			answer_error(&client->out, request, EACCES, "over TCP the first request is hello with the secret");
+			client->closing = 1;
+			return 0;
 		}
 		client->admitted = 1;
 	}
@@ -1449,7 +1470,7 @@ static int receive_input(client_t *client, double now)
 		if (n > 0)
 			client->in_len += n;
 	}
-	while (requests < MAX_REQUESTS && !client->feed.header && (end = memchr(line, '\n', client->in + client->in_len - line))) {
+	while (requests < MAX_REQUESTS && !client->closing && !client->feed.header && (end = memchr(line, '\n', client->in + client->in_len - line))) {
 		*end = '\0';
 		if (end > line && end[-1] == '\r')
 			end[-1] = '\0';
@@ -1584,7 +1605,7 @@ static int open_tcp(const char *text)
 	port = strtol(colon + 1, &end, 10);
 	if (end == colon + 1 || *end || port < 1 || port > 65535 || inet_pton(AF_INET, address, &a.sin_addr) != 1)
 		return -EINVAL;
-	/* anybody who reaches the port controls the program: this computer only */
+	/* the secret crosses the connection as plain text: this computer only */
 	if ((ntohl(a.sin_addr.s_addr) >> 24) != 127)
 		return -EACCES;
 	a.sin_port = htons(port);
@@ -1598,6 +1619,53 @@ static int open_tcp(const char *text)
 		return rc;
 	}
 	return fd;
+}
+
+/* The secret of the TCP socket from its file in the directory of the sockets; the file is made when it
+ * is missing. It is taken only as a file of this user that nobody else can read. */
+static int load_secret(const char *dir)
+{
+	unsigned char random[CONTROL_SECRET_LEN / 2];
+	char path[512], temp[540], text[CONTROL_SECRET_LEN + 1];
+	struct stat st;
+	int fd, i, rc = 0;
+
+	snprintf(path, sizeof(path), "%s/" CONTROL_SECRET_FILE, dir);
+	fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	if (fd < 0 && errno == ENOENT) {
+		if (getrandom(random, sizeof(random), 0) != (ssize_t)sizeof(random))
+			return -EIO;
+		for (i = 0; i < (int)sizeof(random); i++)
+			sprintf(text + 2 * i, "%02x", random[i]);
+		snprintf(temp, sizeof(temp), "%s.%d", path, (int)getpid());
+		unlink(temp);
+		fd = open(temp, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+		if (fd < 0)
+			return -errno;
+		if (fchmod(fd, 0600) < 0 || write(fd, text, CONTROL_SECRET_LEN) != CONTROL_SECRET_LEN)
+			rc = -EIO;
+		close(fd);
+		/* a program that started at the same time may have made the file: then its secret is taken */
+		if (rc == 0 && link(temp, path) < 0 && errno != EEXIST)
+			rc = -errno;
+		unlink(temp);
+		if (rc < 0)
+			return rc;
+		fd = open(path, O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+	}
+	if (fd < 0)
+		return -errno;
+	if (fstat(fd, &st) < 0 || !S_ISREG(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)) {
+		LOGP(DCONTROL, LOGL_NOTICE, "%s is not a file of this user with mode 0600.\n", path);
+		rc = -EPERM;
+	} else if (read(fd, secret, CONTROL_SECRET_LEN) != CONTROL_SECRET_LEN || strspn(secret, "0123456789abcdef") != CONTROL_SECRET_LEN) {
+		LOGP(DCONTROL, LOGL_NOTICE, "%s has not %d hexadecimal digits, remove it to get a new one.\n", path, CONTROL_SECRET_LEN);
+		rc = -EINVAL;
+	}
+	close(fd);
+	if (rc < 0)
+		memset(secret, 0, sizeof(secret));
+	return rc;
 }
 
 /* The directory of the sockets, made if it is missing */
@@ -1619,7 +1687,7 @@ int control_start(const char *program, const char *version, const char *where)
 {
 	char path[512], dir[400] = "";
 	entry_t *e;
-	int fd, i;
+	int fd, i, rc;
 
 	/* the program is set up now: from here on a setting counts as changed */
 	for (e = entries; e; e = e->next) {
@@ -1635,6 +1703,13 @@ int control_start(const char *program, const char *version, const char *where)
 	if (where && !strncmp(where, "tcp:", 4)) {
 		snprintf(path, sizeof(path), "%s", where);
 		fd = open_tcp(where + 4);
+		rc = (fd < 0) ? 0 : socket_directory(dir, sizeof(dir));
+		if (fd >= 0 && rc == 0)
+			rc = load_secret(dir);
+		if (rc < 0) {
+			close(fd);
+			fd = rc;
+		}
 	} else if (where && strchr(where, '/')) {
 		snprintf(path, sizeof(path), "%s", where);
 		fd = open_unix(path);
@@ -1655,7 +1730,7 @@ int control_start(const char *program, const char *version, const char *where)
 	}
 	if (fd < 0) {
 		LOGP(DCONTROL, LOGL_NOTICE, "No control socket at %s: %s.\n", path,
-		     (fd == -EACCES && !strncmp(path, "tcp:", 4)) ? "only a loopback address is possible, there is no login" : strerror(-fd));
+		     (fd == -EACCES && !strncmp(path, "tcp:", 4)) ? "only a loopback address is possible" : strerror(-fd));
 		return fd;
 	}
 	for (i = 0; i < MAX_CLIENTS; i++)
@@ -1671,8 +1746,9 @@ void control_print_help(void)
 	printf("    --control <name> | <path> | tcp:<address>:<port> | none\n");
 	printf("        Socket to read and change the running program (osmo-ctl). By default it\n");
 	printf("        is $XDG_RUNTIME_DIR/osmocom/<program>.sock; with a name,\n");
-	printf("        <program>-<name>.sock. The address must be a loopback address (127.0.0.1),\n");
-	printf("        there is no login. 'none' turns it off.\n");
+	printf("        <program>-<name>.sock. The address must be a loopback address (127.0.0.1);\n");
+	printf("        a client there sends first the secret of the file " CONTROL_SECRET_FILE " in the\n");
+	printf("        same directory, which only the user can read. 'none' turns it off.\n");
 }
 
 void control_stop(void)

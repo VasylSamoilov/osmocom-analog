@@ -34,13 +34,35 @@ changes it:
 |---|---|
 | `<name>` | `<program>-<name>.sock` in the same directory |
 | `<path>` (with a `/`) | this path |
-| `tcp:127.0.0.1:<port>` | TCP, on a loopback address only |
+| `tcp:127.0.0.1:<port>` | TCP, on a loopback address only, with a secret (below) |
 | `none` | none |
 
-There is no login. The socket file is only accessible to the user who started the program; the TCP
-port is open to everybody on the computer. A TCP connection whose first line is not a request (a
-JSON object with `op`) is closed without an answer, so a page in a web browser cannot use the
-port. If the socket cannot be opened, the program says so in its log and runs without it.
+The socket file is only accessible to the user who started the program; it has no login. If the
+socket cannot be opened, the program says so in its log and runs without it.
+
+### The secret of the TCP port
+
+The TCP port asks for a secret, because every user and every program of the computer reaches it.
+The secret is 64 hexadecimal digits in the file `control.secret` in the directory of the sockets
+(`$XDG_RUNTIME_DIR/osmocom/control.secret`). The program makes the file with mode 0600 when it
+starts with a TCP socket and the file is missing; all programs of a user share it, and it lasts as
+long as that directory (until the user's last session ends). A file that belongs to another user
+or that others can read is not taken, the program then runs without the socket.
+
+The first request of every TCP connection, also of one that is meant for a stream, is
+
+    {"op":"hello","secret":"<the 64 digits>"}
+
+and its answer is the one of `hello`. Any other first request and a wrong secret get the error
+`EACCES`, then the connection is closed and nothing else of it is carried out. A first line that
+is not a request (a JSON object with `op`) closes the connection without an answer, so a page in
+a web browser cannot use the port.
+
+`osmo-ctl` sends the secret itself. It reads the file in the directory of the sockets, or the file
+that the environment variable `OSMO_CONTROL_SECRET` names: for a program on another computer
+behind a tunnel, copy the file (keep mode 0600) and name the copy there. A web interface or another
+tool that runs as the same user reads the file the same way, or it uses the Unix socket, which
+asks for no secret.
 
 ## Addresses
 
@@ -224,7 +246,7 @@ if given, comes back in the answer.
 
 | `op` | members | answer |
 |---|---|---|
-| `hello` | | `program`, `version`, `protocol`, `pid`, `components` |
+| `hello` | over TCP `secret` | `program`, `version`, `protocol`, `pid`, `components` |
 | `list` | `addr` (optional) | `components`: settings, status, actions and events with type, unit, range, help |
 | `get` | `addr` (optional) | `value` of one, or `values` by address |
 | `set` | `addr` and `value`; or the `addr` of a component and `values` by name | the value now in use, `applied`: `live` or `reinit`, `notice` if it was limited |
@@ -267,7 +289,8 @@ frames older than `begun` less the size of the ring are no longer valid.
 The program does nothing for a stream that nobody holds. A client holds it until `unstream` or until
 it disconnects; the event `ended` tells it that the component is gone. A client may hold 8 streams.
 
-Over TCP the samples follow the answer. A stream takes a connection of its own there: from the answer
+Over TCP the samples follow the answer. A stream takes a connection of its own there (it begins with
+`hello` and the secret like every TCP connection): from the answer
 on it has only chunks and takes no more requests; the client closes it when it has enough. A chunk
 begins with 16 bytes: the number of its first frame (64 bits), its frames (32 bits)
 and the bytes that follow (32 bits); then come the frames. All have the byte order of the computer the program

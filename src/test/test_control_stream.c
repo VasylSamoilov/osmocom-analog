@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
@@ -237,7 +238,10 @@ static void test_backlog(void)
 /* what a page in a browser sends, with a request as its body */
 #define HTTP_POST "POST / HTTP/1.1\r\nHost: 127.0.0.1:47113\r\nContent-Type: text/plain\r\nContent-Length: 15\r\n\r\n{\"op\":\"hello\"}\n"
 
-static int connect_tcp(void)
+static char secret[CONTROL_SECRET_LEN + 1];
+
+/* A connection that has not sent the secret */
+static int connect_bare(void)
 {
 	struct sockaddr_in a = { .sin_family = AF_INET, .sin_port = htons(47113) };
 	int client = socket(AF_INET, SOCK_STREAM, 0);
@@ -247,6 +251,36 @@ static int connect_tcp(void)
 		check(0, "connect");
 	fcntl(client, F_SETFL, O_NONBLOCK);
 	poll_program(2);
+	return client;
+}
+
+static void send_hello(int client, const char *with)
+{
+	char text[200];
+	int len = snprintf(text, sizeof(text), "{\"op\":\"hello\",\"secret\":\"%s\"}\n", with);
+
+	if (send(client, text, len, 0) != len)
+		check(0, "request sent");
+}
+
+static int connect_tcp(void)
+{
+	int client = connect_bare(), passes;
+	char answer[500];
+	size_t len = 0;
+	ssize_t n;
+
+	send_hello(client, secret);
+	for (passes = 0; passes < 200 && !memchr(answer, '\n', len); passes++) {
+		poll_program(1);
+		n = recv(client, answer + len, sizeof(answer) - len, 0);
+		if (n > 0)
+			len += n;
+		else
+			usleep(500);
+	}
+	if (len < 10 || memcmp(answer, "{\"ok\":true", 10))
+		check(0, "the secret is taken");
 	return client;
 }
 
@@ -279,6 +313,17 @@ static int take(int client, size_t *len)
 		poll_program(1);
 	}
 	return 0;
+}
+
+/* The answer to a first request that is not admitted: the error, then the end of the connection */
+static int refused(int client)
+{
+	size_t len = 0;
+	int closed = take(client, &len);
+
+	got[len] = '\0';
+	close(client);
+	return closed == 1 && strstr(got, "EACCES") && !strstr(got, "\"ok\":true");
 }
 
 /* The chunks in got from at on. The frames, -1: a wrong one; first: the number of the first frame, gaps: frames missing between chunks */
@@ -317,15 +362,55 @@ static long read_chunks(size_t at, size_t len, uint64_t *first, uint64_t *gaps)
 
 static void test_tcp(void)
 {
+	char dir[] = "control-stream-test-XXXXXX", cwd[200], full[256], file[400], sub[300], again[CONTROL_SECRET_LEN + 1] = "";
 	uint64_t first = 0, gaps = 0;
 	size_t len = 0, with;
 	int client, slow, fd;
+	struct stat st;
 	char *end;
+	FILE *fp;
 	long n;
 
 	control_stop();
+	if (!mkdtemp(dir) || !getcwd(cwd, sizeof(cwd)))
+		exit(1);
+	snprintf(full, sizeof(full), "%s/%s", cwd, dir);
+	snprintf(sub, sizeof(sub), "%s/osmocom", full);
+	snprintf(file, sizeof(file), "%s/" CONTROL_SECRET_FILE, sub);
+	setenv("XDG_RUNTIME_DIR", full, 1);
 	check(control_start("test", "1", "tcp:127.0.0.1:47113") == 0, "over TCP");
-	client = connect_tcp();
+	fp = fopen(file, "r");
+	check(fp && fread(secret, 1, CONTROL_SECRET_LEN + 1, fp) == CONTROL_SECRET_LEN && strspn(secret, "0123456789abcdef") == CONTROL_SECRET_LEN
+	   && stat(file, &st) == 0 && (st.st_mode & 0777) == 0600, "the secret is in a file only for this user");
+	if (fp)
+		fclose(fp);
+	control_stop();
+	chmod(file, 0640);
+	check(control_start("test", "1", "tcp:127.0.0.1:47113") == -EPERM, "a secret that others can read is not taken");
+	chmod(file, 0600);
+	check(control_start("test", "1", "tcp:127.0.0.1:47113") == 0, "started again");
+	fp = fopen(file, "r");
+	check(fp && fread(again, 1, CONTROL_SECRET_LEN, fp) == CONTROL_SECRET_LEN && !strcmp(again, secret), "the same secret");
+	if (fp)
+		fclose(fp);
+
+	client = connect_bare();
+	request(client, "get", "noise");
+	check(refused(client), "a first request without the secret: refused and closed");
+	client = connect_bare();
+	request(client, "hello", "");
+	request(client, "get", "noise");
+	check(refused(client), "hello without the secret: refused and closed");
+	client = connect_bare();
+	memset(again, '0', CONTROL_SECRET_LEN);
+	send_hello(client, again);
+	request(client, "get", "noise");
+	check(refused(client), "a wrong secret: refused and closed");
+	client = connect_bare();
+	send_hello(client, "0");
+	check(refused(client), "a short secret: refused and closed");
+
+	client = connect_bare();
 	if (send(client, HTTP_POST, sizeof(HTTP_POST) - 1, 0) != sizeof(HTTP_POST) - 1)
 		check(0, "request sent");
 	check(take(client, &len) == 1 && len == 0, "a first line that is no request: closed, nothing answered");
@@ -398,6 +483,9 @@ static void test_tcp(void)
 	usleep(20000);
 	poll_program(3);
 	check(!streams[1].holders && !streams[1].ring.header, "a client that goes");
+	unlink(file);
+	rmdir(sub);
+	rmdir(full);
 }
 
 int main(void)

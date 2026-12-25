@@ -519,6 +519,24 @@ static void test_tool(const char *path)
 	run_tool("no-such-program", "get", 2, "No connection");
 }
 
+/* osmo-ctl over TCP: it sends the secret of the file in the runtime directory */
+static void test_tcp_tool(const char *dir)
+{
+	char path[300];
+
+	setenv("XDG_RUNTIME_DIR", dir, 1);
+	check(control_start("test", "1.0", "tcp:127.0.0.1:47114") == 0, "tcp: started");
+	run_tool("tcp:127.0.0.1:47114", "get sdr/rx.gain", 0, "26\n");
+	setenv("OSMO_CONTROL_SECRET", "/dev/null", 1);
+	run_tool("tcp:127.0.0.1:47114", "get sdr/rx.gain", 2, "No secret");
+	unsetenv("OSMO_CONTROL_SECRET");
+	control_stop();
+	snprintf(path, sizeof(path), "%s/osmocom/" CONTROL_SECRET_FILE, dir);
+	check(unlink(path) == 0, "tcp: the secret was in the runtime directory");
+	snprintf(path, sizeof(path), "%s/osmocom", dir);
+	rmdir(path);
+}
+
 int main(void)
 {
 	char dir[] = "control-test-XXXXXX", cwd[200], full[256], path[300];
@@ -542,6 +560,7 @@ int main(void)
 	test_tool(path);
 	close(fd);
 	control_stop();
+	test_tcp_tool(full);
 	test_names(full);
 	control_remove(&rx);
 	control_remove(&fixed);

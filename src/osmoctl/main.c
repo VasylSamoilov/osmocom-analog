@@ -14,6 +14,7 @@
 #include <sys/un.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include "../libcontrol/control.h"
 #include "../libcontrol/json.h"
 #include "../libcontrol/stream.h"
 
@@ -46,7 +47,9 @@ static void print_help(const char *name)
 	printf("                                        channels of a frame follow each other\n");
 	printf(" raw                                    requests from standard input, answers as sent\n\n");
 	printf("<program> is the name of a socket in $XDG_RUNTIME_DIR/osmocom without .sock, the path\n");
-	printf("of a socket, or tcp:<address>:<port>.\n\n");
+	printf("of a socket, or tcp:<address>:<port>. Over TCP the program asks for its secret: it is\n");
+	printf("read from $XDG_RUNTIME_DIR/osmocom/" CONTROL_SECRET_FILE ", or from the file that the\n");
+	printf("environment variable OSMO_CONTROL_SECRET names.\n\n");
 	printf("Options:\n");
 	printf(" -h --help      This help\n");
 	printf(" -j --json      Print the answers as they were sent\n\n");
@@ -226,6 +229,36 @@ static const char *text_of(const json_node_t *object, const char *key)
 	const json_node_t *n = json_get(object, key);
 
 	return (n && n->text) ? n->text : "";
+}
+
+/* Over TCP the first request carries the secret. 0, or -errno with a message printed */
+static int send_secret(void)
+{
+	const char *file = getenv("OSMO_CONTROL_SECRET");
+	char path[512], secret[CONTROL_SECRET_LEN + 1] = "", request[CONTROL_SECRET_LEN + 40], *answer;
+	FILE *fp;
+	int len;
+
+	if (!file) {
+		runtime_dir(path, sizeof(path) - sizeof(CONTROL_SECRET_FILE) - 1);
+		strcat(path, "/" CONTROL_SECRET_FILE);
+		file = path;
+	}
+	fp = fopen(file, "r");
+	len = fp ? (int)fread(secret, 1, CONTROL_SECRET_LEN, fp) : 0;
+	if (fp)
+		fclose(fp);
+	if (len != CONTROL_SECRET_LEN || strspn(secret, "0123456789abcdef") != CONTROL_SECRET_LEN) {
+		fprintf(stderr, "No secret of the program in %s (OSMO_CONTROL_SECRET names another file).\n", file);
+		return -EACCES;
+	}
+	len = snprintf(request, sizeof(request), "{\"op\":\"hello\",\"secret\":\"%s\"}\n", secret);
+	if (send_text(request, len) < 0 || !(answer = next_line()) || read_json(answer) < 0
+	 || strcmp(text_of(nodes, "ok"), "true")) {
+		fprintf(stderr, "The program does not take the secret of %s.\n", file);
+		return -EACCES;
+	}
+	return 0;
 }
 
 static void print_item(const char *path, const json_node_t *n, int setting)
@@ -686,7 +719,9 @@ int main(int argc, char *argv[])
 		fprintf(stderr, "No connection to %s: %s\n", argv[0], strerror(-rc));
 		return 2;
 	}
-	if (!strcmp(command, "raw")) {
+	if (!strncmp(argv[0], "tcp:", 4) && send_secret() < 0) {
+		rc = 2;
+	} else if (!strcmp(command, "raw")) {
 		rc = run_raw();
 	} else if (send_text(out.text, out.len) < 0 || !(answer = next_message())) {
 		rc = 2;
