@@ -49,4 +49,6 @@ details > summary { cursor: pointer; padding: 4px 0; font-weight: 600; }
 .meter { height: 8px; border: 1px solid var(--line); background: var(--bg); }
 .meter > div { height: 100%; width: 0; background: var(--good); }
 label.wide { flex: 1 1 100%; }
+table.facts { width: auto; }
+table.facts th { padding-right: 24px; }
 div.limits { min-width: 260px; }
