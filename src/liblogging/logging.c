@@ -20,6 +20,9 @@
 #include <sys/ioctl.h>
 #include <math.h>
 #include <errno.h>
+#include <string.h>
+#include <sys/time.h>
+#include <osmocom/core/timer.h>
 #include <osmocom/core/utils.h>
 #include <osmocom/core/application.h>
 #include "logging.h"
@@ -195,10 +198,43 @@ void logging_print_help(void)
 	printf("        (default = '%d')\n", log_level_number(loglevel));
 	printf("        Verbose level+category: level followed by one or more categories\n");
 	printf("        -> If no category is specified, all categories are selected\n");
-	printf(" -v --verbose date\n");
-	printf("        Show date with debug output\n");
-	printf(" -v --verbose date-ms\n");
-	printf("        Show date with millisecond precision (for timing analysis)\n");
+	printf(" -v --verbose time\n");
+	printf("        Each line starts with its time: seconds since 1970 (UTC)\n");
+	printf(" -v --verbose time-ms\n");
+	printf("        The same to the millisecond (for timing analysis)\n");
+}
+
+static void (*plain_output)(struct log_target *target, unsigned int level, const char *string);
+static int stamp_ms;		/* the time of a line with ms */
+static int line_open;		/* the last text given had no line end */
+
+/* A line of the log with its time before it: seconds since 1970 (UTC) */
+static void stamped_output(struct log_target *target, unsigned int level, const char *string)
+{
+	size_t len = strlen(string);
+	char text[len + 32];
+	struct timeval tv;
+	int n = 0;
+
+	if (!line_open) {
+		osmo_gettimeofday(&tv, NULL);
+		if (stamp_ms)
+			n = snprintf(text, 32, "%lld.%03d ", (long long)tv.tv_sec, (int)(tv.tv_usec / 1000));
+		else
+			n = snprintf(text, 32, "%lld ", (long long)tv.tv_sec);
+	}
+	memcpy(text + n, string, len + 1);
+	line_open = len && string[len - 1] != '\n';
+	plain_output(target, level, text);
+}
+
+static void stamp_lines(int ms)
+{
+	stamp_ms = ms;
+	if (!plain_output) {
+		plain_output = osmo_stderr_target->output;
+		osmo_stderr_target->output = stamped_output;
+	}
 }
 
 static void list_cat(void)
@@ -235,13 +271,13 @@ int parse_logging_opt(const char *optarg)
 		return 1;
 	}
 
-	if (!strcasecmp(optarg, "date")) {
-		log_set_print_timestamp(osmo_stderr_target, 1);
+	if (!strcasecmp(optarg, "time")) {
+		stamp_lines(0);
 		return 0;
 	}
 
-	if (!strcasecmp(optarg, "date-ms")) {
-		log_set_print_extended_timestamp(osmo_stderr_target, 1);
+	if (!strcasecmp(optarg, "time-ms")) {
+		stamp_lines(1);
 		return 0;
 	}
 

@@ -4,7 +4,11 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <errno.h>
+#include <time.h>
+#include <math.h>
 #include "../liboptions/options.h"
+#include "../liblogging/logging.h"
 
 static int fails;
 static char got[256];
@@ -39,6 +43,35 @@ static void check(const char *line, int rc_expected, const char *expected)
 	printf("%s  [%s] -> %d [%s]\n", ok ? "ok  " : "FAIL", line, rc, got);
 }
 
+/* the time before a log line: seconds since 1970, with ms or without */
+static void check_log_time(const char *option, int ms)
+{
+	const char *name = "test_options.log";
+	char line[512] = "", *end;
+	double at;
+	FILE *fp;
+	int ok;
+
+	ok = parse_logging_opt(option) == 0 && freopen(name, "w", stderr) != NULL;
+	LOGP(DOPTIONS, LOGL_ERROR, "a line\n");
+	LOGP(DOPTIONS, LOGL_ERROR, "its ");
+	LOGPC(DOPTIONS, LOGL_ERROR, "end\n");
+	fflush(stderr);
+	fp = fopen(name, "r");
+	if (!fp || !fgets(line, sizeof(line), fp))
+		ok = 0;
+	at = strtod(line, &end);
+	ok = ok && end > line && *end == ' ' && fabs(at - (double)time(NULL)) < 5.0 && strstr(end, "a line");
+	ok = ok && ((ms) ? end - line > 4 && end[-4] == '.' : !memchr(line, '.', end - line));
+	ok = ok && fp && fgets(line, sizeof(line), fp) && strtod(line, &end) > 1.0e9 && strstr(end, "its ") && strstr(end, "end");
+	if (fp)
+		fclose(fp);
+	unlink(name);
+	if (!ok)
+		fails++;
+	printf("%s  -v %s: a log line starts with its time, seconds since 1970%s\n", ok ? "ok  " : "FAIL", option, ms ? " to the ms" : "");
+}
+
 int main(void)
 {
 	option_add('n', "name", 1);
@@ -55,6 +88,15 @@ int main(void)
 	check("# \303\226l", 1, "");
 	check("\303\226l 1", -22, "");
 	check("name two words", -22, "");
+
+	logging_init();
+	check_log_time("time", 0);
+	check_log_time("time-ms", 1);
+	if (parse_logging_opt("date") != -EINVAL || parse_logging_opt("date-ms") != -EINVAL) {
+		fails++;
+		printf("FAIL  -v date and -v date-ms are no options\n");
+	} else
+		printf("ok    -v date and -v date-ms are no options\n");
 
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
