@@ -2030,6 +2030,654 @@ static void uecp_handle_request(rds_server_t *srv, const uint8_t *data, int len)
 	uecp_send_mec_response(srv, req_mec, resp, rlen);
 }
 
+/* message element: Programme Identification */
+static void uecp_mec_pi(rds_server_t *srv, uint8_t mec, uint8_t psn, int is_eon, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 4) {
+		uint16_t pi = ((uint16_t)data[2] << 8) | data[3];
+		if (is_eon) {
+			rds_eon_entry_t *eon = rds_enc_eon_ensure(enc, pi);
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON PI=0x%04X%s\n",
+			     name, mec, psn, pi, eon ? "" : " (FAILED)");
+		} else {
+			rds_enc_set_pi(enc, pi);
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): PI=0x%04X\n", name, mec, pi);
+		}
+	}
+}
+
+/* message element: Programme Service name */
+static void uecp_mec_ps(rds_server_t *srv, uint8_t mec, uint8_t psn, int is_eon, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 10) {
+		char ps[9];
+		memcpy(ps, data + 2, 8);
+		ps[8] = '\0';
+		if (is_eon) {
+			/* Need PI to find EON entry — get from eon_tx by PSN index */
+			const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
+			if (eon) {
+				char utf8[33];
+
+				rds_text_to_display((const uint8_t *)ps, 8, utf8, sizeof(utf8));
+				rds_enc_eon_set_ps(enc, eon->pi, utf8);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON PS=\"%s\" (PI=0x%04X)\n",
+				     name, mec, psn, ps, eon->pi);
+			} else {
+				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
+				     name, mec, psn, psn - 2);
+			}
+		} else {
+			rds_enc_set_ps(enc, ps);
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\"\n", name, mec, ps);
+		}
+	}
+}
+
+/* message element: TP/TA flags */
+static void uecp_mec_tp_ta(rds_server_t *srv, uint8_t mec, uint8_t psn, int is_eon, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 3) {
+		int ta = data[2] & 0x01;
+		int tp = (data[2] >> 1) & 0x01;
+		if (is_eon) {
+			const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
+			if (eon) {
+				rds_enc_eon_set_tp(enc, eon->pi, tp);
+				rds_enc_eon_set_ta(enc, eon->pi, ta);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON TP=%d TA=%d (PI=0x%04X)\n",
+				     name, mec, psn, tp, ta, eon->pi);
+			} else {
+				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
+				     name, mec, psn, psn - 2);
+			}
+		} else {
+			rds_enc_set_tp(enc, tp);
+			rds_enc_set_ta(enc, ta);
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): TP=%d TA=%d (%s)\n",
+			     name, mec, tp, ta, rds_get_tp_ta_description(tp, ta));
+		}
+	}
+}
+
+/* message element: DI + Dynamic PTY Indicator */
+static void uecp_mec_di_ptyi(rds_server_t *srv, uint8_t mec, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 3) {
+		int stereo = data[2] & 0x01;
+		int artificial = (data[2] >> 1) & 0x01;
+		int compressed = (data[2] >> 2) & 0x01;
+		int dynamic_pty = (data[2] >> 3) & 0x01;
+		rds_enc_set_di(enc, stereo, artificial, compressed, dynamic_pty);
+		LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): stereo=%d art=%d comp=%d dpty=%d\n",
+		     name, mec, stereo, artificial, compressed, dynamic_pty);
+	}
+}
+
+/* message element: Programme Type */
+static void uecp_mec_pty(rds_server_t *srv, uint8_t mec, uint8_t psn, int is_eon, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 3) {
+		uint8_t pty = data[2] & 0x1F;
+		if (is_eon) {
+			const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
+			if (eon) {
+				rds_enc_eon_set_pty(enc, eon->pi, pty);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON PTY=%d (PI=0x%04X)\n",
+				     name, mec, psn, pty, eon->pi);
+			} else {
+				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
+				     name, mec, psn, psn - 2);
+			}
+		} else {
+			rds_enc_set_pty(enc, pty);
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): PTY=%d (%s)\n",
+			     name, mec, pty,
+			     rds_get_pty_name(pty, RDS_IS_RBDS(enc->ecc)));
+		}
+	}
+}
+
+/* message element: RadioText */
+static void uecp_mec_rt(rds_server_t *srv, uint8_t mec, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 4) {
+		int mel = data[2];
+		int text_len = mel - 1;
+		if (text_len > 0 && text_len <= 64 && len >= 4 + text_len) {
+			char rt[65];
+			uint8_t config = data[3];
+			/* IEC 62106-10 A.2.8: config byte bit 0 = A/B flag control
+			 *   0 = do not toggle A/B flag
+			 *   1 = toggle A/B flag
+			 * rds_enc_set_rt() always toggles A/B.
+			 * If bit 0 = 0, we need to preserve the current A/B flag. */
+			uint8_t ab_toggle = config & 0x01;
+			uint8_t saved_ab = rds_enc_get_rt_ab(enc);
+			memcpy(rt, data + 4, text_len);
+			rt[text_len] = '\0';
+			rds_enc_set_rt(enc, rt);	/* (from segment 0) */
+			if (!ab_toggle) {
+				/* Restore A/B flag — UECP source doesn't want toggle */
+				rds_enc_set_rt_ab(enc, saved_ab);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\" (A/B not toggled, flag=%c)\n",
+				     name, mec, rt, saved_ab ? 'B' : 'A');
+			} else {
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\" (A/B toggled %c->%c)\n",
+				     name, mec, rt, saved_ab ? 'B' : 'A', rds_enc_get_rt_ab(enc) ? 'B' : 'A');
+			}
+		}
+	}
+}
+
+/* message element: ECC and slow label settings */
+static void uecp_mec_ecc(rds_server_t *srv, uint8_t mec, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 2) {
+		uint8_t variant = (data[1] >> 4) & 0x07;
+		const char *vname = slc_variant_names[variant];
+		switch (variant) {
+		case RDS_1A_VARIANT_ECC:
+			if (len >= 3) {
+				rds_enc_set_ecc(enc, data[2]);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): ECC=0x%02X\n",
+				     name, mec, variant, vname, data[2]);
+			}
+			break;
+		case RDS_1A_VARIANT_TMC_ID:
+			if (len >= 4) {
+				uint16_t tmc = ((uint16_t)(data[2] & 0x0F) << 8) | data[3];
+				rds_enc_set_tmc_id(enc, tmc);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): TMC=0x%03X\n",
+				     name, mec, variant, vname, tmc);
+			}
+			break;
+		case RDS_1A_VARIANT_LANGUAGE:
+			if (len >= 3) {
+				rds_enc_set_language(enc, data[2]);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): LIC=%d\n",
+				     name, mec, variant, vname, data[2]);
+			}
+			break;
+		case RDS_1A_VARIANT_BCAST:
+			if (len >= 4) {
+				uint16_t bc = ((uint16_t)(data[2] & 0x0F) << 8) | data[3];
+				rds_enc_set_slc_broadcaster(enc, bc);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): Bcast=0x%03X\n",
+				     name, mec, variant, vname, bc);
+			}
+			break;
+		case RDS_1A_VARIANT_EWS:
+			if (len >= 4) {
+				uint16_t ews = ((uint16_t)(data[2] & 0x0F) << 8) | data[3];
+				rds_enc_set_ews_channel(enc, ews);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): EWS=%d\n",
+				     name, mec, variant, vname, ews);
+			}
+			break;
+		default:
+			LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) variant=%d (%s): unsupported\n",
+			     name, mec, variant, vname);
+			break;
+		}
+	}
+}
+
+/* message element: PSN enable/disable */
+static void uecp_mec_psn_enable(uint8_t mec, const uint8_t *data, int len)
+{
+	const char *name = uecp_mec_name(mec);
+
+	/* PSN enable/disable - we only have a single programme service,
+	 * so just acknowledge and log */
+	if (len >= 2) {
+		int mel_val = data[1];
+		int n_pairs = mel_val / 2;
+		LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): %d PSN entries (single-service encoder, ignored)\n",
+		     name, mec, n_pairs);
+	}
+}
+
+/* message element: Group variant code sequence (data-stream 0) */
+static void uecp_mec_group_variant(uint8_t mec, const uint8_t *data, int len)
+{
+	const char *name = uecp_mec_name(mec);
+
+	/* Group variant code sequence - log */
+	if (len >= 3) {
+		int mel_val = data[1];
+		uint8_t group_type = data[2];
+		LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): group=%d%c, %d variants (scheduler handles)\n",
+		     name, mec, (group_type >> 1) & 0x0F, (group_type & 0x01) ? 'B' : 'A',
+		     mel_val - 1);
+	}
+}
+
+/* message element: EON-TA control */
+static void uecp_mec_eon_ta_ctrl(rds_server_t *srv, uint8_t mec, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	/* other groups between two 14B; their number at the start (upper) and end (lower) of TA */
+	if (len >= 2) {
+		if (rds_enc_eon_set_ta_burst(enc, data[1] >> 4, data[1] & 0x0F, data[0]) < 0)
+			LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X): gap %d is out of range\n", name, mec, data[0]);
+		else
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): gap %d, %d groups at TA on, %d at TA off\n",
+			     name, mec, data[0], data[1] >> 4, data[1] & 0x0F);
+	}
+}
+
+/* message element: EON enable/disable */
+static void uecp_mec_eon_enable(rds_server_t *srv, uint8_t mec, uint8_t psn, int is_eon, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	/* EON elements enable/disable */
+	if (len >= 3) {
+		uint8_t flags = data[2];
+		if (is_eon) {
+			const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
+			if (eon) {
+				rds_enc_eon_set_enable_flags(enc, eon->pi, flags);
+				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON flags=0x%02X "
+				     "(PS=%d AF=%d Link=%d PTY=%d PIN=%d Bcast=%d TA=%d) PI=0x%04X\n",
+				     name, mec, psn, flags,
+				     !!(flags & RDS_EON_FLAG_PS), !!(flags & RDS_EON_FLAG_AF),
+				     !!(flags & RDS_EON_FLAG_LINK), !!(flags & RDS_EON_FLAG_PTY),
+				     !!(flags & RDS_EON_FLAG_PIN), !!(flags & RDS_EON_FLAG_BCAST),
+				     !!(flags & RDS_EON_FLAG_TA), eon->pi);
+			} else {
+				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
+				     name, mec, psn, psn - 2);
+			}
+		} else {
+			/* Main PSN: enable/disable EON globally */
+			rds_enc_eon_set_enabled(enc, flags != 0);
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): flags=0x%02X %s "
+			     "(PS=%d AF=%d Link=%d PTY=%d PIN=%d Bcast=%d TA=%d)\n",
+			     name, mec, flags, rds_enc_eon_get_enabled(enc) ? "enabled" : "disabled",
+			     !!(flags & RDS_EON_FLAG_PS), !!(flags & RDS_EON_FLAG_AF),
+			     !!(flags & RDS_EON_FLAG_LINK), !!(flags & RDS_EON_FLAG_PTY),
+			     !!(flags & RDS_EON_FLAG_PIN), !!(flags & RDS_EON_FLAG_BCAST),
+			     !!(flags & RDS_EON_FLAG_TA));
+		}
+	}
+}
+
+/* message element: Site address */
+static void uecp_mec_site_addr(rds_server_t *srv, uint8_t mec, const uint8_t *data, int len)
+{
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 3) {
+		uint8_t ctrl = data[0] & 0x03;
+		uint16_t addr = ((uint16_t)(data[1] & 0x03) << 8) | data[2];
+		if (ctrl == UECP_ADDR_CTRL_ADD) {
+			srv->site_addr = addr;
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): add 0x%03X\n", name, mec, addr);
+		} else if (ctrl == UECP_ADDR_CTRL_REMOVE) {
+			if (srv->site_addr == addr)
+				srv->site_addr = UECP_ADDR_GLOBAL;
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): remove 0x%03X\n", name, mec, addr);
+		} else if (ctrl == UECP_ADDR_CTRL_CLEAR) {
+			srv->site_addr = UECP_ADDR_GLOBAL;
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): clear all\n", name, mec);
+		}
+	}
+}
+
+/* message element: Encoder address */
+static void uecp_mec_enc_addr(rds_server_t *srv, uint8_t mec, const uint8_t *data, int len)
+{
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 2) {
+		uint8_t ctrl = data[0] & 0x03;
+		uint8_t addr = data[1] & UECP_ENC_ADDR_MASK;
+		if (ctrl == UECP_ADDR_CTRL_ADD) {
+			srv->enc_addr = addr;
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): add 0x%02X\n", name, mec, addr);
+		} else if (ctrl == UECP_ADDR_CTRL_REMOVE) {
+			if (srv->enc_addr == addr)
+				srv->enc_addr = UECP_ADDR_GLOBAL;
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): remove 0x%02X\n", name, mec, addr);
+		} else if (ctrl == UECP_ADDR_CTRL_CLEAR) {
+			srv->enc_addr = UECP_ADDR_GLOBAL;
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): clear all\n", name, mec);
+		}
+	}
+}
+
+/* message element: Free format data group (data-stream 0) */
+static void uecp_mec_free_format(rds_server_t *srv, uint8_t mec, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 6) {
+		/* IEC 62106-10 A.2.13: group_type(1) + config/b2_low(1) + block3(2) + block4(2)
+		 * group_type: bits 4-1 = group number, bit 0 = version (A/B)
+		 * config: bits 6-5 = buffer mode (00=once, 10=cyclic, 11=clear), bits 4-0 = block2 low 5 bits */
+		uint8_t gt = data[0];
+		uint8_t cfg = data[1];
+		int group_num = (gt >> 1) & 0x0F;
+		int group_ver = gt & 0x01;
+		int buf_mode = (cfg >> 5) & 0x03;
+		uint8_t b2_low = cfg & 0x1F;
+		uint16_t b3 = ((uint16_t)data[2] << 8) | data[3];
+		uint16_t b4 = ((uint16_t)data[4] << 8) | data[5];
+
+		/* Reconstruct full group and feed to decoder for human-readable logging.
+		 * Block A = PI, Block B = group_type(4) | B0(1) | TP(1) | PTY(5) | b2_low(5) */
+		uint16_t pi = rds_enc_get_pi(enc);
+		uint8_t tp = rds_enc_get_tp(enc);
+		uint8_t pty = rds_enc_get_pty(enc);
+		uint16_t b2 = ((uint16_t)group_num << 12) | ((uint16_t)group_ver << 11) |
+			      ((uint16_t)tp << 10) | ((uint16_t)pty << 5) | b2_low;
+
+		LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): group=%d%c %s\n",
+		     name, mec, group_num, group_ver ? 'B' : 'A',
+		     buf_mode == 0 ? "once" : buf_mode == 2 ? "cyclic" : buf_mode == 3 ? "clear" : "rsvd");
+
+		/* Lazy-allocate UECP group decoder */
+		if (!srv->uecp_decoder) {
+			srv->uecp_decoder = calloc(1, sizeof(rds_decoder_t));
+			srv->uecp_app = calloc(1, sizeof(rds_rx_app_t));
+			if (srv->uecp_decoder && srv->uecp_app) {
+				rds_decoder_init_groups(srv->uecp_decoder, 0, 1, 0);
+				rds_rx_app_init(srv->uecp_app);
+				rds_rx_app_attach(srv->uecp_app, srv->uecp_decoder);
+			}
+		}
+		if (srv->uecp_decoder) {
+			uint16_t blocks[4] = { pi, b2, b3, b4 };
+			uint8_t status[4] = { RDS_STATUS_VALID, RDS_STATUS_VALID,
+					      RDS_STATUS_VALID, RDS_STATUS_VALID };
+			rds_decoder_feed_group(srv->uecp_decoder, blocks, status);
+		}
+	}
+}
+
+/* message element: Real time clock for CT */
+static void uecp_mec_rtc(rds_server_t *srv, uint8_t mec, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 8) {
+		uint8_t year = data[0];
+		uint8_t month = data[1];
+		uint8_t day = data[2];
+		uint8_t hour = data[3];
+		uint8_t minute = data[4];
+		uint8_t second = data[5];
+		uint8_t centisec = data[6];
+		uint8_t lto = data[7];
+
+		/* Update local_offset from LTO byte */
+		if (lto != 0xFF) {
+			int8_t offset = (int8_t)(lto & 0x1F);
+			if (lto & 0x20)
+				offset = -offset;
+			rds_enc_set_ct_local_offset(enc, offset);
+		}
+
+		/* Compute correction: delta between received UTC and system time */
+		struct tm tm_rx = {0};
+		tm_rx.tm_year = 2000 + year - 1900;
+		tm_rx.tm_mon = month - 1;
+		tm_rx.tm_mday = day;
+		tm_rx.tm_hour = hour;
+		tm_rx.tm_min = minute;
+		tm_rx.tm_sec = second;
+		tm_rx.tm_isdst = -1;
+#if defined(__GLIBC__) || defined(__linux__)
+		time_t rx_utc = timegm(&tm_rx);
+#else
+		char *old_tz = getenv("TZ");
+		setenv("TZ", "UTC", 1);
+		tzset();
+		time_t rx_utc = mktime(&tm_rx);
+		if (old_tz) setenv("TZ", old_tz, 1);
+		else unsetenv("TZ");
+		tzset();
+#endif
+		time_t sys_now = get_time_t();
+		time_t correction = rx_utc - sys_now;
+		rds_enc_set_ct_correction(enc, correction);
+
+		LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): 20%02d-%02d-%02d %02d:%02d:%02d.%02d UTC, "
+		     "LTO=%s%d.%dh, correction=%ld s\n",
+		     name, mec, year, month, day, hour, minute, second, centisec,
+		     (rds_enc_get_ct_local_offset(enc) < 0) ? "-" : "+",
+		     abs(rds_enc_get_ct_local_offset(enc)) / 2, (abs(rds_enc_get_ct_local_offset(enc)) % 2) * 5,
+		     (long)correction);
+	}
+}
+
+/* message element: Alternative Frequencies */
+static void uecp_mec_af(rds_server_t *srv, uint8_t mec, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (len >= 5) {
+		/* DSN(1) + PSN(1) + MEL(1) + start_loc(2) + AF data
+		 * AF data is the on-air code sequence: either Method A
+		 * (individual codes) or Method B (count+tuning+pairs per list).
+		 * Method B: count = 1 + 2*N (always odd, ≥3), pairs contain
+		 * tuning freq with ascending=same, descending=regional. */
+		int af_mel = data[2];
+		int af_data_len = af_mel - 2; /* subtract start_loc(2) */
+		uint16_t af_offset = ((uint16_t)data[3] << 8) | data[4];
+		if (af_data_len > 0 && len >= 5 + af_data_len) {
+			const uint8_t *af = data + 5;
+			int i = 0;
+
+			/* Detect Method B: first byte is count code with odd
+			 * count ≥ 3, second byte is valid VHF tuning code,
+			 * and pairs reference the tuning frequency */
+			int is_method_b = 0;
+			if (af_data_len >= 4 && af[0] >= RDS_AF_COUNT_MIN &&
+			    af[0] <= RDS_AF_COUNT_MAX) {
+				int cnt = af[0] - RDS_AF_NO_AF;
+				uint8_t tuning = af[1];
+				/* Method B: odd count ≥ 3, valid tuning code,
+				 * and first pair references tuning */
+				if (cnt >= 3 && (cnt & 1) && tuning >= 1 &&
+				    tuning <= 204 && af_data_len >= 4 &&
+				    (af[2] == tuning || af[3] == tuning))
+					is_method_b = 1;
+			}
+
+			if (is_method_b) {
+				/* Method B: parse [count, tuning, pairs...] lists */
+				rds_enc_af_clear(enc);
+				int list_num = 0;
+
+				while (i < af_data_len) {
+					uint8_t code = af[i];
+
+					/* Terminator */
+					if (code == RDS_AF_NOT_USED)
+						break;
+
+					/* Expect count code */
+					if (code < RDS_AF_COUNT_MIN || code > RDS_AF_COUNT_MAX) {
+						i++;
+						continue;
+					}
+
+					int cnt = code - RDS_AF_NO_AF;
+					int n_pairs = (cnt - 1) / 2;
+					i++; /* skip count */
+
+					if (i >= af_data_len)
+						break;
+
+					uint8_t tuning_code = af[i++];
+					uint16_t tuning_freq = tuning_code + RDS_AF_FM_BASE;
+
+					uint16_t af_freqs[RDS_AF_METHOD_B_MAX_AFS];
+					uint8_t af_regional[RDS_AF_METHOD_B_MAX_AFS];
+					int af_count = 0;
+
+					for (int p = 0; p < n_pairs && i + 1 < af_data_len; p++) {
+						uint8_t f1 = af[i++];
+						uint8_t f2 = af[i++];
+
+						/* Skip filler pairs */
+						if (f1 == RDS_AF_FILLER || f2 == RDS_AF_FILLER)
+							continue;
+
+						/* Identify which is the AF (not tuning) */
+						uint8_t af_code;
+						if (f1 == tuning_code)
+							af_code = f2;
+						else if (f2 == tuning_code)
+							af_code = f1;
+						else {
+							/* Neither is tuning — take the non-tuning one */
+							af_code = (f1 != tuning_code) ? f1 : f2;
+						}
+
+						if (af_code < 1 || af_code > 204)
+							continue;
+
+						if (af_count < RDS_AF_METHOD_B_MAX_AFS) {
+							af_freqs[af_count] = af_code + RDS_AF_FM_BASE;
+							/* Descending (F1 > F2) = regional */
+							af_regional[af_count] = (f1 > f2) ? 1 : 0;
+							af_count++;
+						}
+					}
+
+					if (af_count > 0) {
+						rds_enc_af_method_b_add_list(enc, tuning_freq,
+							af_freqs, af_regional, af_count);
+						LOGP(DRADIO, LOGL_INFO,
+						     "UECP: Set %s (0x%02X): Method B list[%d] tuning=%.1f, %d AFs\n",
+						     name, mec, list_num,
+						     tuning_freq / 10.0, af_count);
+						list_num++;
+					}
+				}
+
+				if (list_num == 0) {
+					LOGP(DRADIO, LOGL_INFO,
+					     "UECP: Set %s (0x%02X): cleared (no valid Method B lists)\n",
+					     name, mec);
+				}
+			} else {
+				/* Method A: individual AF codes */
+				char af_str[256];
+				int pos = 0;
+				int freq_count = 0;
+				int skip_next = 0;
+
+				for (i = 0; i < af_data_len; i++) {
+					uint8_t code = af[i];
+
+					if (skip_next) {
+						skip_next = 0;
+						continue;
+					}
+					if (code == RDS_AF_LF_MF_FOLLOWS) {
+						skip_next = 1;
+						continue;
+					}
+					if (code >= RDS_AF_COUNT_MIN || code == RDS_AF_FILLER ||
+					    code == RDS_AF_NOT_USED)
+						continue;
+
+					int freq_tenths = code + RDS_AF_FM_BASE;
+					int n = snprintf(af_str + pos, sizeof(af_str) - pos,
+							 "%s%d.%d", freq_count ? "," : "",
+							 freq_tenths / 10, freq_tenths % 10);
+					if (n < 0 || pos + n >= (int)sizeof(af_str))
+						break;
+					pos += n;
+					freq_count++;
+				}
+				af_str[pos] = '\0';
+
+				if (freq_count > 0) {
+					rds_enc_af_set_method_a(enc, af_str);
+					LOGP(DRADIO, LOGL_INFO,
+					     "UECP: Set %s (0x%02X): Method A, %d freqs at offset %d: %s\n",
+					     name, mec, freq_count, af_offset, af_str);
+				} else {
+					rds_enc_af_set_method_a(enc, NULL);
+					LOGP(DRADIO, LOGL_INFO,
+					     "UECP: Set %s (0x%02X): cleared (no valid AF codes)\n",
+					     name, mec);
+				}
+			}
+		}
+	}
+}
+
+/* message element: EON Alternative Frequencies */
+static void uecp_mec_eon_af(rds_server_t *srv, uint8_t mec, uint8_t psn, int is_eon, const uint8_t *data, int len)
+{
+	rds_encoder_t *enc = srv->encoder;
+	const char *name = uecp_mec_name(mec);
+
+	if (is_eon && len >= 5) {
+		int eon_mel = data[2];
+		int eon_data_len = eon_mel - 2;
+		uint16_t eon_offset = ((uint16_t)data[3] << 8) | data[4];
+		const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
+		if (eon && eon_data_len > 0 && len >= 5 + eon_data_len) {
+			/* the AF memory: units of three bytes, ended by 0; offset FFFF appends to it */
+			uint8_t memory[256 + RDS_EON_AF_DATA_MAX] = { 0 };
+			int used = rds_enc_eon_get_af_data(enc, eon, memory, RDS_EON_AF_DATA_MAX);
+
+			if (eon_offset == 0xFFFF)
+				eon_offset = used;
+			if (eon_offset > used) {
+				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: offset %d is behind the end of the data (%d)\n",
+				     name, mec, psn, eon_offset, used);
+				return;
+			}
+			memcpy(memory + eon_offset, data + 5, eon_data_len);
+			rds_enc_eon_set_af_data(enc, eon->pi, memory, sizeof(memory));
+			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: %d EON-AFs, %d mapped, at offset %d (PI=0x%04X)\n",
+			     name, mec, psn, eon->af_count, eon->mapped_af_count, eon_offset, eon->pi);
+		} else if (!eon) {
+			LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
+			     name, mec, psn, psn - 2);
+		}
+	} else if (!is_eon && len >= 5) {
+		LOGP(DRADIO, LOGL_DEBUG, "UECP: Set %s (0x%02X): EON-AF for main programme (ignored)\n",
+		     name, mec);
+	}
+}
+
 /* Process single UECP message element */
 static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 			     const uint8_t *data, int len)
@@ -2069,131 +2717,27 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 
 	switch (mec) {
 	case UECP_MEC_PI:
-		if (len >= 4) {
-			uint16_t pi = ((uint16_t)data[2] << 8) | data[3];
-			if (is_eon) {
-				rds_eon_entry_t *eon = rds_enc_eon_ensure(enc, pi);
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON PI=0x%04X%s\n",
-				     name, mec, psn, pi, eon ? "" : " (FAILED)");
-			} else {
-				rds_enc_set_pi(enc, pi);
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): PI=0x%04X\n", name, mec, pi);
-			}
-		}
+		uecp_mec_pi(srv, mec, psn, is_eon, data, len);
 		break;
 
 	case UECP_MEC_PS:
-		if (len >= 10) {
-			char ps[9];
-			memcpy(ps, data + 2, 8);
-			ps[8] = '\0';
-			if (is_eon) {
-				/* Need PI to find EON entry — get from eon_tx by PSN index */
-				const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
-				if (eon) {
-					char utf8[33];
-
-					rds_text_to_display((const uint8_t *)ps, 8, utf8, sizeof(utf8));
-					rds_enc_eon_set_ps(enc, eon->pi, utf8);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON PS=\"%s\" (PI=0x%04X)\n",
-					     name, mec, psn, ps, eon->pi);
-				} else {
-					LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
-					     name, mec, psn, psn - 2);
-				}
-			} else {
-				rds_enc_set_ps(enc, ps);
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\"\n", name, mec, ps);
-			}
-		}
+		uecp_mec_ps(srv, mec, psn, is_eon, data, len);
 		break;
 
 	case UECP_MEC_TP_TA:
-		if (len >= 3) {
-			int ta = data[2] & 0x01;
-			int tp = (data[2] >> 1) & 0x01;
-			if (is_eon) {
-				const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
-				if (eon) {
-					rds_enc_eon_set_tp(enc, eon->pi, tp);
-					rds_enc_eon_set_ta(enc, eon->pi, ta);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON TP=%d TA=%d (PI=0x%04X)\n",
-					     name, mec, psn, tp, ta, eon->pi);
-				} else {
-					LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
-					     name, mec, psn, psn - 2);
-				}
-			} else {
-				rds_enc_set_tp(enc, tp);
-				rds_enc_set_ta(enc, ta);
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): TP=%d TA=%d (%s)\n",
-				     name, mec, tp, ta, rds_get_tp_ta_description(tp, ta));
-			}
-		}
+		uecp_mec_tp_ta(srv, mec, psn, is_eon, data, len);
 		break;
 
 	case UECP_MEC_DI_PTYI:
-		if (len >= 3) {
-			int stereo = data[2] & 0x01;
-			int artificial = (data[2] >> 1) & 0x01;
-			int compressed = (data[2] >> 2) & 0x01;
-			int dynamic_pty = (data[2] >> 3) & 0x01;
-			rds_enc_set_di(enc, stereo, artificial, compressed, dynamic_pty);
-			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): stereo=%d art=%d comp=%d dpty=%d\n",
-			     name, mec, stereo, artificial, compressed, dynamic_pty);
-		}
+		uecp_mec_di_ptyi(srv, mec, data, len);
 		break;
 
 	case UECP_MEC_PTY:
-		if (len >= 3) {
-			uint8_t pty = data[2] & 0x1F;
-			if (is_eon) {
-				const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
-				if (eon) {
-					rds_enc_eon_set_pty(enc, eon->pi, pty);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON PTY=%d (PI=0x%04X)\n",
-					     name, mec, psn, pty, eon->pi);
-				} else {
-					LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
-					     name, mec, psn, psn - 2);
-				}
-			} else {
-				rds_enc_set_pty(enc, pty);
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): PTY=%d (%s)\n",
-				     name, mec, pty,
-				     rds_get_pty_name(pty, RDS_IS_RBDS(enc->ecc)));
-			}
-		}
+		uecp_mec_pty(srv, mec, psn, is_eon, data, len);
 		break;
 
 	case UECP_MEC_RT:
-		if (len >= 4) {
-			int mel = data[2];
-			int text_len = mel - 1;
-			if (text_len > 0 && text_len <= 64 && len >= 4 + text_len) {
-				char rt[65];
-				uint8_t config = data[3];
-				/* IEC 62106-10 A.2.8: config byte bit 0 = A/B flag control
-				 *   0 = do not toggle A/B flag
-				 *   1 = toggle A/B flag
-				 * rds_enc_set_rt() always toggles A/B.
-				 * If bit 0 = 0, we need to preserve the current A/B flag. */
-				uint8_t ab_toggle = config & 0x01;
-				uint8_t saved_ab = rds_enc_get_rt_ab(enc);
-				memcpy(rt, data + 4, text_len);
-				rt[text_len] = '\0';
-				rds_enc_set_rt(enc, rt);	/* (from segment 0) */
-				if (!ab_toggle) {
-					/* Restore A/B flag — UECP source doesn't want toggle */
-					rds_enc_set_rt_ab(enc, saved_ab);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\" (A/B not toggled, flag=%c)\n",
-					     name, mec, rt, saved_ab ? 'B' : 'A');
-				} else {
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): \"%s\" (A/B toggled %c->%c)\n",
-					     name, mec, rt, saved_ab ? 'B' : 'A', rds_enc_get_rt_ab(enc) ? 'B' : 'A');
-				}
-			}
-		}
+		uecp_mec_rt(srv, mec, data, len);
 		break;
 
 	case UECP_MEC_PTYN:
@@ -2207,54 +2751,7 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 		break;
 
 	case UECP_MEC_ECC:
-		if (len >= 2) {
-			uint8_t variant = (data[1] >> 4) & 0x07;
-			const char *vname = slc_variant_names[variant];
-			switch (variant) {
-			case RDS_1A_VARIANT_ECC:
-				if (len >= 3) {
-					rds_enc_set_ecc(enc, data[2]);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): ECC=0x%02X\n",
-					     name, mec, variant, vname, data[2]);
-				}
-				break;
-			case RDS_1A_VARIANT_TMC_ID:
-				if (len >= 4) {
-					uint16_t tmc = ((uint16_t)(data[2] & 0x0F) << 8) | data[3];
-					rds_enc_set_tmc_id(enc, tmc);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): TMC=0x%03X\n",
-					     name, mec, variant, vname, tmc);
-				}
-				break;
-			case RDS_1A_VARIANT_LANGUAGE:
-				if (len >= 3) {
-					rds_enc_set_language(enc, data[2]);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): LIC=%d\n",
-					     name, mec, variant, vname, data[2]);
-				}
-				break;
-			case RDS_1A_VARIANT_BCAST:
-				if (len >= 4) {
-					uint16_t bc = ((uint16_t)(data[2] & 0x0F) << 8) | data[3];
-					rds_enc_set_slc_broadcaster(enc, bc);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): Bcast=0x%03X\n",
-					     name, mec, variant, vname, bc);
-				}
-				break;
-			case RDS_1A_VARIANT_EWS:
-				if (len >= 4) {
-					uint16_t ews = ((uint16_t)(data[2] & 0x0F) << 8) | data[3];
-					rds_enc_set_ews_channel(enc, ews);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) variant=%d (%s): EWS=%d\n",
-					     name, mec, variant, vname, ews);
-				}
-				break;
-			default:
-				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) variant=%d (%s): unsupported\n",
-				     name, mec, variant, vname);
-				break;
-			}
-		}
+		uecp_mec_ecc(srv, mec, data, len);
 		break;
 
 	case UECP_MEC_REQUEST:
@@ -2291,14 +2788,7 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 		break;
 
 	case UECP_MEC_PSN_ENABLE:
-		/* PSN enable/disable - we only have a single programme service,
-		 * so just acknowledge and log */
-		if (len >= 2) {
-			int mel_val = data[1];
-			int n_pairs = mel_val / 2;
-			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): %d PSN entries (single-service encoder, ignored)\n",
-			     name, mec, n_pairs);
-		}
+		uecp_mec_psn_enable(mec, data, len);
 		break;
 
 	case UECP_MEC_MAKE_PSN_LIST:
@@ -2321,58 +2811,15 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 		break;
 
 	case UECP_MEC_GROUP_VARIANT:
-		/* Group variant code sequence - log */
-		if (len >= 3) {
-			int mel_val = data[1];
-			uint8_t group_type = data[2];
-			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): group=%d%c, %d variants (scheduler handles)\n",
-			     name, mec, (group_type >> 1) & 0x0F, (group_type & 0x01) ? 'B' : 'A',
-			     mel_val - 1);
-		}
+		uecp_mec_group_variant(mec, data, len);
 		break;
 
 	case UECP_MEC_EON_TA_CTRL:
-		/* other groups between two 14B; their number at the start (upper) and end (lower) of TA */
-		if (len >= 2) {
-			if (rds_enc_eon_set_ta_burst(enc, data[1] >> 4, data[1] & 0x0F, data[0]) < 0)
-				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X): gap %d is out of range\n", name, mec, data[0]);
-			else
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): gap %d, %d groups at TA on, %d at TA off\n",
-				     name, mec, data[0], data[1] >> 4, data[1] & 0x0F);
-		}
+		uecp_mec_eon_ta_ctrl(srv, mec, data, len);
 		break;
 
 	case UECP_MEC_EON_ENABLE:
-		/* EON elements enable/disable */
-		if (len >= 3) {
-			uint8_t flags = data[2];
-			if (is_eon) {
-				const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
-				if (eon) {
-					rds_enc_eon_set_enable_flags(enc, eon->pi, flags);
-					LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: EON flags=0x%02X "
-					     "(PS=%d AF=%d Link=%d PTY=%d PIN=%d Bcast=%d TA=%d) PI=0x%04X\n",
-					     name, mec, psn, flags,
-					     !!(flags & RDS_EON_FLAG_PS), !!(flags & RDS_EON_FLAG_AF),
-					     !!(flags & RDS_EON_FLAG_LINK), !!(flags & RDS_EON_FLAG_PTY),
-					     !!(flags & RDS_EON_FLAG_PIN), !!(flags & RDS_EON_FLAG_BCAST),
-					     !!(flags & RDS_EON_FLAG_TA), eon->pi);
-				} else {
-					LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
-					     name, mec, psn, psn - 2);
-				}
-			} else {
-				/* Main PSN: enable/disable EON globally */
-				rds_enc_eon_set_enabled(enc, flags != 0);
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): flags=0x%02X %s "
-				     "(PS=%d AF=%d Link=%d PTY=%d PIN=%d Bcast=%d TA=%d)\n",
-				     name, mec, flags, rds_enc_eon_get_enabled(enc) ? "enabled" : "disabled",
-				     !!(flags & RDS_EON_FLAG_PS), !!(flags & RDS_EON_FLAG_AF),
-				     !!(flags & RDS_EON_FLAG_LINK), !!(flags & RDS_EON_FLAG_PTY),
-				     !!(flags & RDS_EON_FLAG_PIN), !!(flags & RDS_EON_FLAG_BCAST),
-				     !!(flags & RDS_EON_FLAG_TA));
-			}
-		}
+		uecp_mec_eon_enable(srv, mec, psn, is_eon, data, len);
 		break;
 
 	case UECP_MEC_RDS_ONOFF:
@@ -2402,84 +2849,15 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 		break;
 
 	case UECP_MEC_SITE_ADDR:
-		if (len >= 3) {
-			uint8_t ctrl = data[0] & 0x03;
-			uint16_t addr = ((uint16_t)(data[1] & 0x03) << 8) | data[2];
-			if (ctrl == UECP_ADDR_CTRL_ADD) {
-				srv->site_addr = addr;
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): add 0x%03X\n", name, mec, addr);
-			} else if (ctrl == UECP_ADDR_CTRL_REMOVE) {
-				if (srv->site_addr == addr)
-					srv->site_addr = UECP_ADDR_GLOBAL;
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): remove 0x%03X\n", name, mec, addr);
-			} else if (ctrl == UECP_ADDR_CTRL_CLEAR) {
-				srv->site_addr = UECP_ADDR_GLOBAL;
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): clear all\n", name, mec);
-			}
-		}
+		uecp_mec_site_addr(srv, mec, data, len);
 		break;
 
 	case UECP_MEC_ENC_ADDR:
-		if (len >= 2) {
-			uint8_t ctrl = data[0] & 0x03;
-			uint8_t addr = data[1] & UECP_ENC_ADDR_MASK;
-			if (ctrl == UECP_ADDR_CTRL_ADD) {
-				srv->enc_addr = addr;
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): add 0x%02X\n", name, mec, addr);
-			} else if (ctrl == UECP_ADDR_CTRL_REMOVE) {
-				if (srv->enc_addr == addr)
-					srv->enc_addr = UECP_ADDR_GLOBAL;
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): remove 0x%02X\n", name, mec, addr);
-			} else if (ctrl == UECP_ADDR_CTRL_CLEAR) {
-				srv->enc_addr = UECP_ADDR_GLOBAL;
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): clear all\n", name, mec);
-			}
-		}
+		uecp_mec_enc_addr(srv, mec, data, len);
 		break;
 
 	case UECP_MEC_FREE_FORMAT:
-		if (len >= 6) {
-			/* IEC 62106-10 A.2.13: group_type(1) + config/b2_low(1) + block3(2) + block4(2)
-			 * group_type: bits 4-1 = group number, bit 0 = version (A/B)
-			 * config: bits 6-5 = buffer mode (00=once, 10=cyclic, 11=clear), bits 4-0 = block2 low 5 bits */
-			uint8_t gt = data[0];
-			uint8_t cfg = data[1];
-			int group_num = (gt >> 1) & 0x0F;
-			int group_ver = gt & 0x01;
-			int buf_mode = (cfg >> 5) & 0x03;
-			uint8_t b2_low = cfg & 0x1F;
-			uint16_t b3 = ((uint16_t)data[2] << 8) | data[3];
-			uint16_t b4 = ((uint16_t)data[4] << 8) | data[5];
-
-			/* Reconstruct full group and feed to decoder for human-readable logging.
-			 * Block A = PI, Block B = group_type(4) | B0(1) | TP(1) | PTY(5) | b2_low(5) */
-			uint16_t pi = rds_enc_get_pi(enc);
-			uint8_t tp = rds_enc_get_tp(enc);
-			uint8_t pty = rds_enc_get_pty(enc);
-			uint16_t b2 = ((uint16_t)group_num << 12) | ((uint16_t)group_ver << 11) |
-				      ((uint16_t)tp << 10) | ((uint16_t)pty << 5) | b2_low;
-
-			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): group=%d%c %s\n",
-			     name, mec, group_num, group_ver ? 'B' : 'A',
-			     buf_mode == 0 ? "once" : buf_mode == 2 ? "cyclic" : buf_mode == 3 ? "clear" : "rsvd");
-
-			/* Lazy-allocate UECP group decoder */
-			if (!srv->uecp_decoder) {
-				srv->uecp_decoder = calloc(1, sizeof(rds_decoder_t));
-				srv->uecp_app = calloc(1, sizeof(rds_rx_app_t));
-				if (srv->uecp_decoder && srv->uecp_app) {
-					rds_decoder_init_groups(srv->uecp_decoder, 0, 1, 0);
-					rds_rx_app_init(srv->uecp_app);
-					rds_rx_app_attach(srv->uecp_app, srv->uecp_decoder);
-				}
-			}
-			if (srv->uecp_decoder) {
-				uint16_t blocks[4] = { pi, b2, b3, b4 };
-				uint8_t status[4] = { RDS_STATUS_VALID, RDS_STATUS_VALID,
-						      RDS_STATUS_VALID, RDS_STATUS_VALID };
-				rds_decoder_feed_group(srv->uecp_decoder, blocks, status);
-			}
-		}
+		uecp_mec_free_format(srv, mec, data, len);
 		break;
 
 	case UECP_MEC_ACCESS_RIGHT:
@@ -2502,244 +2880,15 @@ static void uecp_process_mec(rds_server_t *srv, uint8_t mec,
 		break;
 
 	case UECP_MEC_RTC:
-		if (len >= 8) {
-			uint8_t year = data[0];
-			uint8_t month = data[1];
-			uint8_t day = data[2];
-			uint8_t hour = data[3];
-			uint8_t minute = data[4];
-			uint8_t second = data[5];
-			uint8_t centisec = data[6];
-			uint8_t lto = data[7];
-
-			/* Update local_offset from LTO byte */
-			if (lto != 0xFF) {
-				int8_t offset = (int8_t)(lto & 0x1F);
-				if (lto & 0x20)
-					offset = -offset;
-				rds_enc_set_ct_local_offset(enc, offset);
-			}
-
-			/* Compute correction: delta between received UTC and system time */
-			struct tm tm_rx = {0};
-			tm_rx.tm_year = 2000 + year - 1900;
-			tm_rx.tm_mon = month - 1;
-			tm_rx.tm_mday = day;
-			tm_rx.tm_hour = hour;
-			tm_rx.tm_min = minute;
-			tm_rx.tm_sec = second;
-			tm_rx.tm_isdst = -1;
-#if defined(__GLIBC__) || defined(__linux__)
-			time_t rx_utc = timegm(&tm_rx);
-#else
-			char *old_tz = getenv("TZ");
-			setenv("TZ", "UTC", 1);
-			tzset();
-			time_t rx_utc = mktime(&tm_rx);
-			if (old_tz) setenv("TZ", old_tz, 1);
-			else unsetenv("TZ");
-			tzset();
-#endif
-			time_t sys_now = get_time_t();
-			time_t correction = rx_utc - sys_now;
-			rds_enc_set_ct_correction(enc, correction);
-
-			LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X): 20%02d-%02d-%02d %02d:%02d:%02d.%02d UTC, "
-			     "LTO=%s%d.%dh, correction=%ld s\n",
-			     name, mec, year, month, day, hour, minute, second, centisec,
-			     (rds_enc_get_ct_local_offset(enc) < 0) ? "-" : "+",
-			     abs(rds_enc_get_ct_local_offset(enc)) / 2, (abs(rds_enc_get_ct_local_offset(enc)) % 2) * 5,
-			     (long)correction);
-		}
+		uecp_mec_rtc(srv, mec, data, len);
 		break;
 
 	case UECP_MEC_AF:
-		if (len >= 5) {
-			/* DSN(1) + PSN(1) + MEL(1) + start_loc(2) + AF data
-			 * AF data is the on-air code sequence: either Method A
-			 * (individual codes) or Method B (count+tuning+pairs per list).
-			 * Method B: count = 1 + 2*N (always odd, ≥3), pairs contain
-			 * tuning freq with ascending=same, descending=regional. */
-			int af_mel = data[2];
-			int af_data_len = af_mel - 2; /* subtract start_loc(2) */
-			uint16_t af_offset = ((uint16_t)data[3] << 8) | data[4];
-			if (af_data_len > 0 && len >= 5 + af_data_len) {
-				const uint8_t *af = data + 5;
-				int i = 0;
-
-				/* Detect Method B: first byte is count code with odd
-				 * count ≥ 3, second byte is valid VHF tuning code,
-				 * and pairs reference the tuning frequency */
-				int is_method_b = 0;
-				if (af_data_len >= 4 && af[0] >= RDS_AF_COUNT_MIN &&
-				    af[0] <= RDS_AF_COUNT_MAX) {
-					int cnt = af[0] - RDS_AF_NO_AF;
-					uint8_t tuning = af[1];
-					/* Method B: odd count ≥ 3, valid tuning code,
-					 * and first pair references tuning */
-					if (cnt >= 3 && (cnt & 1) && tuning >= 1 &&
-					    tuning <= 204 && af_data_len >= 4 &&
-					    (af[2] == tuning || af[3] == tuning))
-						is_method_b = 1;
-				}
-
-				if (is_method_b) {
-					/* Method B: parse [count, tuning, pairs...] lists */
-					rds_enc_af_clear(enc);
-					int list_num = 0;
-
-					while (i < af_data_len) {
-						uint8_t code = af[i];
-
-						/* Terminator */
-						if (code == RDS_AF_NOT_USED)
-							break;
-
-						/* Expect count code */
-						if (code < RDS_AF_COUNT_MIN || code > RDS_AF_COUNT_MAX) {
-							i++;
-							continue;
-						}
-
-						int cnt = code - RDS_AF_NO_AF;
-						int n_pairs = (cnt - 1) / 2;
-						i++; /* skip count */
-
-						if (i >= af_data_len)
-							break;
-
-						uint8_t tuning_code = af[i++];
-						uint16_t tuning_freq = tuning_code + RDS_AF_FM_BASE;
-
-						uint16_t af_freqs[RDS_AF_METHOD_B_MAX_AFS];
-						uint8_t af_regional[RDS_AF_METHOD_B_MAX_AFS];
-						int af_count = 0;
-
-						for (int p = 0; p < n_pairs && i + 1 < af_data_len; p++) {
-							uint8_t f1 = af[i++];
-							uint8_t f2 = af[i++];
-
-							/* Skip filler pairs */
-							if (f1 == RDS_AF_FILLER || f2 == RDS_AF_FILLER)
-								continue;
-
-							/* Identify which is the AF (not tuning) */
-							uint8_t af_code;
-							if (f1 == tuning_code)
-								af_code = f2;
-							else if (f2 == tuning_code)
-								af_code = f1;
-							else {
-								/* Neither is tuning — take the non-tuning one */
-								af_code = (f1 != tuning_code) ? f1 : f2;
-							}
-
-							if (af_code < 1 || af_code > 204)
-								continue;
-
-							if (af_count < RDS_AF_METHOD_B_MAX_AFS) {
-								af_freqs[af_count] = af_code + RDS_AF_FM_BASE;
-								/* Descending (F1 > F2) = regional */
-								af_regional[af_count] = (f1 > f2) ? 1 : 0;
-								af_count++;
-							}
-						}
-
-						if (af_count > 0) {
-							rds_enc_af_method_b_add_list(enc, tuning_freq,
-								af_freqs, af_regional, af_count);
-							LOGP(DRADIO, LOGL_INFO,
-							     "UECP: Set %s (0x%02X): Method B list[%d] tuning=%.1f, %d AFs\n",
-							     name, mec, list_num,
-							     tuning_freq / 10.0, af_count);
-							list_num++;
-						}
-					}
-
-					if (list_num == 0) {
-						LOGP(DRADIO, LOGL_INFO,
-						     "UECP: Set %s (0x%02X): cleared (no valid Method B lists)\n",
-						     name, mec);
-					}
-				} else {
-					/* Method A: individual AF codes */
-					char af_str[256];
-					int pos = 0;
-					int freq_count = 0;
-					int skip_next = 0;
-
-					for (i = 0; i < af_data_len; i++) {
-						uint8_t code = af[i];
-
-						if (skip_next) {
-							skip_next = 0;
-							continue;
-						}
-						if (code == RDS_AF_LF_MF_FOLLOWS) {
-							skip_next = 1;
-							continue;
-						}
-						if (code >= RDS_AF_COUNT_MIN || code == RDS_AF_FILLER ||
-						    code == RDS_AF_NOT_USED)
-							continue;
-
-						int freq_tenths = code + RDS_AF_FM_BASE;
-						int n = snprintf(af_str + pos, sizeof(af_str) - pos,
-								 "%s%d.%d", freq_count ? "," : "",
-								 freq_tenths / 10, freq_tenths % 10);
-						if (n < 0 || pos + n >= (int)sizeof(af_str))
-							break;
-						pos += n;
-						freq_count++;
-					}
-					af_str[pos] = '\0';
-
-					if (freq_count > 0) {
-						rds_enc_af_set_method_a(enc, af_str);
-						LOGP(DRADIO, LOGL_INFO,
-						     "UECP: Set %s (0x%02X): Method A, %d freqs at offset %d: %s\n",
-						     name, mec, freq_count, af_offset, af_str);
-					} else {
-						rds_enc_af_set_method_a(enc, NULL);
-						LOGP(DRADIO, LOGL_INFO,
-						     "UECP: Set %s (0x%02X): cleared (no valid AF codes)\n",
-						     name, mec);
-					}
-				}
-			}
-		}
+		uecp_mec_af(srv, mec, data, len);
 		break;
 
 	case UECP_MEC_EON_AF:
-		if (is_eon && len >= 5) {
-			int eon_mel = data[2];
-			int eon_data_len = eon_mel - 2;
-			uint16_t eon_offset = ((uint16_t)data[3] << 8) | data[4];
-			const rds_eon_entry_t *eon = rds_enc_eon_get_by_index(enc, psn - 2);
-			if (eon && eon_data_len > 0 && len >= 5 + eon_data_len) {
-				/* the AF memory: units of three bytes, ended by 0; offset FFFF appends to it */
-				uint8_t memory[256 + RDS_EON_AF_DATA_MAX] = { 0 };
-				int used = rds_enc_eon_get_af_data(enc, eon, memory, RDS_EON_AF_DATA_MAX);
-
-				if (eon_offset == 0xFFFF)
-					eon_offset = used;
-				if (eon_offset > used) {
-					LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: offset %d is behind the end of the data (%d)\n",
-					     name, mec, psn, eon_offset, used);
-					break;
-				}
-				memcpy(memory + eon_offset, data + 5, eon_data_len);
-				rds_enc_eon_set_af_data(enc, eon->pi, memory, sizeof(memory));
-				LOGP(DRADIO, LOGL_INFO, "UECP: Set %s (0x%02X) PSN=%d: %d EON-AFs, %d mapped, at offset %d (PI=0x%04X)\n",
-				     name, mec, psn, eon->af_count, eon->mapped_af_count, eon_offset, eon->pi);
-			} else if (!eon) {
-				LOGP(DRADIO, LOGL_NOTICE, "UECP: Set %s (0x%02X) PSN=%d: no EON entry at index %d\n",
-				     name, mec, psn, psn - 2);
-			}
-		} else if (!is_eon && len >= 5) {
-			LOGP(DRADIO, LOGL_DEBUG, "UECP: Set %s (0x%02X): EON-AF for main programme (ignored)\n",
-			     name, mec);
-		}
+		uecp_mec_eon_af(srv, mec, psn, is_eon, data, len);
 		break;
 
 	default:
