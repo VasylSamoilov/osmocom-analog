@@ -1,6 +1,72 @@
 /* The FM radio page: the stations a broadcast program receives and sends, RDS, the audio */
 'use strict';
 
+/* The interpolation between samples: a low-pass of FOLLOW_TAPS samples at FOLLOW_PHASES places between
+ * two samples. It is flat to 0.375 of the sample rate and 90 dB down from 0.625 of it on. */
+const FOLLOW_TAPS = 32, FOLLOW_PHASES = 512;
+const FOLLOW_TABLE = (() => {
+	const beta = 9;		/* of the Kaiser window */
+	const table = new Float32Array((FOLLOW_PHASES + 1) * FOLLOW_TAPS);
+	const bessel = x => { let sum = 1, term = 1; for (let k = 1; term > sum * 1e-12; k++) { term *= (x / 2 / k) ** 2; sum += term; } return sum; };
+
+	for (let p = 0; p <= FOLLOW_PHASES; p++) {
+		let sum = 0;
+		for (let t = 0; t < FOLLOW_TAPS; t++) {
+			const x = t - FOLLOW_TAPS / 2 + 1 - p / FOLLOW_PHASES;	/* distance from the wanted place in samples */
+			const w = 1 - (x / (FOLLOW_TAPS / 2)) ** 2;
+			const h = (x === 0 ? 1 : Math.sin(Math.PI * x) / (Math.PI * x)) * (w > 0 ? bessel(beta * Math.sqrt(w)) : 1) / bessel(beta);
+			table[p * FOLLOW_TAPS + t] = h;
+			sum += h;
+		}
+		for (let t = 0; t < FOLLOW_TAPS; t++) table[p * FOLLOW_TAPS + t] /= sum;
+	}
+	return table;
+})();
+
+/* Fits audio that comes at the clock of the radio to the clock of the sound card: it is played faster
+ * or slower by at most 500 ppm, so that the time kept ahead of the player stays at lead seconds. The
+ * place between two samples goes on from one call to the next, so the pieces join without a step. */
+function rateFollower(rate, channels, lead) {
+	const LIMIT = 500e-6;
+	const GAIN = 0.01, DRIFT_GAIN = GAIN * GAIN / 4;	/* per second, per second squared: settles in some minutes without overshoot */
+	const SMOOTH = 10;	/* seconds over which the time ahead is averaged */
+	let past = Array.from({ length: channels }, () => new Float32Array(FOLLOW_TAPS));
+	let place = 0;		/* of the next sample to make, in samples from the first one of past */
+	let error = 0, drift = 0, speed = 0;
+
+	return {
+		channels: channels,
+		speed: () => speed,	/* 1e-6: one ppm faster */
+		/* The samples to play for these interleaved ones, one array per channel; ahead is the time (s) still to be played */
+		next: (frames, ahead) => {
+			const n = frames.length / channels, t = n / rate;
+
+			error += (ahead - lead - error) * Math.min(1, t / SMOOTH);
+			drift = Math.max(-LIMIT, Math.min(LIMIT, drift + error * DRIFT_GAIN * t));
+			speed = Math.max(-LIMIT, Math.min(LIMIT, drift + error * GAIN));
+			const step = 1 + speed, count = Math.max(0, Math.ceil((n - place) / step));
+			const taps = FOLLOW_TAPS, phases = FOLLOW_PHASES, table = FOLLOW_TABLE;
+			const made = past.map((before, c) => {
+				const all = new Float32Array(taps + n);
+				const out = new Float32Array(count);
+				all.set(before);
+				for (let i = 0; i < n; i++) all[taps + i] = frames[i * channels + c];
+				for (let i = 0; i < count; i++) {
+					const at = place + i * step, first = Math.floor(at);
+					const phase = (at - first) * phases, p = Math.floor(phase), part = phase - p;
+					let k = p * taps, sum = 0;
+					for (let j = 0; j < taps; j++, k++) sum += all[first + j] * (table[k] + part * (table[k + taps] - table[k]));
+					out[i] = sum;
+				}
+				past[c] = all.slice(n);
+				return out;
+			});
+			place += count * step - n;
+			return made;
+		},
+	};
+}
+
 /* The received audio of one station, played through Web Audio with a short buffer in front */
 function audioPlayer() {
 	const meterL = el('div', { class: 'meter' }, el('div', {}));
@@ -8,7 +74,7 @@ function audioPlayer() {
 	const state = el('span', { class: 'state' }, 'off');
 	const button = el('button', {}, 'Listen');
 	const lead = 0.25;	/* seconds of audio kept ahead of the player */
-	let context = null, handle = null, next = 0, held = null, chunks = 0, gaps = 0;
+	let context = null, handle = null, next = 0, held = null, chunks = 0, gaps = 0, follower = null;
 
 	/* The peak of one channel of a chunk as the width of its meter, 0 dBFS is full */
 	function meter(node, frames, channels, which) {
@@ -21,20 +87,21 @@ function audioPlayer() {
 	function onFrames(frames, channels, stream) {
 		const n = frames.length / channels;
 		if (!context || !n) return;
-		const buffer = context.createBuffer(channels, n, stream.rate);
-		for (let c = 0; c < channels; c++) {
-			const data = buffer.getChannelData(c);
-			for (let i = 0; i < n; i++) data[i] = frames[i * channels + c];
-		}
-		const source = context.createBufferSource();
-		source.buffer = buffer;
-		source.connect(context.destination);
 		if (next < context.currentTime + 0.02 || next > context.currentTime + 2) {
 			if (chunks) gaps++;
-			next = context.currentTime + lead;
+			next = Math.round((context.currentTime + lead) * stream.rate) / stream.rate;
 		}
-		source.start(next);
-		next += n / stream.rate;
+		if (!follower || follower.channels !== channels) follower = rateFollower(stream.rate, channels, lead);
+		const samples = follower.next(frames, next - context.currentTime);
+		if (samples[0].length) {
+			const buffer = context.createBuffer(channels, samples[0].length, stream.rate);
+			samples.forEach((s, c) => buffer.getChannelData(c).set(s));
+			const source = context.createBufferSource();
+			source.buffer = buffer;
+			source.connect(context.destination);
+			source.start(next);
+			next = Math.round(next * stream.rate + samples[0].length) / stream.rate;
+		}
 		chunks++;
 		meter(meterL, frames, channels, 0);
 		meter(meterR, frames, channels, channels > 1 ? 1 : 0);
@@ -60,6 +127,7 @@ function audioPlayer() {
 		chunks = 0;
 		gaps = 0;
 		next = 0;
+		follower = null;
 		held = name + ' ' + addr;
 		handle = holdStream(name, addr, onFrames);
 		setText(button, 'Stop listening');
