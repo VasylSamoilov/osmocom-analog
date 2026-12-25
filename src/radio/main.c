@@ -265,7 +265,7 @@ static void station_defaults(station_t *s)
 	s->use_polyphase = 1;	/* flat; --linear-resampler for the older one */
 	s->use_afc = 0;
 	s->rx_time_constant_us = NAN;
-	s->afc_tc_ms = 300.0;
+	s->afc_tc_ms = 3000.0;
 	s->afc_max_hz = 5000.0;
 	radio_opts_init(&s->radio_opts);
 }
@@ -350,6 +350,7 @@ static int station_tune_rx(station_t *s, double freq_hz)
 		return rc;
 	}
 	station_set_frequency(s, 0, freq_hz);
+	radio_afc_restart(&s->radio);
 	if (s->meter)
 		signal_meter_reset(s->meter);
 	if (s->rds)
@@ -978,8 +979,10 @@ static void print_help(const char *arg0)
 	printf("    --no-afc\n");
 	printf("        No AFC (default), overrides --afc of the config file.\n");
 	printf("    --afc-tc <ms>\n");
-	printf("        AFC time constant in milliseconds (default 300).\n");
-	printf("        Larger values = slower but more stable tracking.\n");
+	printf("        AFC time constant in milliseconds (default 3000).\n");
+	printf("        Larger values = slower but more stable tracking. After a start or a tune\n");
+	printf("        the average begins short, so the first correction comes after 0.3 s.\n");
+	printf("        The correction then stays until the carrier is 50 Hz away from it.\n");
 	printf("    --afc-max <Hz>\n");
 	printf("        Maximum AFC correction in Hz (default 5000).\n");
 	printf("    --rx-stereo stereo | blend | highblend | mono\n");

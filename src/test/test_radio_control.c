@@ -133,10 +133,13 @@ static int refused(const char *answer, const char *error)
 	return strstr(answer, "\"ok\":false") && strstr(answer, error);
 }
 
+static double carrier_error;	/* Hz, of the received carrier */
+
 /* Send and receive for so long, with some noise */
 static void on_air(double seconds, double noise)
 {
 	static float iq[2 * 48000];
+	static double phase;
 	int num = rate * BLOCK_S, i, k, n;
 
 	for (i = 0; i < seconds / BLOCK_S; i++) {
@@ -144,6 +147,13 @@ static void on_air(double seconds, double noise)
 		if (n < 0) {
 			check(0, "radio_tx()");
 			return;
+		}
+		for (k = 0; k < n && carrier_error != 0.0; k++) {
+			double re = iq[2 * k], im = iq[2 * k + 1];
+
+			phase = fmod(phase + 2.0 * M_PI * carrier_error / rate, 2.0 * M_PI);
+			iq[2 * k] = re * cos(phase) - im * sin(phase);
+			iq[2 * k + 1] = re * sin(phase) + im * cos(phase);
 		}
 		for (k = 0; k < 2 * n; k++)
 			iq[k] += noise * (2.0 * rand() / RAND_MAX - 1.0);
@@ -254,6 +264,8 @@ static void two_way_streams(void)
 
 static void test_two_way(void)
 {
+	double before;
+
 	printf("Two-way radio:\n");
 	if (start(48000, 3000.0, 2500.0, 0) < 0) {
 		check(0, "start");
@@ -308,6 +320,17 @@ static void test_two_way(void)
 	check(ok(set("rx/ch0/receiver.afc", "true")) && ok(set("rx/ch0/receiver.afc_time", "0.5")), "AFC on");
 	on_air(0.5, 0.0);
 	check(!strcmp(get("rx/ch0/receiver.afc"), "true") && strcmp(get("rx/ch0/receiver.afc_error"), "null"), "it measures");
+	carrier_error = 460.0;
+	on_air(2.0, 0.0);
+	before = atof(get("rx/ch0/receiver.afc_correction"));
+	check(fabs(before - 460.0) <= 50.0, "a carrier 460 Hz off is corrected");
+	carrier_error = before + 30.0;
+	on_air(2.0, 0.0);
+	check(atof(get("rx/ch0/receiver.afc_correction")) == before, "30 Hz more leave the correction alone");
+	carrier_error = before + 200.0;
+	on_air(2.0, 0.0);
+	check(fabs(atof(get("rx/ch0/receiver.afc_correction")) - before - 200.0) <= 50.0, "200 Hz more are followed");
+	carrier_error = 0.0;
 	stop();
 }
 

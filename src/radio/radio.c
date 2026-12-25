@@ -156,10 +156,11 @@ static double rx_soft_mute_db(double cnr, double max_db, int wide)
 /* the soft clipper bends from here (libclipper: the clip level, at most 0.99): counted from it */
 #define RADIO_CLIP_KNEE(r)	(((r)->clip_level < 0.99) ? (r)->clip_level : 0.99)
 /* AFC stabilization:
- * - deadband prevents chasing tiny/noisy offsets
+ * - the dead zone keeps the correction still while the measurement wavers with the audio
  * - slew limit prevents runaway on weak/noisy stations */
-#define AFC_DEADBAND_HZ		15.0
+#define AFC_HOLD_HZ		50.0	/* the correction stays until the carrier is this far from it */
 #define AFC_MAX_SLEW_HZ_PER_S	1200.0
+#define AFC_START_S		0.3	/* measured this long before the first correction */
 
 /* ============================================================
  * RDS Preset Configuration System
@@ -2300,8 +2301,17 @@ void radio_set_rx_snr(radio_t *radio, double snr_db)
 }
 
 /* AFC control functions */
+void radio_afc_restart(radio_t *radio)
+{
+	radio->afc.fll_initialized = 0;
+	radio->afc.fll_samples = 0.0;
+	radio->afc.fll_freq = 0.0;
+}
+
 void radio_afc_enable(radio_t *radio, int enable)
 {
+	if (enable && !radio->afc.enabled)
+		radio_afc_restart(radio);
 	radio->afc.enabled = enable;
 	if (!enable) {
 		/* Reset AFC state and NCO offset when disabled */
@@ -3829,7 +3839,7 @@ static int radio_init_fm(radio_t *radio, int samplerate, double frequency, doubl
 
 	/* Initialize AFC for mono FM (disabled by default, enable with --afc) */
 	memset(&radio->afc, 0, sizeof(radio->afc));
-	radio->afc.time_constant_s = 0.3;      /* 300ms IIR time constant */
+	radio->afc.time_constant_s = 3.0;
 	radio->afc.max_correction_hz = 5000.0; /* +/-5 kHz max correction */
 	
 	/* Initialize FM compandor if enabled
@@ -5231,6 +5241,15 @@ static void radio_rx_afc(radio_t *radio, float *baseband, int signal_num)
 		radio->afc.fll_alpha = 1.0 / (tc_seconds * radio->signal_samplerate);
 	}
 	
+	/* With a pilot to wait for, the measurement begins when it is locked */
+	if (radio->stereo || radio->rds || radio->rds2) {
+		int locked = pll_is_locked(&radio->rx_pilot_pll);
+
+		if (locked && !radio->afc.fll_confident)
+			radio_afc_restart(radio);
+		radio->afc.fll_confident = locked;
+	}
+
 	/* Process each IQ sample through FLL */
 	for (i = 0; i < signal_num; i++) {
 		double re = baseband[i * 2];
@@ -5247,9 +5266,13 @@ static void radio_rx_afc(radio_t *radio, float *baseband, int signal_num)
 			while (delta_phase <= -M_PI) delta_phase += 2.0 * M_PI;
 			while (delta_phase > M_PI) delta_phase -= 2.0 * M_PI;
 			
-			/* IIR filter: freq = alpha * delta_phase + (1-alpha) * freq */
-			radio->afc.fll_freq = radio->afc.fll_alpha * delta_phase + 
-			                      (1.0 - radio->afc.fll_alpha) * radio->afc.fll_freq;
+			/* the plain average of the samples so far, until they are as many as
+			 * the time constant has; then the IIR filter with that constant */
+			radio->afc.fll_samples += 1.0;
+			if (radio->afc.fll_samples * radio->afc.fll_alpha < 1.0)
+				radio->afc.fll_freq += (delta_phase - radio->afc.fll_freq) / radio->afc.fll_samples;
+			else
+				radio->afc.fll_freq += (delta_phase - radio->afc.fll_freq) * radio->afc.fll_alpha;
 		} else {
 			radio->afc.fll_initialized = 1;
 		}
@@ -5277,7 +5300,7 @@ static void radio_rx_afc(radio_t *radio, float *baseband, int signal_num)
 			pilot_accuracy_hz = 0.0;
 	}
 	
-	/* Apply correction with confidence gate + deadband + slew limit.
+	/* Apply correction with confidence gate + dead zone around the correction in use + slew limit.
 	 * When pilot lock is unavailable (stereo/RDS modes), decay back to 0
 	 * instead of following noisy FLL estimates. */
 	double target_correction = radio->afc.freq_error_hz;
@@ -5286,16 +5309,19 @@ static void radio_rx_afc(radio_t *radio, float *baseband, int signal_num)
 		if (!pll_is_locked(&radio->rx_pilot_pll))
 			afc_confident = 0;
 	}
-	if (!afc_confident)
+	if (!afc_confident) {
 		target_correction = 0.0;
+		radio->afc.moving = 1;
+	} else if (radio->afc.fll_samples < AFC_START_S * radio->signal_samplerate)
+		target_correction = radio->afc.correction_hz;
 	if (target_correction > radio->afc.max_correction_hz)
 		target_correction = radio->afc.max_correction_hz;
 	else if (target_correction < -radio->afc.max_correction_hz)
 		target_correction = -radio->afc.max_correction_hz;
-	if (fabs(target_correction) < AFC_DEADBAND_HZ)
-		target_correction = 0.0;
+	if (fabs(target_correction - radio->afc.correction_hz) > AFC_HOLD_HZ)
+		radio->afc.moving = 1;
 
-	{
+	if (radio->afc.moving) {
 		double block_seconds = (double)signal_num / radio->signal_samplerate;
 		double max_step = AFC_MAX_SLEW_HZ_PER_S * block_seconds;
 		double delta = target_correction - radio->afc.correction_hz;
@@ -5303,6 +5329,8 @@ static void radio_rx_afc(radio_t *radio, float *baseband, int signal_num)
 			delta = max_step;
 		else if (delta < -max_step)
 			delta = -max_step;
+		else
+			radio->afc.moving = 0;	/* reached */
 		radio->afc.correction_hz += delta;
 	}
 	radio->afc.update_count++;

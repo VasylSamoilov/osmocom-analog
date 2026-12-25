@@ -142,7 +142,7 @@ enum radio_test_signal {
  * between consecutive IQ samples, then IIR-filters to get average frequency.
  * This average frequency IS the carrier offset from center.
  * 
- * For broadcast FM with ±75 kHz deviation, a long time constant (5 seconds)
+ * For broadcast FM with ±75 kHz deviation, a long time constant (3 seconds)
  * is needed to average out the audio modulation and get the true carrier offset.
  * 
  * The 19 kHz stereo pilot PLL cannot be used for AFC because the pilot is
@@ -156,10 +156,13 @@ typedef struct afc_state {
 	double fll_freq;          /* IIR-filtered instantaneous frequency (rad/sample) */
 	double fll_alpha;         /* IIR filter coefficient (computed from time constant) */
 	int fll_initialized;      /* 1 after first sample processed */
+	double fll_samples;       /* samples averaged since the start, up to the time constant */
+	int fll_confident;        /* the pilot was locked in the last block (stereo, RDS) */
 	/* Computed values */
 	double freq_error_hz;     /* Current carrier offset from FLL (Hz) */
 	double correction_hz;     /* Applied NCO correction (Hz) */
-	double time_constant_s;   /* IIR time constant (default 5s for broadcast FM) */
+	int moving;               /* 1 while the correction goes to a new value */
+	double time_constant_s;   /* IIR time constant (default 3 s) */
 	double max_correction_hz; /* Limit (default 5000 Hz) */
 	/* Debug/statistics */
 	double peak_error_hz;     /* Peak frequency error seen */
@@ -525,6 +528,8 @@ void radio_set_rx_snr(radio_t *radio, double snr_db);
 
 /* AFC control */
 void radio_afc_enable(radio_t *radio, int enable);
+/* begin a new measurement, for another station: a plain average until the time constant is reached */
+void radio_afc_restart(radio_t *radio);
 void radio_afc_set_time_constant(radio_t *radio, double tc_seconds);
 void radio_afc_set_max_correction(radio_t *radio, double max_hz);
 double radio_afc_get_correction(radio_t *radio);
