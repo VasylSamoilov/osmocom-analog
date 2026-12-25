@@ -2103,63 +2103,10 @@ static double station_level_dbf(station_t *s)
 	return p + s->level_cal + 120.0;
 }
 
-/* Start a station after the options and the SDR configuration: its radio,
- * meter, RDS files, paging, protocol servers and buffer. s->iq_rate is set.
- * The SDR is not open yet (sdr = NULL). Returns < 0 on error (the caller
- * calls station_exit()); bad options still exit as before. */
-static int station_init(station_t *s, void *sdr)
+/* The files of received and of sent RDS groups and the traffic message tables of a station */
+static void station_init_rds_files(station_t *s)
 {
 	int rc;
-
-	/* now we have buffer size and sample rate
-	 * buffer size is proportional to INPUT sample rate (SDR rate)
-	 */
-	s->buffer_size = s->iq_rate * dsp_buffer / 1000;
-
-	s->radio_opts.polyphase = s->use_polyphase;
-	/* its RDS encoder / decoder by its own directions, not the SDR's mode */
-	s->radio_opts.tx = s->tx;
-	s->radio_opts.rx = s->rx;
-	/* rpitx sends each IQ sample's phase step: one station's FM is exact at the rate its
-	 * deviation and multiplex need (radio_init()); several stations on rpitx are its two-carrier
-	 * approximation and keep the IQ band's rule */
-	s->radio_opts.tx_frequency_only = s->tx && num_stations <= 1 && sdr_config && (sdr_config->rpitx || sdr_config->tx_rpitx);
-
-	rc = radio_init(&s->radio, s->buffer_size, s->iq_rate, s->frequency, s->tx_wave_file, s->rx_wave_file, (s->tx) ? s->tx_audiodev : NULL, (s->rx) ? s->rx_audiodev : NULL, s->modulation, s->bandwidth, s->deviation, s->modulation_index, s->time_constant_us, s->volume, s->stereo, s->rds, s->rds2, s->rds_debug, s->rds_verbose, s->am_compandor, s->fm_compandor, s->rds_force_rbds, &s->radio_opts);
-	if (rc < 0) {
-		station_eprintf("Failed to initialize radio with given options, exitting!\n");
-		exit(1);
-	}
-	if (s->stereo && isfinite(s->rx_time_constant_us) && s->rx_time_constant_us != 50.0 && s->rx_time_constant_us != 75.0) {
-		station_eprintf("--rx-emphasis: stereo has 50 or 75 uS\n");
-		exit(1);
-	}
-	/* a received message's frequency follows a retune */
-	s->radio.frequency_p = &s->frequency;
-
-	/* The AFC can also be switched on later, over the control socket */
-	if (s->modulation == MODULATION_FM) {
-		if (s->afc_tc_ms / 1000.0 != s->radio.afc.time_constant_s)
-			radio_afc_set_time_constant(&s->radio, s->afc_tc_ms / 1000.0);
-		if (s->afc_max_hz != s->radio.afc.max_correction_hz)
-			radio_afc_set_max_correction(&s->radio, s->afc_max_hz);
-		if (s->use_afc)
-			radio_afc_enable(&s->radio, 1);
-		if (s->rx && isfinite(s->rx_time_constant_us) && s->rx_time_constant_us != s->time_constant_us)
-			radio_set_deemphasis(&s->radio, s->rx_time_constant_us);
-	}
-
-	/* Initialize signal meter (FFT-based, same approach as scan engine).
-	 * Uses 4096-point FFT with ±20 kHz integration and processing gain.
-	 * Output: SNR in dB (signal - noise).
-	 * The dbf_offset is a fallback before noise floor is established. */
-	s->meter = signal_meter_init(s->iq_rate, 50.0);
-	if (s->meter)
-		signal_meter_register_thread(s->meter, "main", gettid());
-
-	/* NOTE: spectral frequency registration moved after sdr_open_channelizer()
-	 * because sdr_status_init() inside sdr_open zeroes the entire sdr_status
-	 * struct, wiping any previously registered frequencies. */
 
 	/* Set up RDS file output if requested */
 	if (s->rds_hexrds_file) {
@@ -2221,15 +2168,12 @@ static int station_init(station_t *s, void *sdr)
 			exit(EXIT_FAILURE);
 		}
 	}
+}
 
-	if (s->tx && s->rds_set_n && s->modulation == MODULATION_FM && (s->rds || s->rds2)) {
-		char why[256] = "";
-
-		if (radio_control_set_rds(&s->radio, s->rds_set, s->rds_set_n, why, sizeof(why)) < 0) {
-			station_eprintf("--rds-set: %s\n", why);
-			exit(EXIT_FAILURE);
-		}
-	}
+/* The paging of a station: its settings, the pipe for messages, the address scan */
+static void station_init_paging(station_t *s)
+{
+	int rc;
 
 	/* Enable RDS paging if requested */
 	if (s->rds_paging) {
@@ -2291,16 +2235,12 @@ static int station_init(station_t *s, void *sdr)
 		station_printf("RDS Paging scan: addresses %06u-%06u\n",
 		       (unsigned)s->rds_paging_scan_from, (unsigned)s->rds_paging_scan_to);
 	}
+}
 
-	/* the servers' callbacks find their station here */
-	s->rds_cb_ctx.station = s;
-
-	/* Initialize protocol servers */
-	memset(&s->xdr_srv, 0, sizeof(s->xdr_srv));
-	memset(&s->rdsspy_srv, 0, sizeof(s->rdsspy_srv));
-	memset(&s->uecp_srv, 0, sizeof(s->uecp_srv));
-	memset(&s->asciig_srv, 0, sizeof(s->asciig_srv));
-	memset(&s->rigctl_srv, 0, sizeof(s->rigctl_srv));
+/* The RDS remote control servers of a station. Returns -1 when one cannot be started */
+static int station_init_rds_servers(station_t *s)
+{
+	int rc;
 
 	/* RX-only servers: XDR-GTK and RDS-Spy */
 	if (s->xdr_gtk_server) {
@@ -2362,7 +2302,14 @@ static int station_init(station_t *s, void *sdr)
 		station_printf("ASCII-G protocol server enabled: %s\n", s->asciig_server);
 	}
 
-	/* Rigctl server (hamlib-compatible remote control) */
+	return 0;
+}
+
+/* The rig control server of a station. Returns -1 when it cannot be started */
+static int station_init_rigctl(station_t *s, void *sdr)
+{
+	int rc;
+
 	if (s->rigctl_server_endpoint) {
 		rc = rigctl_server_init(&s->rigctl_srv, s->rigctl_server_endpoint, s->rigctl_allowed_hosts);
 		if (rc < 0) {
@@ -2429,6 +2376,95 @@ static int station_init(station_t *s, void *sdr)
 		s->rigctl_enabled = 1;
 		station_printf("Rigctl server enabled: %s\n", s->rigctl_server_endpoint);
 	}
+
+	return 0;
+}
+
+/* Start a station after the options and the SDR configuration: its radio,
+ * meter, RDS files, paging, protocol servers and buffer. s->iq_rate is set.
+ * The SDR is not open yet (sdr = NULL). Returns < 0 on error (the caller
+ * calls station_exit()); bad options exit. */
+static int station_init(station_t *s, void *sdr)
+{
+	int rc;
+
+	/* now we have buffer size and sample rate
+	 * buffer size is proportional to INPUT sample rate (SDR rate)
+	 */
+	s->buffer_size = s->iq_rate * dsp_buffer / 1000;
+
+	s->radio_opts.polyphase = s->use_polyphase;
+	/* its RDS encoder / decoder by its own directions, not the SDR's mode */
+	s->radio_opts.tx = s->tx;
+	s->radio_opts.rx = s->rx;
+	/* rpitx sends each IQ sample's phase step: one station's FM is exact at the rate its
+	 * deviation and multiplex need (radio_init()); several stations on rpitx are its two-carrier
+	 * approximation and keep the IQ band's rule */
+	s->radio_opts.tx_frequency_only = s->tx && num_stations <= 1 && sdr_config && (sdr_config->rpitx || sdr_config->tx_rpitx);
+
+	rc = radio_init(&s->radio, s->buffer_size, s->iq_rate, s->frequency, s->tx_wave_file, s->rx_wave_file, (s->tx) ? s->tx_audiodev : NULL, (s->rx) ? s->rx_audiodev : NULL, s->modulation, s->bandwidth, s->deviation, s->modulation_index, s->time_constant_us, s->volume, s->stereo, s->rds, s->rds2, s->rds_debug, s->rds_verbose, s->am_compandor, s->fm_compandor, s->rds_force_rbds, &s->radio_opts);
+	if (rc < 0) {
+		station_eprintf("Failed to initialize radio with given options, exitting!\n");
+		exit(1);
+	}
+	if (s->stereo && isfinite(s->rx_time_constant_us) && s->rx_time_constant_us != 50.0 && s->rx_time_constant_us != 75.0) {
+		station_eprintf("--rx-emphasis: stereo has 50 or 75 uS\n");
+		exit(1);
+	}
+	/* a received message's frequency follows a retune */
+	s->radio.frequency_p = &s->frequency;
+
+	/* The AFC can also be switched on later, over the control socket */
+	if (s->modulation == MODULATION_FM) {
+		if (s->afc_tc_ms / 1000.0 != s->radio.afc.time_constant_s)
+			radio_afc_set_time_constant(&s->radio, s->afc_tc_ms / 1000.0);
+		if (s->afc_max_hz != s->radio.afc.max_correction_hz)
+			radio_afc_set_max_correction(&s->radio, s->afc_max_hz);
+		if (s->use_afc)
+			radio_afc_enable(&s->radio, 1);
+		if (s->rx && isfinite(s->rx_time_constant_us) && s->rx_time_constant_us != s->time_constant_us)
+			radio_set_deemphasis(&s->radio, s->rx_time_constant_us);
+	}
+
+	/* Initialize signal meter (FFT-based, same approach as scan engine).
+	 * Uses 4096-point FFT with ±20 kHz integration and processing gain.
+	 * Output: SNR in dB (signal - noise).
+	 * The dbf_offset is a fallback before noise floor is established. */
+	s->meter = signal_meter_init(s->iq_rate, 50.0);
+	if (s->meter)
+		signal_meter_register_thread(s->meter, "main", gettid());
+
+	/* NOTE: spectral frequency registration moved after sdr_open_channelizer()
+	 * because sdr_status_init() inside sdr_open zeroes the entire sdr_status
+	 * struct, wiping any previously registered frequencies. */
+
+	station_init_rds_files(s);
+
+	if (s->tx && s->rds_set_n && s->modulation == MODULATION_FM && (s->rds || s->rds2)) {
+		char why[256] = "";
+
+		if (radio_control_set_rds(&s->radio, s->rds_set, s->rds_set_n, why, sizeof(why)) < 0) {
+			station_eprintf("--rds-set: %s\n", why);
+			exit(EXIT_FAILURE);
+		}
+	}
+
+	station_init_paging(s);
+
+	/* the servers' callbacks find their station here */
+	s->rds_cb_ctx.station = s;
+
+	/* Initialize protocol servers */
+	memset(&s->xdr_srv, 0, sizeof(s->xdr_srv));
+	memset(&s->rdsspy_srv, 0, sizeof(s->rdsspy_srv));
+	memset(&s->uecp_srv, 0, sizeof(s->uecp_srv));
+	memset(&s->asciig_srv, 0, sizeof(s->asciig_srv));
+	memset(&s->rigctl_srv, 0, sizeof(s->rigctl_srv));
+
+	if (station_init_rds_servers(s) < 0)
+		return -1;
+	if (station_init_rigctl(s, sdr) < 0)
+		return -1;
 
 	/* Set up RDS decoder callback for RX protocol servers (XDR-GTK, RDS-Spy) */
 	if (s->xdr_enabled || s->rdsspy_enabled) {
