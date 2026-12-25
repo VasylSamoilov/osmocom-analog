@@ -4541,10 +4541,440 @@ static struct {
 } tx_dbg = { .dump_interval = 333 }; /* ~1s at 3ms blocks */
 #endif /* TX pipeline debug instrumentation */
 
+/* The keying of the transmitter for one block: files opened and closed, the tail, the log of what changed */
+static void radio_tx_keying(radio_t *radio, int signal_num, txctl_out_t *ko)
+{
+	/* the keying (libtxctl): the carrier, what is sent (the live source, a file, silence),
+	 * the tail at a batch's end (a reverse burst / turn-off code), decided per block */
+	txctl_step(&radio->txctl, signal_num, ko);
+	if (ko->close && radio->tx_item_open) {
+		wave_destroy_playback(&radio->tx_item_play);
+		radio->tx_item_open = 0;
+	}
+	if (ko->open) {
+		int rate = (int)radio->tx_audio_samplerate, ch = radio->tx_audio_channels;
+		wave_play_opts_t po;
+
+		memset(&po, 0, sizeof(po));
+		po.block = 1;	/* read in advance; a read waits for it (no gap at the start) */
+		memset(&radio->tx_item_play, 0, sizeof(radio->tx_item_play));
+		if (wave_create_playback_opts(&radio->tx_item_play, ko->name, &rate, &ch, 1.0, &po) < 0) {
+			LOGP(DRADIO, LOGL_ERROR, "TX: '%s' cannot be played now: left out\n", ko->name);
+			txctl_file_failed(&radio->txctl);
+			ko->src = TXCTL_SRC_NONE;
+		} else {
+			radio->tx_item_open = 1;
+			radio->tx_item_gain = ko->file_gain;
+		}
+	}
+	if (ko->keyup && radio->modulation == MODULATION_FM)
+		subaud_enc_reset(&radio->tx_subaud);	/* a new transmission: the tone / code from its start */
+	if (ko->tail) {
+		double tail_s = 0.0;
+
+		if (radio->modulation == MODULATION_FM)
+			tail_s = subaud_enc_tail(&radio->tx_subaud);
+		ko->carrier = txctl_tail(&radio->txctl, (int64_t)llround(tail_s * radio->signal_samplerate));
+	}
+	if (radio->txctl.st.seq != radio->txctl_seq) {
+		txctl_status_t ks;
+
+		radio->txctl_seq = radio->txctl.st.seq;
+		txctl_get_status(&radio->txctl, &ks);
+		if (ko->keyup) {
+			radio->tx_on_at = ks.now - signal_num;
+			LOGP(DRADIO, LOGL_NOTICE, "TX on (batch %lu): %s%s\n", ks.batches, (ks.src == TXCTL_SRC_FILE) ? "playing " : "live audio",
+			     (ks.src == TXCTL_SRC_FILE) ? ks.file : "");
+		} else if (ko->open && ks.src == TXCTL_SRC_FILE)
+			LOGP(DRADIO, LOGL_NOTICE, "TX: playing %s\n", ks.file);
+		if (ko->tail)
+			LOGP(DRADIO, LOGL_INFO, "TX: the tail\n");
+		if (!ko->carrier && radio->tx_carrier_prev)
+			LOGP(DRADIO, LOGL_NOTICE, "TX off (%.2f s on; %d queued)\n", (double)(ks.now - signal_num - radio->tx_on_at) / radio->signal_samplerate,
+			     ks.queued);
+	}
+}
+
+/* The audio of one block from the sound file of the station */
+static void radio_tx_read_wave(radio_t *radio, sample_t **audio_samples, int audio_num)
+{
+	int wave_got = wave_read(&radio->wave_tx_play, audio_samples, audio_num);
+#if 0 /* TX debug */
+	/* Track short reads from wave file - these cause sample gaps and pops */
+	if (wave_got < audio_num && wave_got > 0) {
+		static int short_read_count = 0;
+		short_read_count++;
+		LOGP(DRADIO, LOGL_NOTICE, "TX WAVE SHORT READ #%d at call %d: requested=%d got=%d (gap=%d samples)\n",
+		     short_read_count, tx_dbg.call_count, audio_num, wave_got, audio_num - wave_got);
+	}
+#endif
+	(void)wave_got;
+
+	/* the loop ended: a list from stdin read once, or an error (a bad
+	 * entry, a read error): said once, silence from then on */
+	if (!radio->wave_tx_play.left && !radio->tx_wave_ended) {
+		int st = wave_play_status(&radio->wave_tx_play);
+		if (st != 0) {
+			radio->tx_wave_ended = 1;
+			if (st < 0)
+				LOGP(DRADIO, LOGL_ERROR, "TX audio '%s' stopped on an error (%s): silence from now on\n", radio->tx_wave_file, strerror(-st));
+			else
+				LOGP(DRADIO, LOGL_NOTICE, "TX audio '%s' ended: silence from now on\n", radio->tx_wave_file);
+		}
+	}
+}
+
+#ifdef HAVE_ALSA
+/* The audio of one block from the sound card, through the clock converter and the jitter buffer. Returns -1 when the card cannot be read */
+static int radio_tx_read_card(radio_t *radio, sample_t **audio_samples, int audio_num)
+{
+	jitter_frame_t *jf;
+	int rc;
+
+	rc = sound_read(radio->tx_sound, audio_samples, radio->audio_buffer_size, radio->tx_audio_channels, NULL);
+	if (rc < 0) {
+		LOGP(DRADIO, LOGL_ERROR, "Failed to read from sound device (rc = %d)!\n", rc);
+		if (rc != -EPIPE)
+			return -1;
+		/* device reopened: nothing read this time, the jitter buffer bridges it */
+		LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
+		rc = 0;
+	}
+	{
+		/* the card's clock to the SDR's (ASRC), then the jitter buffer */
+		sample_t *in[2] = { audio_samples[0], audio_samples[1] };
+		int in_num = rc, ch;
+		if (radio->tx_asrc_on && rc > 0) {
+			int max = asrc_max_out(&radio->tx_asrc, rc);
+			if (max > radio->tx_asrc_buf_size) {
+				for (ch = 0; ch < 2; ch++)
+					radio->tx_asrc_buf[ch] = realloc(radio->tx_asrc_buf[ch], sizeof(sample_t) * max);
+				radio->tx_asrc_buf_size = max;
+			}
+			in[0] = radio->tx_asrc_buf[0];
+			in[1] = radio->tx_asrc_buf[1];
+			in_num = asrc_process(&radio->tx_asrc, audio_samples, rc, in, max);
+			if (in_num < 0)
+				in_num = 0;
+		}
+		for (ch = 0; ch < radio->tx_audio_channels && ch < 2; ch++) {
+			if (in_num > 0) {
+				jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)in[ch], in_num * sizeof(*(in[ch])), 0, radio->tx_sequence[ch], radio->tx_timestamp[ch], 123);
+				if (jf)
+					jitter_save(&radio->tx_dejitter[ch], jf);
+				radio->tx_sequence[ch] += 1;
+				radio->tx_timestamp[ch] += in_num;
+			}
+			/* a gap fades to silence (not the jitter buffer's repeat: a buzz) */
+			jitter_load_samples(&radio->tx_dejitter[ch], (uint8_t *)audio_samples[ch], audio_num, sizeof(*(audio_samples[ch])), radio_conceal_fade, &radio->tx_conceal[ch]);
+			if (!radio->tx_dejitter[ch].in_conceal && audio_num > 0) {
+				radio->tx_conceal[ch].active = 0;
+				radio->tx_conceal[ch].last = audio_samples[ch][audio_num - 1];
+			}
+		}
+		/* the fill after the transmitter took its part: the newest
+		 * sample's end less the jitter buffer's read position */
+		if (radio->tx_asrc_on && radio->tx_dejitter[0].window_valid) {
+			struct timespec ts;
+			double fill = (double)(int32_t)(radio->tx_timestamp[0] - radio->tx_dejitter[0].window_timestamp);
+			clock_gettime(CLOCK_MONOTONIC, &ts);
+			asrc_update(&radio->tx_asrc, fill, ts.tv_sec + ts.tv_nsec * 1e-9);
+			radio->tx_asrc_log += (double)audio_num / radio->tx_audio_samplerate;
+			if (radio->tx_asrc_log >= 10.0) {
+				radio->tx_asrc_log = 0.0;
+				LOGP(DRADIO, LOGL_INFO, "TX audio clock: %+.1f ppm against the sound card, buffer %.1f ms (target %.0f), %d re-centres\n",
+				     asrc_ppm(&radio->tx_asrc), fill * 1000.0 / radio->tx_audio_samplerate, 50.0, radio->tx_asrc.recentres);
+			}
+		}
+	}
+
+	return 0;
+}
+#endif
+
+/* The audio channels of the source to what the modulation carries: sum and difference in stereo, the sum in mono */
+static void radio_tx_matrix(radio_t *radio, sample_t **audio_samples, int audio_num)
+{
+	int i;
+
+	if (radio->stereo && radio->tx_audio_channels == 1) {
+		/* mono to stereo: scale sum to (1-pilot), differential signal is 0 */
+		double sum_scale = radio->fm_compandor ? 0.91 : 0.9;
+		for (i = 0; i < audio_num; i++) {
+			audio_samples[0][i] *= sum_scale;
+			audio_samples[1][i] = 0.0;
+		}
+	}
+	if (radio->stereo && radio->tx_audio_channels == 2) {
+		/* stereo: sum and diff each get (1-pilot)/2 */
+		double half_scale = radio->fm_compandor ? 0.455 : 0.45;
+		double left, right;
+		for (i = 0; i < audio_num; i++) {
+			left = audio_samples[0][i];
+			right = audio_samples[1][i];
+			audio_samples[0][i] = (left + right) * half_scale;
+			audio_samples[1][i] = (left - right) * half_scale;
+		}
+	}
+	if (!radio->stereo && radio->tx_audio_channels == 2) {
+		/* stereo to mono: sum both channel */
+		for (i = 0; i < audio_num; i++)
+			audio_samples[0][i] = (audio_samples[0][i] + audio_samples[1][i]) / 2.0;
+	}
+}
+
+/* The audio at its own rate: DC removal, volume, the high pass under CTCSS / DCS, and for FM compandor, pre-emphasis with band limit and limiter */
+static void radio_tx_audio_rate(radio_t *radio, sample_t **audio_samples, int audio_num)
+{
+	int i;
+
+	/* remove DC */
+	// iir_process(&radio->tx_dc_removal[0], audio_samples[0], audio_num);
+	// if (radio->stereo)
+	// 	iir_process(&radio->tx_dc_removal[1], audio_samples[1], audio_num);
+	
+	/* DC blocker: y[n] = x[n] - x[n-1] + R * y[n-1]; its cut-off is (1 - R) x rate / (2 pi),
+	 * 3.8 Hz at 48 kHz */
+	{
+		double R = 0.9995;
+		double x, y;
+		int i;
+		
+		/* Channel 0 (Left/Mono) */
+		for (i = 0; i < audio_num; i++) {
+			x = audio_samples[0][i];
+			y = x - radio->tx_dc_prev_x[0] + R * radio->tx_dc_prev_y[0];
+			radio->tx_dc_prev_x[0] = x;
+			radio->tx_dc_prev_y[0] = y;
+			audio_samples[0][i] = y;
+		}
+
+		/* Channel 1 (Right) */
+		if (radio->stereo) {
+			for (i = 0; i < audio_num; i++) {
+				x = audio_samples[1][i];
+				y = x - radio->tx_dc_prev_x[1] + R * radio->tx_dc_prev_y[1];
+				radio->tx_dc_prev_x[1] = x;
+				radio->tx_dc_prev_y[1] = y;
+				audio_samples[1][i] = y;
+			}
+		}
+	}
+
+
+
+	/* gain volume */
+	if (radio->volume != 1.0) {
+		for (i = 0; i < audio_num; i++)
+			audio_samples[0][i] *= radio->volume;
+		if (radio->stereo) {
+			for (i = 0; i < audio_num; i++)
+				audio_samples[1][i] *= radio->volume;
+		}
+	}
+
+	/* CTCSS / DCS sent: the voice above 300 Hz (clear of them) */
+	if (radio->modulation == MODULATION_FM) {
+		subaud_enc_status_t ss;
+
+		subaud_enc_get_status(&radio->tx_subaud, &ss);
+		if (ss.mode != SUBAUD_OFF) {
+			subaud_hp_process(&radio->tx_subaud_hp[0], audio_samples[0], audio_num);
+			if (radio->stereo)
+				subaud_hp_process(&radio->tx_subaud_hp[1], audio_samples[1], audio_num);
+		}
+	}
+
+	/* FM at the audio rate (radio.h): the compandor (an option), the
+	 * pre-emphasis with the 15 kHz band limit, the limiter last */
+	if (radio->tx_fir) {
+		if (radio->fm_compandor) {
+			compress_audio(&radio->fm_compandor_state, audio_samples[0], audio_num);
+			if (radio->stereo)
+				compress_audio(&radio->fm_compandor_state, audio_samples[1], audio_num);
+		}
+		radio_txf_process(radio->tx_fir, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num);
+		/* two-way: the scaler instead, at the signal rate (below) */
+		if (!radio->tx_scaler)
+			radio_txlim_process(radio->tx_lim, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num);
+	}
+}
+
+/* FM: the clipper as a guard after the limiter; in mono the audio held at the clip level and the CTCSS tone or DCS code added */
+static void radio_tx_fm_clip(radio_t *radio, sample_t **signal_samples, int signal_num)
+{
+	int i;
+
+	/* compandor, pre-emphasis, band limit and limiter ran at the
+	 * audio rate (radio.h); the clipper stays as a guard, counted
+	 * (the limiter leaves it nothing) */
+	for (i = 0; i < signal_num; i++)
+		if (fabs(signal_samples[0][i]) > RADIO_CLIP_KNEE(radio))
+			radio->tx_clipper_hits++;
+	clipper_process(signal_samples[0], signal_num);
+
+	if (radio->stereo) {
+		for (i = 0; i < signal_num; i++)
+			if (fabs(signal_samples[1][i]) > radio->clip_level)
+				radio->tx_clipper_hits++;
+		clipper_process(signal_samples[1], signal_num);
+	} else {
+		/* mono: the audio held at the clip level (BS.450 2.2.3.5:
+		 * never beyond +-75 kHz; RDS is added within its budget);
+		 * a CTCSS tone / DCS code takes its share off the voice and is
+		 * added after it (never beyond the rated deviation: TIA-603-E
+		 * 3.4.10), not pre-emphasized */
+		subaud_enc_cfg_t sc;
+		subaud_enc_status_t ss;
+		double clip = radio->clip_level;
+
+		subaud_enc_get_cfg(&radio->tx_subaud, &sc);
+		subaud_enc_get_status(&radio->tx_subaud, &ss);
+		if (ss.mode != SUBAUD_OFF && ss.tail != 2)
+			clip -= sc.level_hz / radio->fm_deviation;
+		for (i = 0; i < signal_num; i++)
+			if (fabs(signal_samples[0][i]) > clip) {
+				signal_samples[0][i] = (signal_samples[0][i] > 0.0) ? clip : -clip;
+				radio->tx_mpx_clipped++;
+			}
+		subaud_enc_add(&radio->tx_subaud, signal_samples[0], signal_num);
+	}
+}
+
+/* FM: the multiplex from the audio: pilot and difference on 38 kHz, RDS, subcarriers, then scaled to the deviation (Hz) */
+static void radio_tx_fm_multiplex(radio_t *radio, sample_t **signal_samples, int signal_num)
+{
+	int i;
+
+	/* Advance pilot phase if Stereo OR RDS is enabled */
+	if (radio->stereo || radio->rds || radio->rds2) {
+		double phasestep = radio->pilot_phasestep;
+		double phase = radio->tx_pilot_phase;
+		double start_phase = phase; /* Capture start phase for RDS */
+		
+		for (i = 0; i < signal_num; i++) {
+			/* Add pilot tone only if Stereo */
+			if (radio->stereo) {
+				/* pilot (19 kHz) and the difference on 38 kHz */
+				double s19, s38, sc_cos, a;
+
+				if (fm_fast_math_enabled()) {
+					fm_fast_sincos(phase * (65536.0 / (2.0 * M_PI)), &s19, &sc_cos);
+					fm_fast_sincos(phase * 2.0 * (65536.0 / (2.0 * M_PI)), &s38, &sc_cos);
+				} else {
+					s19 = sin(phase);
+					s38 = sin(phase * 2);
+				}
+				/* the audio part of the multiplex held at the clip
+				 * level (BS.450 2.2.3.5: never beyond +-75 kHz) */
+				a = signal_samples[0][i] + signal_samples[1][i] * s38;
+				if (fabs(a) > radio->clip_level) {
+					a = (a > 0.0) ? radio->clip_level : -radio->clip_level;
+					radio->tx_mpx_clipped++;
+				}
+				signal_samples[0][i] = a + s19 * radio->pilot_level;
+			}
+			
+			phase += phasestep;
+			if (phase >= 2.0 * M_PI)
+				phase -= 2.0 * M_PI;
+		}
+		radio->tx_pilot_phase = phase;
+
+		/* Add RDS subcarrier if enabled (phase-locked to pilot at 3x frequency) */
+		if (radio->rds || radio->rds2) {
+			rds_encoder_process(&radio->rds_enc, signal_samples[0], signal_num,
+					    start_phase, radio->pilot_phasestep);
+			
+			/*
+			 * TODO: RDS2 Additional Subcarriers (IEC 62106-2:2021)
+			 * ---------------------------------------------------
+			 * If rds2 flag is set, we should add 3 more BPSK streams:
+			 *
+			 *   Stream 2:  66.5 kHz   (free-running, NOT pilot harmonic)
+			 *   Stream 3:  71.25 kHz  (free-running, NOT pilot harmonic)
+			 *   Stream 4:  76.0 kHz   (4 x pilot, CAN be phase-locked)
+			 *
+			 * Implementation would look like:
+			 *   if (radio->rds2) {
+			 *       rds2_encoder_process(&radio->rds2_enc, signal_samples[0],
+			 *                            signal_num, start_phase, 
+			 *                            radio->pilot_phasestep);
+			 *   }
+			 *
+			 * Note: Streams 2 & 3 require independent NCOs because:
+			 *   - 66.5 kHz = 19 kHz x 3.5   (not integer harmonic)
+			 *   - 71.25 kHz = 19 kHz x 3.75 (not integer harmonic)
+			 *
+			 * Stream 4 can use: sin(pilot_phase * 4) for 76 kHz
+			 *
+			 * Injection level: ~2-5% per stream (same as original RDS)
+			 * Total RDS2 injection: up to 4 x 5% = 20% (aggressive)
+			 *
+			 * See rds.c for rds2_encoder_t stub structure.
+			 */
+		}
+	}
+	/* SCA subcarriers: their injection is outside the audio budget (radio_init) */
+	if (radio->sca_n)
+		radio_sca_tx(radio, signal_samples[0], signal_num);
+	if (radio->tx_tap)
+		radio->tx_tap(radio->tx_tap_arg, signal_samples[0], signal_num);
+	/* the multiplex into a file (--write-tx-mpx): as the modulator takes it */
+	if (radio->mpx_out[1].open)
+		radio_mpx_out_write(radio, 1, signal_samples[0], signal_num);
+	for (i = 0; i < signal_num; i++)
+		signal_samples[0][i] *= radio->fm_deviation;
+}
+
+/* AM with carrier: compandor, the guard against overshoot, the band limit and the modulator */
+static void radio_tx_am(radio_t *radio, sample_t **signal_samples, uint8_t *signal_power, int signal_num, float *baseband)
+{
+	int i;
+
+	/* Apply compandor (audio compressor) if enabled - before clipping (two-way: before
+	 * the scaler, above) */
+	if (radio->am_compandor && !radio->tx_scaler)
+		compress_audio(&radio->am_compandor_state, signal_samples[0], signal_num);
+	if (radio->am_broadcast && radio->tx_scaler) {
+		/* AM broadcast: the scaler held negative peaks at 100 %, positive at the option
+		 * (up to 125 %): a guard there only, counted (the symmetric soft clipper would cut
+		 * the positive peaks at 100 %) */
+		for (i = 0; i < signal_num; i++) {
+			if (signal_samples[0][i] > radio->am_pos_peak) {
+				signal_samples[0][i] = radio->am_pos_peak;
+				radio->tx_clipper_hits++;
+			} else if (signal_samples[0][i] < -1.0) {
+				signal_samples[0][i] = -1.0;
+				radio->tx_clipper_hits++;
+			}
+		}
+	} else {
+		/* also clip to prevent overshooting after audio filtering (counted) */
+		for (i = 0; i < signal_num; i++)
+			if (fabs(signal_samples[0][i]) > RADIO_CLIP_KNEE(radio))
+				radio->tx_clipper_hits++;
+		clipper_process(signal_samples[0], signal_num);
+	}
+	iir_process(&radio->tx_am_bw_limit, signal_samples[0], signal_num);
+	/* Debug: show peak audio level going into AM modulator */
+	{
+		static int am_dbg_cnt = 0;
+		if (++am_dbg_cnt >= 100) {
+			double peak = 0.0;
+			for (int j = 0; j < signal_num; j++)
+				if (fabs(signal_samples[0][j]) > peak)
+					peak = fabs(signal_samples[0][j]);
+			LOGP(DRADIO, LOGL_DEBUG, "AM audio peak: %.3f (mod depth %.0f%%)\n", peak, peak * 100.0);
+			am_dbg_cnt = 0;
+		}
+	}
+	am_modulate_complex(&radio->am_mod, signal_samples[0], signal_power, signal_num, baseband);
+}
+
 int radio_tx(radio_t *radio, float *baseband, int signal_num)
 {
 	int i;
-	int __attribute__((unused)) rc;
 	int audio_num;
 	sample_t *audio_samples[2];
 	sample_t *signal_samples[3];
@@ -4554,9 +4984,6 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	enum radio_test_signal test_signal;
 #if 0 /* TX debug */
 	int tx_debug_this_call;
-#endif
-#ifdef HAVE_ALSA
-	jitter_frame_t *jf;
 #endif
 #if 0 /* TX debug */
 	tx_dbg.call_count++;
@@ -4598,55 +5025,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	signal_samples[2] = radio->tx_signal_buffer + radio->signal_buffer_size * 2;
 	signal_power = radio->signal_power_buffer;
 
-	/* the keying (libtxctl): the carrier, what is sent (the live source, a file, silence),
-	 * the tail at a batch's end (a reverse burst / turn-off code), decided per block */
-	txctl_step(&radio->txctl, signal_num, &ko);
-	if (ko.close && radio->tx_item_open) {
-		wave_destroy_playback(&radio->tx_item_play);
-		radio->tx_item_open = 0;
-	}
-	if (ko.open) {
-		int rate = (int)radio->tx_audio_samplerate, ch = radio->tx_audio_channels;
-		wave_play_opts_t po;
-
-		memset(&po, 0, sizeof(po));
-		po.block = 1;	/* read in advance; a read waits for it (no gap at the start) */
-		memset(&radio->tx_item_play, 0, sizeof(radio->tx_item_play));
-		if (wave_create_playback_opts(&radio->tx_item_play, ko.name, &rate, &ch, 1.0, &po) < 0) {
-			LOGP(DRADIO, LOGL_ERROR, "TX: '%s' cannot be played now: left out\n", ko.name);
-			txctl_file_failed(&radio->txctl);
-			ko.src = TXCTL_SRC_NONE;
-		} else {
-			radio->tx_item_open = 1;
-			radio->tx_item_gain = ko.file_gain;
-		}
-	}
-	if (ko.keyup && radio->modulation == MODULATION_FM)
-		subaud_enc_reset(&radio->tx_subaud);	/* a new transmission: the tone / code from its start */
-	if (ko.tail) {
-		double tail_s = 0.0;
-
-		if (radio->modulation == MODULATION_FM)
-			tail_s = subaud_enc_tail(&radio->tx_subaud);
-		ko.carrier = txctl_tail(&radio->txctl, (int64_t)llround(tail_s * radio->signal_samplerate));
-	}
-	if (radio->txctl.st.seq != radio->txctl_seq) {
-		txctl_status_t ks;
-
-		radio->txctl_seq = radio->txctl.st.seq;
-		txctl_get_status(&radio->txctl, &ks);
-		if (ko.keyup) {
-			radio->tx_on_at = ks.now - signal_num;
-			LOGP(DRADIO, LOGL_NOTICE, "TX on (batch %lu): %s%s\n", ks.batches, (ks.src == TXCTL_SRC_FILE) ? "playing " : "live audio",
-			     (ks.src == TXCTL_SRC_FILE) ? ks.file : "");
-		} else if (ko.open && ks.src == TXCTL_SRC_FILE)
-			LOGP(DRADIO, LOGL_NOTICE, "TX: playing %s\n", ks.file);
-		if (ko.tail)
-			LOGP(DRADIO, LOGL_INFO, "TX: the tail\n");
-		if (!ko.carrier && radio->tx_carrier_prev)
-			LOGP(DRADIO, LOGL_NOTICE, "TX off (%.2f s on; %d queued)\n", (double)(ks.now - signal_num - radio->tx_on_at) / radio->signal_samplerate,
-			     ks.queued);
-	}
+	radio_tx_keying(radio, signal_num, &ko);
 	/* off (not the block that ramps it down): nothing sent, nothing processed; a sound card's
 	 * path still runs (its clock converter and jitter buffer follow the card: no old audio at
 	 * the next key-up), its audio dropped */
@@ -4666,91 +5045,12 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	case -1:
 		break;
 	case AUDIO_MODE_WAVEFILE:
-	{
-		int wave_got = wave_read(&radio->wave_tx_play, audio_samples, audio_num);
-#if 0 /* TX debug */
-		/* Track short reads from wave file - these cause sample gaps and pops */
-		if (wave_got < audio_num && wave_got > 0) {
-			static int short_read_count = 0;
-			short_read_count++;
-			LOGP(DRADIO, LOGL_NOTICE, "TX WAVE SHORT READ #%d at call %d: requested=%d got=%d (gap=%d samples)\n",
-			     short_read_count, tx_dbg.call_count, audio_num, wave_got, audio_num - wave_got);
-		}
-#endif
-		(void)wave_got;
-
-		/* the loop ended: a list from stdin read once, or an error (a bad
-		 * entry, a read error): said once, silence from then on */
-		if (!radio->wave_tx_play.left && !radio->tx_wave_ended) {
-			int st = wave_play_status(&radio->wave_tx_play);
-			if (st != 0) {
-				radio->tx_wave_ended = 1;
-				if (st < 0)
-					LOGP(DRADIO, LOGL_ERROR, "TX audio '%s' stopped on an error (%s): silence from now on\n", radio->tx_wave_file, strerror(-st));
-				else
-					LOGP(DRADIO, LOGL_NOTICE, "TX audio '%s' ended: silence from now on\n", radio->tx_wave_file);
-			}
-		}
+		radio_tx_read_wave(radio, audio_samples, audio_num);
 		break;
-	}
 #ifdef HAVE_ALSA
 	case AUDIO_MODE_AUDIODEV:
-		rc = sound_read(radio->tx_sound, audio_samples, radio->audio_buffer_size, radio->tx_audio_channels, NULL);
-		if (rc < 0) {
-			LOGP(DRADIO, LOGL_ERROR, "Failed to read from sound device (rc = %d)!\n", rc);
-			if (rc != -EPIPE)
-				return 0;
-			/* device reopened: nothing read this time, the jitter buffer bridges it */
-			LOGP(DRADIO, LOGL_ERROR, "Trying to recover.\n");
-			rc = 0;
-		}
-		{
-			/* the card's clock to the SDR's (ASRC), then the jitter buffer */
-			sample_t *in[2] = { audio_samples[0], audio_samples[1] };
-			int in_num = rc, ch;
-			if (radio->tx_asrc_on && rc > 0) {
-				int max = asrc_max_out(&radio->tx_asrc, rc);
-				if (max > radio->tx_asrc_buf_size) {
-					for (ch = 0; ch < 2; ch++)
-						radio->tx_asrc_buf[ch] = realloc(radio->tx_asrc_buf[ch], sizeof(sample_t) * max);
-					radio->tx_asrc_buf_size = max;
-				}
-				in[0] = radio->tx_asrc_buf[0];
-				in[1] = radio->tx_asrc_buf[1];
-				in_num = asrc_process(&radio->tx_asrc, audio_samples, rc, in, max);
-				if (in_num < 0)
-					in_num = 0;
-			}
-			for (ch = 0; ch < radio->tx_audio_channels && ch < 2; ch++) {
-				if (in_num > 0) {
-					jf = jitter_frame_alloc(NULL, NULL, (uint8_t *)in[ch], in_num * sizeof(*(in[ch])), 0, radio->tx_sequence[ch], radio->tx_timestamp[ch], 123);
-					if (jf)
-						jitter_save(&radio->tx_dejitter[ch], jf);
-					radio->tx_sequence[ch] += 1;
-					radio->tx_timestamp[ch] += in_num;
-				}
-				/* a gap fades to silence (not the jitter buffer's repeat: a buzz) */
-				jitter_load_samples(&radio->tx_dejitter[ch], (uint8_t *)audio_samples[ch], audio_num, sizeof(*(audio_samples[ch])), radio_conceal_fade, &radio->tx_conceal[ch]);
-				if (!radio->tx_dejitter[ch].in_conceal && audio_num > 0) {
-					radio->tx_conceal[ch].active = 0;
-					radio->tx_conceal[ch].last = audio_samples[ch][audio_num - 1];
-				}
-			}
-			/* the fill after the transmitter took its part: the newest
-			 * sample's end less the jitter buffer's read position */
-			if (radio->tx_asrc_on && radio->tx_dejitter[0].window_valid) {
-				struct timespec ts;
-				double fill = (double)(int32_t)(radio->tx_timestamp[0] - radio->tx_dejitter[0].window_timestamp);
-				clock_gettime(CLOCK_MONOTONIC, &ts);
-				asrc_update(&radio->tx_asrc, fill, ts.tv_sec + ts.tv_nsec * 1e-9);
-				radio->tx_asrc_log += (double)audio_num / radio->tx_audio_samplerate;
-				if (radio->tx_asrc_log >= 10.0) {
-					radio->tx_asrc_log = 0.0;
-					LOGP(DRADIO, LOGL_INFO, "TX audio clock: %+.1f ppm against the sound card, buffer %.1f ms (target %.0f), %d re-centres\n",
-					     asrc_ppm(&radio->tx_asrc), fill * 1000.0 / radio->tx_audio_samplerate, 50.0, radio->tx_asrc.recentres);
-				}
-			}
-		}
+		if (radio_tx_read_card(radio, audio_samples, audio_num) < 0)
+			return 0;
 		break;
 #endif
 	case AUDIO_MODE_TESTTONE:
@@ -4827,32 +5127,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	}
 #endif
 
-	/* convert mono/stereo, generate differential signal */
-	/* (Skip this if we want pure clean signal, but let's keep it to test stereo proc) */
-	if (radio->stereo && radio->tx_audio_channels == 1) {
-		/* mono to stereo: scale sum to (1-pilot), differential signal is 0 */
-		double sum_scale = radio->fm_compandor ? 0.91 : 0.9;
-		for (i = 0; i < audio_num; i++) {
-			audio_samples[0][i] *= sum_scale;
-			audio_samples[1][i] = 0.0;
-		}
-	}
-	if (radio->stereo && radio->tx_audio_channels == 2) {
-		/* stereo: sum and diff each get (1-pilot)/2 */
-		double half_scale = radio->fm_compandor ? 0.455 : 0.45;
-		double left, right;
-		for (i = 0; i < audio_num; i++) {
-			left = audio_samples[0][i];
-			right = audio_samples[1][i];
-			audio_samples[0][i] = (left + right) * half_scale;
-			audio_samples[1][i] = (left - right) * half_scale;
-		}
-	}
-	if (!radio->stereo && radio->tx_audio_channels == 2) {
-		/* stereo to mono: sum both channel */
-		for (i = 0; i < audio_num; i++)
-			audio_samples[0][i] = (audio_samples[0][i] + audio_samples[1][i]) / 2.0;
-	}
+	radio_tx_matrix(radio, audio_samples, audio_num);
 
 #if 0 /* TX debug: Stage 2 */
 	/* === TX DEBUG: Stage 2 - After stereo matrix === */
@@ -4863,87 +5138,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	}
 #endif
 
-	/* remove DC */
-	// iir_process(&radio->tx_dc_removal[0], audio_samples[0], audio_num);
-	// if (radio->stereo)
-	// 	iir_process(&radio->tx_dc_removal[1], audio_samples[1], audio_num);
-	
-	/* 
-	 * DC OFFSET REMOVAL
-	 * -----------------
-	 * We use a recursive DC blocker filter: y[n] = x[n] - x[n-1] + R * y[n-1]
-	 * R = 0.9995 corresponds to a cutoff of approx 10Hz at 48kHz.
-	 * 
-	 * JUSTIFICATION:
-	 * 1. The previous IIR highpass filter from libfilter was ineffective, leaving a DC 
-	 *    offset (up to 0.02) in the signal.
-	 * 2. This DC offset caused asymmetric clipping and generated a strong 2nd harmonic 
-	 *    distortion (2 kHz tone from a 1 kHz fundamental).
-	 * 3. This manual implementation ensures the signal is centered at 0.0 before modulation.
-	 */
-	{
-		double R = 0.9995;
-		double x, y;
-		int i;
-		
-		/* Channel 0 (Left/Mono) */
-		for (i = 0; i < audio_num; i++) {
-			x = audio_samples[0][i];
-			y = x - radio->tx_dc_prev_x[0] + R * radio->tx_dc_prev_y[0];
-			radio->tx_dc_prev_x[0] = x;
-			radio->tx_dc_prev_y[0] = y;
-			audio_samples[0][i] = y;
-		}
-
-		/* Channel 1 (Right) */
-		if (radio->stereo) {
-			for (i = 0; i < audio_num; i++) {
-				x = audio_samples[1][i];
-				y = x - radio->tx_dc_prev_x[1] + R * radio->tx_dc_prev_y[1];
-				radio->tx_dc_prev_x[1] = x;
-				radio->tx_dc_prev_y[1] = y;
-				audio_samples[1][i] = y;
-			}
-		}
-	}
-
-
-
-	/* gain volume */
-	if (radio->volume != 1.0) {
-		for (i = 0; i < audio_num; i++)
-			audio_samples[0][i] *= radio->volume;
-		if (radio->stereo) {
-			for (i = 0; i < audio_num; i++)
-				audio_samples[1][i] *= radio->volume;
-		}
-	}
-
-	/* CTCSS / DCS sent: the voice above 300 Hz (clear of them) */
-	if (radio->modulation == MODULATION_FM) {
-		subaud_enc_status_t ss;
-
-		subaud_enc_get_status(&radio->tx_subaud, &ss);
-		if (ss.mode != SUBAUD_OFF) {
-			subaud_hp_process(&radio->tx_subaud_hp[0], audio_samples[0], audio_num);
-			if (radio->stereo)
-				subaud_hp_process(&radio->tx_subaud_hp[1], audio_samples[1], audio_num);
-		}
-	}
-
-	/* FM at the audio rate (radio.h): the compandor (an option), the
-	 * pre-emphasis with the 15 kHz band limit, the limiter last */
-	if (radio->tx_fir) {
-		if (radio->fm_compandor) {
-			compress_audio(&radio->fm_compandor_state, audio_samples[0], audio_num);
-			if (radio->stereo)
-				compress_audio(&radio->fm_compandor_state, audio_samples[1], audio_num);
-		}
-		radio_txf_process(radio->tx_fir, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num);
-		/* two-way: the scaler instead, at the signal rate (below) */
-		if (!radio->tx_scaler)
-			radio_txlim_process(radio->tx_lim, audio_samples[0], radio->stereo ? audio_samples[1] : NULL, audio_num);
-	}
+	radio_tx_audio_rate(radio, audio_samples, audio_num);
 
 #if 0 /* TX debug: Stage 3 */
 	/* === TX DEBUG: Stage 3 - After DC removal + volume === */
@@ -5000,40 +5195,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 	 * and modulate */
 	switch (radio->modulation) {
 	case MODULATION_FM:
-		/* compandor, pre-emphasis, band limit and limiter ran at the
-		 * audio rate (radio.h); the clipper stays as a guard, counted
-		 * (the limiter leaves it nothing) */
-		for (i = 0; i < signal_num; i++)
-			if (fabs(signal_samples[0][i]) > RADIO_CLIP_KNEE(radio))
-				radio->tx_clipper_hits++;
-		clipper_process(signal_samples[0], signal_num);
-
-		if (radio->stereo) {
-			for (i = 0; i < signal_num; i++)
-				if (fabs(signal_samples[1][i]) > radio->clip_level)
-					radio->tx_clipper_hits++;
-			clipper_process(signal_samples[1], signal_num);
-		} else {
-			/* mono: the audio held at the clip level (BS.450 2.2.3.5:
-			 * never beyond +-75 kHz; RDS is added within its budget);
-			 * a CTCSS tone / DCS code takes its share off the voice and is
-			 * added after it (never beyond the rated deviation: TIA-603-E
-			 * 3.4.10), not pre-emphasized */
-			subaud_enc_cfg_t sc;
-			subaud_enc_status_t ss;
-			double clip = radio->clip_level;
-
-			subaud_enc_get_cfg(&radio->tx_subaud, &sc);
-			subaud_enc_get_status(&radio->tx_subaud, &ss);
-			if (ss.mode != SUBAUD_OFF && ss.tail != 2)
-				clip -= sc.level_hz / radio->fm_deviation;
-			for (i = 0; i < signal_num; i++)
-				if (fabs(signal_samples[0][i]) > clip) {
-					signal_samples[0][i] = (signal_samples[0][i] > 0.0) ? clip : -clip;
-					radio->tx_mpx_clipped++;
-				}
-			subaud_enc_add(&radio->tx_subaud, signal_samples[0], signal_num);
-		}
+		radio_tx_fm_clip(radio, signal_samples, signal_num);
 
 #if 0 /* TX debug: Stage 5 - clipper */
 		/* === TX DEBUG: Stage 5 - After pre-emphasis + clipper === */
@@ -5051,85 +5213,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		}
 #endif
 		
-		/* Advance pilot phase if Stereo OR RDS is enabled */
-		if (radio->stereo || radio->rds || radio->rds2) {
-			double phasestep = radio->pilot_phasestep;
-			double phase = radio->tx_pilot_phase;
-			double start_phase = phase; /* Capture start phase for RDS */
-			
-			for (i = 0; i < signal_num; i++) {
-				/* Add pilot tone only if Stereo */
-				if (radio->stereo) {
-					/* pilot (19 kHz) and the difference on 38 kHz */
-					double s19, s38, sc_cos, a;
-
-					if (fm_fast_math_enabled()) {
-						fm_fast_sincos(phase * (65536.0 / (2.0 * M_PI)), &s19, &sc_cos);
-						fm_fast_sincos(phase * 2.0 * (65536.0 / (2.0 * M_PI)), &s38, &sc_cos);
-					} else {
-						s19 = sin(phase);
-						s38 = sin(phase * 2);
-					}
-					/* the audio part of the multiplex held at the clip
-					 * level (BS.450 2.2.3.5: never beyond +-75 kHz) */
-					a = signal_samples[0][i] + signal_samples[1][i] * s38;
-					if (fabs(a) > radio->clip_level) {
-						a = (a > 0.0) ? radio->clip_level : -radio->clip_level;
-						radio->tx_mpx_clipped++;
-					}
-					signal_samples[0][i] = a + s19 * radio->pilot_level;
-				}
-				
-				phase += phasestep;
-				if (phase >= 2.0 * M_PI)
-					phase -= 2.0 * M_PI;
-			}
-			radio->tx_pilot_phase = phase;
-
-			/* Add RDS subcarrier if enabled (phase-locked to pilot at 3x frequency) */
-			if (radio->rds || radio->rds2) {
-				rds_encoder_process(&radio->rds_enc, signal_samples[0], signal_num,
-						    start_phase, radio->pilot_phasestep);
-				
-				/*
-				 * TODO: RDS2 Additional Subcarriers (IEC 62106-2:2021)
-				 * ---------------------------------------------------
-				 * If rds2 flag is set, we should add 3 more BPSK streams:
-				 *
-				 *   Stream 2:  66.5 kHz   (free-running, NOT pilot harmonic)
-				 *   Stream 3:  71.25 kHz  (free-running, NOT pilot harmonic)
-				 *   Stream 4:  76.0 kHz   (4 x pilot, CAN be phase-locked)
-				 *
-				 * Implementation would look like:
-				 *   if (radio->rds2) {
-				 *       rds2_encoder_process(&radio->rds2_enc, signal_samples[0],
-				 *                            signal_num, start_phase, 
-				 *                            radio->pilot_phasestep);
-				 *   }
-				 *
-				 * Note: Streams 2 & 3 require independent NCOs because:
-				 *   - 66.5 kHz = 19 kHz x 3.5   (not integer harmonic)
-				 *   - 71.25 kHz = 19 kHz x 3.75 (not integer harmonic)
-				 *
-				 * Stream 4 can use: sin(pilot_phase * 4) for 76 kHz
-				 *
-				 * Injection level: ~2-5% per stream (same as original RDS)
-				 * Total RDS2 injection: up to 4 x 5% = 20% (aggressive)
-				 *
-				 * See rds.c for rds2_encoder_t stub structure.
-				 */
-			}
-		}
-		/* SCA subcarriers: their injection is outside the audio budget (radio_init) */
-		if (radio->sca_n)
-			radio_sca_tx(radio, signal_samples[0], signal_num);
-		if (radio->tx_tap)
-			radio->tx_tap(radio->tx_tap_arg, signal_samples[0], signal_num);
-		/* the multiplex into a file (--write-tx-mpx): as the modulator takes it */
-		if (radio->mpx_out[1].open)
-			radio_mpx_out_write(radio, 1, signal_samples[0], signal_num);
-		for (i = 0; i < signal_num; i++)
-			signal_samples[0][i] *= radio->fm_deviation;
+		radio_tx_fm_multiplex(radio, signal_samples, signal_num);
 
 #if 0 /* TX debug: Stage 6 - deviation */
 		/* === TX DEBUG: Stage 6 - Final composite (after pilot+RDS, before FM mod) === */
@@ -5178,44 +5262,7 @@ int radio_tx(radio_t *radio, float *baseband, int signal_num)
 		fm_modulate_complex(&radio->fm_mod, signal_samples[0], signal_power, signal_num, baseband);
 		break;
 	case MODULATION_AM_DSB:
-		/* Apply compandor (audio compressor) if enabled - before clipping (two-way: before
-		 * the scaler, above) */
-		if (radio->am_compandor && !radio->tx_scaler)
-			compress_audio(&radio->am_compandor_state, signal_samples[0], signal_num);
-		if (radio->am_broadcast && radio->tx_scaler) {
-			/* AM broadcast: the scaler held negative peaks at 100 %, positive at the option
-			 * (up to 125 %): a guard there only, counted (the symmetric soft clipper would cut
-			 * the positive peaks at 100 %) */
-			for (i = 0; i < signal_num; i++) {
-				if (signal_samples[0][i] > radio->am_pos_peak) {
-					signal_samples[0][i] = radio->am_pos_peak;
-					radio->tx_clipper_hits++;
-				} else if (signal_samples[0][i] < -1.0) {
-					signal_samples[0][i] = -1.0;
-					radio->tx_clipper_hits++;
-				}
-			}
-		} else {
-			/* also clip to prevent overshooting after audio filtering (counted) */
-			for (i = 0; i < signal_num; i++)
-				if (fabs(signal_samples[0][i]) > RADIO_CLIP_KNEE(radio))
-					radio->tx_clipper_hits++;
-			clipper_process(signal_samples[0], signal_num);
-		}
-		iir_process(&radio->tx_am_bw_limit, signal_samples[0], signal_num);
-		/* Debug: show peak audio level going into AM modulator */
-		{
-			static int am_dbg_cnt = 0;
-			if (++am_dbg_cnt >= 100) {
-				double peak = 0.0;
-				for (int j = 0; j < signal_num; j++)
-					if (fabs(signal_samples[0][j]) > peak)
-						peak = fabs(signal_samples[0][j]);
-				LOGP(DRADIO, LOGL_DEBUG, "AM audio peak: %.3f (mod depth %.0f%%)\n", peak, peak * 100.0);
-				am_dbg_cnt = 0;
-			}
-		}
-		am_modulate_complex(&radio->am_mod, signal_samples[0], signal_power, signal_num, baseband);
+		radio_tx_am(radio, signal_samples, signal_power, signal_num, baseband);
 		break;
 	case MODULATION_AM_USB:
 		/* also clip to prevent overshooting after audio filtering (counted) */
