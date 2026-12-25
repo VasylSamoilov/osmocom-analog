@@ -3630,6 +3630,8 @@ void sdr_close(void *inst)
 
 	LOGP(DSDR, LOGL_DEBUG, "Close SDR device\n");
 
+	if (!sdr)
+		return;
 	if (sdr->threads) {
 		if (sdr->thread_write.running) {
 			LOGP(DSDR, LOGL_DEBUG, "Thread sending exit!\n");
