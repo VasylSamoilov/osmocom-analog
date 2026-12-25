@@ -10628,6 +10628,7 @@ static void rds_clear_station(rds_decoder_t *rds)
 	rds->ct_valid = 0;
 	rds->ct_status = RDS_STATUS_NONE;
 	rds->eon_count = 0;
+	rds->tmc_asm.pending = 0;
 }
 
 /* Another station on this frequency: two groups have to name it, as a block A with an error that the check word does not show looks like one too */
