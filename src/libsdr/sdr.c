@@ -514,7 +514,6 @@ static double usable_half(const sdr_t *sdr, int tx)
  * the rate, flat to 0.1 dB; the HackRF 0.75 x, its only alias filter; the LimeSDR the span x 1.2,
  * at least 1.4 MHz), else the bandwidth configured (the rate, or one the device lists).
  * Only the UHD, SoapySDR and RTL-SDR opens set an analog bandwidth (rpitx has none). */
-#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
 #ifdef HAVE_RPITX
 /* the calibration store: rpitx is the Pi itself, named by the board's serial */
 static void rpitx_cal_device(void)
@@ -527,6 +526,7 @@ static void rpitx_cal_device(void)
 }
 #endif
 
+#if defined(HAVE_UHD) || defined(HAVE_SOAPY) || defined(HAVE_RTLSDR)
 static double lo_bandwidth(const char *dir, double bw, int given, const sdr_lo_plan_t *p, int rate, const sdr_device_rule_t *rule, double span)
 {
 	double need = rate + 2.0 * fabs(p->lo_offset);
