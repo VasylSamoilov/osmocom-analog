@@ -28,7 +28,10 @@ the backend one registration). Several stations = several processes.
    after it (modulation, audio in / out, stereo, RDS fields, servers,
    files, deviation, bandwidth, volume, AFC, ...) is that station's until
    the next `-f`. The config file (~/.osmocom/analog/radio.conf) is read
-   first, so it gives defaults. One `-f` anywhere: as today. SDR options
+   first, so it gives defaults; a line `station <n> <option> [<value>]`
+   in it is for the station of the `-f` number n only (from 1), read when
+   that `-f` is read (`config.save` writes such lines with several
+   stations, docs/CONTROL.md). One `-f` anywhere: as today. SDR options
    (`--sdr-*`) and process options (log level, real time priority) are
    process-wide wherever they stand. Flag options (`--stereo`, `--rds`)
    take no value, so per-station lists (`-M fm -M am`) would not work for

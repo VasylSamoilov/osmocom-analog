@@ -472,6 +472,27 @@ Measured:
   9.5 %, stereo locked, RDS decoded.
 - Without these options the RX and TX output is unchanged (byte for byte).
 
+## Config file
+
+`~/.osmocom/analog/radio.conf` (or `--config <file>`) is read before the command
+line: one option per line, without the dashes. Its lines are defaults for all
+stations. A line `station <n> <option> [<value>]` is for one station only, the
+one that the `-f` number `<n>` starts (1: the first, also when no `-f` is given):
+
+```
+rx-soft-mute 20
+station 2 rx-soft-mute 12
+station 2 rds-set "ps=RADIO 2"
+station 2 sca-set 0.inj=8
+```
+
+It is read when that `-f` is read: after the lines for all stations and the
+options before the first `-f`, before the options after its `-f`. Only station
+options can stand there (not `frequency`, not the options of the program and of
+the SDR). Lines of a station that is not started are not used (a notice).
+`osmo-ctl <socket> do config.save` writes the settings changed while the program
+runs into this file (docs/CONTROL.md): with several stations as such lines.
+
 ## Key Options
 
 | Option | Description |

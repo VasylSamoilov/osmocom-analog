@@ -47,6 +47,7 @@ echo_suppressor_config_t echo_suppressor_config = {
 typedef struct given {
 	struct given *next;
 	const char *param;	/* the first parameter, NULL: it has none */
+	int scope;		/* options_command_scope() when it was read */
 } given_t;
 
 typedef struct option {
@@ -60,6 +61,9 @@ typedef struct option {
 static option_t *option_head = NULL;
 static option_t **option_tailp = &option_head;
 static char config_path[256];	/* selected_config_file with the home directory */
+static const char *scope_word;	/* options_scope_word() */
+static int config_scope;	/* of the config file line that is handled */
+static int command_scope;	/* options_command_scope() */
 
 static struct options_strdup_entry {
 	struct options_strdup_entry *next;
@@ -118,6 +122,47 @@ static int is_white(char c)
 	return (unsigned char)c <= ' ';
 }
 
+void options_scope_word(const char *word)
+{
+	scope_word = word;
+}
+
+int options_scope(void)
+{
+	return config_scope;
+}
+
+void options_command_scope(int scope)
+{
+	command_scope = scope;
+}
+
+/* Where the option of a config file line begins, and the object the line is for (0: none) */
+static const char *line_scope(const char *line, const char *end, int *scope)
+{
+	size_t n = scope_word ? strlen(scope_word) : 0;
+	const char *p;
+	int value = 0;
+
+	*scope = 0;
+	while (line < end && is_white(*line))
+		line++;
+	if (!n || (size_t)(end - line) <= n || memcmp(line, scope_word, n) || !is_white(line[n]))
+		return line;
+	for (p = line + n; p < end && is_white(*p); p++)
+		;
+	if (p == end || *p < '0' || *p > '9')
+		return line;
+	for (; p < end && *p >= '0' && *p <= '9' && value < 100000; p++)
+		value = value * 10 + (*p - '0');
+	if (!value || (p < end && !is_white(*p)))
+		return line;
+	while (p < end && is_white(*p))
+		p++;
+	*scope = value;
+	return p;
+}
+
 int options_config_file(int argc, char *argv[], const char *_config_file, int (*handle_options)(int short_option, int argi, char *argv[]))
 {
 	static const char *home;
@@ -125,9 +170,10 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 	FILE *fp;
 	char buffer[256], opt[256], param[256], *p, *args[16];
 	char params[1024];
+	const char *start;
 	int line, len;
 	int rc = 1;
-	int i, j, quote;
+	int i, j, quote, scope;
 	option_t *option;
 
 	/* select for alternative config file */
@@ -174,10 +220,14 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 		/* cut away new-line and white spaces */
 		while (buffer[0] && is_white(buffer[strlen(buffer) - 1]))
 			 buffer[strlen(buffer) - 1] = '\0';
-		p = buffer;
-		/* remove white spaces in front of first keyword */
-		while (*p && is_white(*p))
-			p++;
+		/* remove white spaces in front of first keyword, and the object of the line */
+		start = line_scope(buffer, buffer + strlen(buffer), &scope);
+		p = buffer + (start - buffer);
+		if ((scope && !*p) || (scope_word && !scope && !strncmp(p, scope_word, strlen(scope_word)) && is_white(p[strlen(scope_word)]))) {
+			LOGP(DOPTIONS, LOGL_ERROR, "Config file '%s' at line %d: '%s <number from 1> <option> [<value>]', use '-h' for help!\n", selected_config_file, line, scope_word);
+			rc = -EINVAL;
+			goto done;
+		}
 		/* ignore '#' lines */
 		if (*p == '#')
 			continue;
@@ -267,7 +317,9 @@ int options_config_file(int argc, char *argv[], const char *_config_file, int (*
 		}
 		if (!i)
 			args[0] = argv[0];
+		config_scope = scope;
 		rc = handle_options(option->short_option, 0, args);
+		config_scope = 0;
 		if (rc <= 0)
 			goto done;
 	}
@@ -288,6 +340,7 @@ static void remember_given(option_t *option, const char *param)
 		abort();
 	}
 	given->param = param;
+	given->scope = command_scope;
 	given->next = option->given;
 	option->given = given;
 }
@@ -413,7 +466,39 @@ static int param_sets(const char *param, const char *end, const char *key)
 	return !found ? 0 : (keys == 1) ? 1 : 2;
 }
 
+int options_command_line_has(int argc, char *argv[], const char *long_option)
+{
+	const option_t *wanted = find_option(long_option), *option;
+	int argi;
+
+	for (argi = 1; wanted && argi < argc; argi++) {
+		if (!strcmp(argv[argi], "--config")) {
+			argi++;
+			continue;
+		}
+		if (!strcmp(argv[argi], "--no-config"))
+			continue;
+		if (argv[argi][0] != '-')
+			break;
+		for (option = option_head; option; option = option->next) {
+			if (argv[argi][1] == '-' ? !strcmp(argv[argi] + 2, option->long_option) : (argv[argi][1] == option->short_option && !argv[argi][2]))
+				break;
+		}
+		if (!option)
+			break;
+		if (option == wanted)
+			return 1;
+		argi += option->parameter_count;
+	}
+	return 0;
+}
+
 int option_on_command_line(const char *long_options, const char *key)
+{
+	return option_on_command_line_of(0, long_options, key);
+}
+
+int option_on_command_line_of(int scope, const char *long_options, const char *key)
 {
 	const option_t *option;
 	const given_t *given;
@@ -423,6 +508,8 @@ int option_on_command_line(const char *long_options, const char *key)
 	for (name = strtok_r(names, " ", &next); name; name = strtok_r(NULL, " ", &next)) {
 		option = find_option(name);
 		for (given = option ? option->given : NULL; given; given = given->next) {
+			if (scope && given->scope != scope)
+				continue;
 			if (!key || (given->param && param_sets(given->param, given->param + strlen(given->param), key)))
 				return 1;
 		}
@@ -432,19 +519,24 @@ int option_on_command_line(const char *long_options, const char *key)
 
 /* The line of the config file that options_config_file() reads as this option and value;
  * NULL or why it cannot be written */
-static const char *option_line(char *line, size_t size, const char *long_option, const char *key, const char *value)
+static const char *option_line(char *line, size_t size, int scope, const char *long_option, const char *key, const char *value)
 {
 	const option_t *option = find_option(long_option);
+	char object[64] = "";
 	size_t n;
 	int quote = !key && value && !value[0];
 	const char *p;
 
 	if (!option)
 		return "this program does not have the option";
+	if (scope && !scope_word)
+		return "the config file of this program has no lines for one of several";
+	if (scope)
+		snprintf(object, sizeof(object), "%s %d ", scope_word, scope);
 	if (!value) {
 		if (option->parameter_count)
 			return "the option takes a value";
-		snprintf(line, size, "%s\n", long_option);
+		snprintf(line, size, "%s%s\n", object, long_option);
 		return NULL;
 	}
 	if (option->parameter_count != 1)
@@ -459,7 +551,7 @@ static const char *option_line(char *line, size_t size, const char *long_option,
 		if (strchr(" #'\"\\", *p))
 			quote = 1;
 	}
-	n = snprintf(line, size, "%s %s%s", long_option, quote ? "\"" : "", key ? key : "");
+	n = snprintf(line, size, "%s%s %s%s", object, long_option, quote ? "\"" : "", key ? key : "");
 	for (p = value; *p && n + 3 < size; p++) {
 		if (*p == '"' || *p == '\\')
 			line[n++] = '\\';
@@ -474,18 +566,20 @@ static const char *option_line(char *line, size_t size, const char *long_option,
 	return NULL;
 }
 
-/* Does this line of the config file set the option, by its long or short name, and the key?
- * The result is that of param_sets() */
-static int line_sets(const char *line, size_t len, const char *long_option, const char *key)
+/* Does this line of the config file set the option, by its long or short name, and the key, for this
+ * object (0: for none)? The result is that of param_sets() */
+static int line_sets(const char *line, size_t len, int scope, const char *long_option, const char *key)
 {
 	const option_t *option = find_option(long_option);
 	const char *end = line + len;
 	size_t n;
+	int line_is_for;
 
 	if (!option)
 		return 0;
-	while (line < end && is_white(*line))
-		line++;
+	line = line_scope(line, end, &line_is_for);
+	if (line_is_for != scope)
+		return 0;
 	for (n = 0; line + n < end && !is_white(line[n]); n++)
 		;
 	if (!(n == strlen(long_option) && !memcmp(line, long_option, n)) && !(n == 1 && line[0] == option->short_option))
@@ -499,13 +593,13 @@ static int line_sets(const char *line, size_t len, const char *long_option, cons
 }
 
 /* the same for any of several options, their names separated by spaces */
-static int line_sets_any(const char *line, size_t len, const char *long_options)
+static int line_sets_any(const char *line, size_t len, int scope, const char *long_options)
 {
 	char names[256], *name, *next;
 
 	snprintf(names, sizeof(names), "%s", long_options ? long_options : "");
 	for (name = strtok_r(names, " ", &next); name; name = strtok_r(NULL, " ", &next)) {
-		if (line_sets(line, len, name, NULL))
+		if (line_sets(line, len, scope, name, NULL))
 			return 1;
 	}
 	return 0;
@@ -522,12 +616,12 @@ static char *put_line(char *text, const option_save_t *o, const char *line)
 	for (p = text; *p; p = next) {
 		next = strchr(p, '\n');
 		next = next ? next + 1 : p + strlen(p);
-		sets = line_sets(p, next - p, o->option, o->key);
+		sets = line_sets(p, next - p, o->scope, o->option, o->key);
 		if (sets == 1) {
 			old = p;
 			old_end = next;
 			last = 1;
-		} else if (sets || line_sets_any(p, next - p, o->also)) {
+		} else if (sets || line_sets_any(p, next - p, o->scope, o->also)) {
 			last = 0;
 		}
 	}
@@ -548,6 +642,20 @@ static char *put_line(char *text, const option_save_t *o, const char *line)
 	}
 	free(text);
 	return new;
+}
+
+/* Has the text a line that sets the option, or one of the others of the same value, for its object? */
+static int text_sets(const char *text, const option_save_t *o)
+{
+	const char *p, *next;
+
+	for (p = text; *p; p = next) {
+		next = strchr(p, '\n');
+		next = next ? next + 1 : p + strlen(p);
+		if (line_sets(p, next - p, o->scope, o->option, o->key) || line_sets_any(p, next - p, o->scope, o->also))
+			return 1;
+	}
+	return 0;
 }
 
 /* The whole file as text, an empty text if there is no file; NULL with errno set */
@@ -627,6 +735,7 @@ int options_save(option_save_t *options, int count)
 {
 	char line[255], *real, *text, *new;
 	const char *path;
+	option_save_t put;
 	struct stat st;
 	int i, rc = 0, exists, lines = 0;
 
@@ -642,10 +751,13 @@ int options_save(option_save_t *options, int count)
 		return rc;
 	}
 	for (i = 0; i < count; i++) {
-		options[i].refused = option_line(line, sizeof(line), options[i].option, options[i].key, options[i].value);
+		put = options[i];
+		if (put.scope_only && !text_sets(text, &put))
+			put.scope = 0;
+		options[i].refused = option_line(line, sizeof(line), put.scope, put.option, put.key, put.value);
 		if (options[i].refused)
 			continue;
-		new = put_line(text, &options[i], line);
+		new = put_line(text, &put, line);
 		if (!new) {
 			rc = -ENOMEM;
 			break;
@@ -682,5 +794,7 @@ void options_free(void)
 		free(o);
 	}
 	option_tailp = &option_head;
+	scope_word = NULL;
+	command_scope = 0;
 }
 

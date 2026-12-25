@@ -78,8 +78,9 @@ typedef struct {
 } rds_callback_ctx_t;
 
 /* one station: its options, RDS, servers and files */
-#define RDS_SET_MAX	40	/* --rds-set, there are fewer settings */
-#define SCA_SET_MAX	96	/* --sca-set */
+/* each setting once in the lines for all stations, in the lines of the station and on the command line */
+#define RDS_SET_MAX	96	/* --rds-set */
+#define SCA_SET_MAX	160	/* --sca-set */
 
 typedef struct station {
 	const char *rds_paging_pipe_path;
@@ -575,6 +576,11 @@ static void print_help(const char *arg0)
 	printf(" --config [~/]<path to config file>\n");
 	printf("        Give a config file to use. If it starts with '~/', path is at home dir.\n");
 	printf("        Each line in config file is one option, '-' or '--' must not be given!\n");
+	printf("        A line 'station <n> <option> [<value>]' is for one station only: the one\n");
+	printf("        that the -f number <n> starts (1: the first, also without -f). It is\n");
+	printf("        read when that -f is read: after the lines for all stations and the\n");
+	printf("        options before the first -f, before the options after its -f. Station\n");
+	printf("        options only (not -f, not those of the program and of the SDR).\n");
 	printf(" -f --frequency <frequency>\n");
 	printf("        Give frequency in Hertz. Starts a station: station options before\n");
 	printf("        the first -f (and in the config file) are defaults, the ones after a\n");
@@ -1107,6 +1113,7 @@ static const char *kind_names[] = { "fm", "am", "usb", "lsb" };
 static struct {
 	int short_option;
 	const char *name;
+	int params;
 	int kinds;
 } opt_table[128];
 static int opt_table_num;
@@ -1120,6 +1127,7 @@ static void opt(int short_option, const char *long_option, int parameter_count, 
 	}
 	opt_table[opt_table_num].short_option = short_option;
 	opt_table[opt_table_num].name = long_option;
+	opt_table[opt_table_num].params = parameter_count;
 	opt_table[opt_table_num].kinds = kinds;
 	opt_table_num++;
 }
@@ -1419,10 +1427,87 @@ static int station_sca_set(station_t *s)
 	return 0;
 }
 
+static int handle_options(int short_option, int argi, char **argv);
+
+/* A line of the config file for one station ("station <n> <option> [<value>]"), kept until that
+ * station is made */
+typedef struct station_line {
+	int station;		/* from 1 */
+	int short_option;
+	char *args[2];
+} station_line_t;
+
+static station_line_t *station_lines;
+static int station_lines_n;
+static int station_lines_read;	/* they are handled now */
+
+static int station_line_keep(int station, int short_option, int argi, char **argv)
+{
+	int i = opt_find(short_option), k;
+	station_line_t *line;
+
+	if (station > STATIONS_MAX) {
+		fprintf(stderr, "Config file: 'station %d': there are at most %d stations, use '-h' for help!\n", station, STATIONS_MAX);
+		return -EINVAL;
+	}
+	if (i < 0 || short_option == 'f' || opt_table[i].kinds == KIND_PROCESS) {
+		fprintf(stderr, "Config file: 'station %d %s': only the options of a station (not -f, not those of the program and of the SDR), use '-h' for help!\n",
+			station, (i < 0) ? "<SDR option>" : opt_table[i].name);
+		return -EINVAL;
+	}
+	line = realloc(station_lines, (station_lines_n + 1) * sizeof(*line));
+	if (!line) {
+		fprintf(stderr, "No mem!\n");
+		abort();
+	}
+	station_lines = line;
+	line += station_lines_n++;
+	line->station = station;
+	line->short_option = short_option;
+	for (k = 0; k < 2; k++)
+		line->args[k] = (k < opt_table[i].params) ? argv[argi + k] : argv[0];
+	return 1;
+}
+
+/* The lines of a station into the station that st points at. They are defaults of that station: no
+ * option of them counts as given on the command line. */
+static int station_lines_apply(int station)
+{
+	int from_command_line = options_from_command_line, i, rc = 1;
+
+	options_from_command_line = 0;
+	station_lines_read = 1;
+	for (i = 0; i < station_lines_n && rc > 0; i++) {
+		if (station_lines[i].station == station)
+			rc = handle_options(station_lines[i].short_option, 0, station_lines[i].args);
+	}
+	station_lines_read = 0;
+	options_from_command_line = from_command_line;
+	return rc;
+}
+
+/* After the command line: the lines of stations that were not started are named, all are dropped */
+static void station_lines_end(void)
+{
+	int i, told = 0;
+
+	for (i = 0; i < station_lines_n; i++) {
+		if (station_lines[i].station <= num_stations || (told & (1 << station_lines[i].station)))
+			continue;
+		told |= 1 << station_lines[i].station;
+		LOGP(DRADIO, LOGL_NOTICE, "Config file: the lines of station %d are not used, %d station(s) started\n", station_lines[i].station, num_stations);
+	}
+	free(station_lines);
+	station_lines = NULL;
+	station_lines_n = 0;
+}
+
 static int handle_options(int short_option, int argi, char **argv)
 {
 	int rc;
 
+	if (options_scope() && !station_lines_read)
+		return station_line_keep(options_scope(), short_option, argi, argv);
 	if (options_from_command_line && short_option != 'f')
 		station_option_given(st, short_option);
 
@@ -1448,6 +1533,10 @@ static int handle_options(int short_option, int argi, char **argv)
 			stations[num_stations].num_given = 0;	/* the defaults' are not the station's */
 			stations[num_stations].tx_wave_source = NULL;	/* a -r of the station replaces the default's */
 			st = &stations[num_stations++];
+			options_command_scope(num_stations);
+			rc = station_lines_apply(num_stations);
+			if (rc <= 0)
+				return rc;
 		}
 		st->frequency = atof(argv[argi]);
 		break;
@@ -3421,7 +3510,11 @@ int main(int argc, char *argv[])
 
 	/* handle options / config file */
 	add_options();
+	options_scope_word("station");
 	rc = options_config_file(argc, argv, "~/.osmocom/analog/radio.conf", handle_options);
+	/* no -f on the command line: the one station is the defaults, its lines are read before the command line */
+	if (rc > 0 && !options_command_line_has(argc, argv, "frequency"))
+		rc = station_lines_apply(1);
 	if (rc < 0)
 		return 1;	/* a bad config file: nothing started */
 	options_from_command_line = 1;
@@ -3433,6 +3526,7 @@ int main(int argc, char *argv[])
 		stations[0] = station_default;
 		num_stations = 1;
 	}
+	station_lines_end();
 	for (si = 0; si < num_stations; si++) {
 		static station_t initial;
 

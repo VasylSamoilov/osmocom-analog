@@ -97,6 +97,9 @@ typedef struct control_component {
 	const control_option_t	*options;	/* of the settings that have one, ends with a NULL setting; NULL: none */
 	const char		*option_list;	/* NULL or the option that takes all settings as <name>=<value> */
 	const char		*option_list_also;	/* as also in control_option_t */
+	int			option_scope;	/* 0, or which of several objects of the program it belongs to, from 1: its options are
+						 * written as lines for that object (options_scope_word()) */
+	int			option_scope_only;	/* there is only this object: as scope_only in option_save_t */
 	int			not_own;	/* no settings to keep: those of another program, or of a call */
 
 	const control_field_t	*status;

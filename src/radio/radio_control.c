@@ -24,6 +24,7 @@ typedef struct item {
 	radio_t			*radio;
 	const signal_meter_t	*meter;
 	int			sca;		/* index of the subcarrier */
+	int			station;	/* index of the station */
 	control_stream_t	streams[3];	/* of the station, the receiver or the modulation */
 } item_t;
 
@@ -2147,6 +2148,7 @@ static int add(int n, radio_t *radio, const signal_meter_t *meter, const char *d
 	item->radio = radio;
 	item->meter = meter;
 	item->sca = sca;
+	item->station = n;
 	if (sca >= 0)
 		item->c.options = sca_options_of(sca);
 	if (!name)
@@ -2212,10 +2214,13 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 				rc = add(n, radio, meter, "tx", "sca", i, &sca_tx);
 		}
 	}
-	/* the config file is read before the first -f: an option in it is for all stations */
-	for (i = 0; n > 0 && i < items_n; i++) {
-		items[i].c.options = NULL;
-		items[i].c.option_list = NULL;
+	/* A line of the config file is for all stations unless it names one. The frequency of one of several
+	 * stations is that of its -f. */
+	for (i = 0; i < items_n; i++) {
+		items[i].c.option_scope = items[i].station + 1;
+		items[i].c.option_scope_only = (n == 0);
+		if (n > 0 && items[i].c.settings == station_settings)
+			items[i].c.options = NULL;
 	}
 	return rc;
 }

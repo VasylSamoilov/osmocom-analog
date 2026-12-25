@@ -236,15 +236,23 @@ reason.
 - Saved are gain, bandwidth, antenna and ppm of `sdr/rx` and `sdr/tx`, `sdr/rpitx`, the trim of
   `sdr/clock/drift`, `<network>/overhead` of AMPS, TACS and JTACS, `<network>/calls/echo`
   (`auto_delay` only when it is switched off), and with one channel its `squelch`
-  (`squelch auto` or the threshold; 0 dB is written as -0.01, as 0 means auto there). Of osmoradio with one
-  station also `squelch`, `subaudible`, `record`, `keying`, `receiver` except `mono`,
-  `sdr/tx/ch0/rds` (`--rds-set <name>=<value>`, `--pi`, `--rds-ecc`) and the subcarriers
-  `sdr/rx/ch0/sca<n>` and `sdr/tx/ch0/sca<n>` (`--sca-set <n>.<name>=<value>`; both directions are one
-  subcarrier and one line); with several stations not, a line in the file would be for all of them.
+  (`squelch auto` or the threshold; 0 dB is written as -0.01, as 0 means auto there). Of a station of
+  osmoradio also `squelch`, `subaudible`, `record`, `keying`, `receiver` except `mono`,
+  `rds` of the transmitter (`--rds-set <name>=<value>`, `--pi`, `--rds-ecc`) and the subcarriers
+  `sdr/rx/ch<n>/sca<k>` and `sdr/tx/ch<n>/sca<k>` (`--sca-set <k>.<name>=<value>`; both directions are one
+  subcarrier and one line).
+- osmoradio with several stations writes each setting as a line of its station:
+  `station <number> <option> [<value>]`, the number counts the `-f` from 1 (`sdr/rx/ch1` is station 2).
+  The next start reads such a line for that station only, after the lines for all stations and the
+  options before the first `-f`, and before the options after the station's `-f`. With one station the
+  lines are written without `station`, unless the file already has a line of station 1 for the option:
+  that line is replaced. Lines of a station that is not started are not used (a notice). The frequency
+  of one of several stations is its `-f` and is not saved.
 - Not saved, as they have no option: `sdr/rx/record.file` and `sdr/tx/record.file`, `receiver.mono`,
   `test.signal`. They are listed in `not_saved`.
 - The command line is read after the file. `command_line_wins` is true for an option that was
-  also on the command line: with the same command line the next start uses that value.
+  also on the command line: with the same command line the next start uses that value. For a line of a
+  station these are the options after its `-f`.
 - It is refused with `--no-config`. osmoconvert reads no config file and has no `config`.
 
 ## Protocol

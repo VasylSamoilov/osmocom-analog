@@ -103,6 +103,7 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 	save_list_t list = { .items = calloc(n + 1, sizeof(*list.items)) };
 	option_save_t *options = calloc(n + 1, sizeof(*options));
 	const char *refused;
+	int scope;
 
 	if (!options_file()) {
 		snprintf(why, len, "the program was started without a config file (--no-config)");
@@ -122,7 +123,8 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 			continue;
 		item->option = options_n++;
 		options[item->option] = (option_save_t){ .option = item->o.option, .also = item->o.also, .key = item->o.key,
-							 .value = item->flag ? NULL : item->value };
+							 .value = item->flag ? NULL : item->value,
+							 .scope = item->c->option_scope, .scope_only = item->c->option_scope_only };
 	}
 	rc = options_save(options, options_n);
 	if (rc < 0) {
@@ -145,8 +147,9 @@ static int run_save(void __attribute__((unused)) *obj, const void __attribute__(
 		if (!item->flag)
 			json_string(result, "value", item->value);
 		/* the command line is read after the file */
-		json_bool(result, "command_line_wins", option_on_command_line(item->o.option, item->o.key)
-			  || (item->o.also && option_on_command_line(item->o.also, NULL)));
+		scope = item->c->option_scope_only ? 0 : item->c->option_scope;
+		json_bool(result, "command_line_wins", option_on_command_line_of(scope, item->o.option, item->o.key)
+			  || (item->o.also && option_on_command_line_of(scope, item->o.also, NULL)));
 		json_close(result, '}');
 	}
 	json_close(result, ']');

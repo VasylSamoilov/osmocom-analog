@@ -75,6 +75,22 @@ static const control_component_t shown_component = {
 	.settings = settings, .cfg_size = sizeof(radio_t), .get_cfg = get_cfg, .apply = apply, .options = radio_options, .not_own = 1,
 };
 
+/* two of several radios of one program, each with lines of its own in the file, and a program's only one */
+static radio_t unit1, unit2, single;
+static const control_component_t unit1_component = {
+	.path = "unit1", .help = "the first radio", .obj = &unit1, .option_scope = 1,
+	.settings = settings, .cfg_size = sizeof(radio_t), .get_cfg = get_cfg, .apply = apply, .options = radio_options,
+};
+static const control_component_t unit2_component = {
+	.path = "unit2", .help = "the second radio", .obj = &unit2, .option_scope = 2,
+	.settings = settings, .cfg_size = sizeof(radio_t), .get_cfg = get_cfg, .apply = apply, .options = radio_options,
+};
+static const control_component_t single_component = {
+	.path = "single", .help = "the only radio", .obj = &single, .option_scope = 1, .option_scope_only = 1,
+	.settings = settings, .cfg_size = sizeof(radio_t), .get_cfg = get_cfg, .apply = apply, .options = radio_options,
+};
+static int command_scope;	/* of the option on the command line of start() */
+
 /* settings that one option takes as a list */
 typedef struct squelch {
 	int	mode, open;
@@ -166,6 +182,17 @@ static const control_component_t squelch_component = {
 
 static int handle_options(int short_option, int argi, char *argv[])
 {
+	int unit = options_scope();
+
+	/* a line without a unit is for all of them, the only radio is the first */
+	if (short_option == 'G' && unit != 2)
+		unit1.gain = single.gain = atof(argv[argi]);
+	if (short_option == 'G' && unit != 1)
+		unit2.gain = atof(argv[argi]);
+	if (short_option == 'S' && unit != 1 && !strncmp(argv[argi], "olc=", 4))
+		unit2.classes = strtol(argv[argi] + 4, NULL, 0);
+	if (unit)
+		return 1;
 	switch (short_option) {
 	case 'G':
 		radio.gain = atof(argv[argi]);
@@ -239,7 +266,11 @@ static int start(const char *option, const char *value)
 	memset(&radio, 0, sizeof(radio));
 	memset(&squelch, 0, sizeof(squelch));
 	memset(&echo, 0, sizeof(echo));
+	memset(&unit1, 0, sizeof(unit1));
+	memset(&unit2, 0, sizeof(unit2));
+	memset(&single, 0, sizeof(single));
 	options_free();
+	options_scope_word("unit");
 	option_add('G', "rx-gain", 1);
 	option_add(1001, "ppm", 1);
 	option_add(1002, "rx-ppm", 1);
@@ -253,7 +284,14 @@ static int start(const char *option, const char *value)
 	option_add(1009, "no-echo", 0);
 	if (options_config_file(argc, argv, "", handle_options) <= 0)
 		return -1;
+	options_command_scope(command_scope);
 	argc = options_command_line(argc, argv, handle_options);
+	control_remove(&unit1_component);
+	control_remove(&unit2_component);
+	control_remove(&single_component);
+	control_add(&unit1_component);
+	control_add(&unit2_component);
+	control_add(&single_component);
 	control_remove(&component);
 	control_remove(&squelch_component);
 	control_add(&component);
@@ -404,6 +442,58 @@ int main(void)
 	check(file_is("delay 30\nkeying 1\necho\nno-echo\n") && start(NULL, NULL) > 0 && !echo.automatic && echo.delay == 30 && !echo.on, "two settings in one line, the flag back");
 	ask("{\"op\":\"set\",\"addr\":\"echo\",\"values\":{\"auto\":true,\"delay\":99}}");
 	check(strstr(ask(SAVE), "{\"setting\":\"echo.auto\",\"why\":\"there is no option for this value\"}") && file_is("delay 30\nkeying 1\necho\nno-echo\n"), "a value no option says");
+	put_file("ppm 2\nkeying 1\nrx-ppm 3\n");
+	start(NULL, NULL);
+
+	/* lines for one of several radios */
+	put_file("rx-gain 5\nkeying 1\n");
+	check(start(NULL, NULL) > 0 && unit1.gain == 5 && unit2.gain == 5, "a line without a unit is for all");
+	ask("{\"op\":\"set\",\"addr\":\"unit2.gain\",\"value\":9}");
+	got = ask(SAVE);
+	check(strstr(got, "{\"setting\":\"unit2.gain\",\"option\":\"rx-gain\",\"value\":\"9\",\"command_line_wins\":false}") != NULL, "a setting of the second radio is saved");
+	check(file_is("rx-gain 5\nkeying 1\nunit 2 rx-gain 9\n"), "as a line of its own, the line for all stays");
+	check(start(NULL, NULL) > 0 && radio.gain == 5 && unit1.gain == 5 && unit2.gain == 9, "read back by the second radio only");
+	ask("{\"op\":\"set\",\"addr\":\"unit2.gain\",\"value\":10}");
+	ask("{\"op\":\"set\",\"addr\":\"unit1.gain\",\"value\":3}");
+	ask("{\"op\":\"set\",\"addr\":\"unit2.classes\",\"value\":7}");
+	ask(SAVE);
+	check(file_is("rx-gain 5\nkeying 1\nunit 2 rx-gain 10\nunit 1 rx-gain 3\nunit 2 sysinfo olc=7\n"), "its line is replaced, the first radio gets one, a key too");
+	check(start(NULL, NULL) > 0 && radio.gain == 5 && unit1.gain == 3 && unit2.gain == 10 && unit2.classes == 7, "each reads its own");
+	set("gain", "6");
+	ask(SAVE);
+	check(file_is("rx-gain 6\nkeying 1\nunit 2 rx-gain 10\nunit 1 rx-gain 3\nunit 2 sysinfo olc=7\n"), "a setting of no unit replaces the line for all");
+	command_scope = 2;
+	check(start("--rx-gain", "11") > 0 && unit2.gain == 11, "an option of the second radio on the command line");
+	command_scope = 0;
+	ask("{\"op\":\"set\",\"addr\":\"unit1.gain\",\"value\":4}");
+	ask("{\"op\":\"set\",\"addr\":\"unit2.gain\",\"value\":12}");
+	got = ask(SAVE);
+	check(strstr(got, "{\"setting\":\"unit1.gain\",\"option\":\"rx-gain\",\"value\":\"4\",\"command_line_wins\":false}")
+	   && strstr(got, "{\"setting\":\"unit2.gain\",\"option\":\"rx-gain\",\"value\":\"12\",\"command_line_wins\":true}"), "wins over its line only");
+	put_file("rx-gain 5\n");
+	start(NULL, NULL);
+	ask("{\"op\":\"set\",\"addr\":\"single.gain\",\"value\":8}");
+	ask(SAVE);
+	check(file_is("rx-gain 8\n"), "the only radio of a program writes lines without a unit");
+	put_file("rx-gain 5\nunit 1 rx-gain 2\n");
+	check(start(NULL, NULL) > 0 && single.gain == 2, "a line of the first unit is read by the only radio");
+	ask("{\"op\":\"set\",\"addr\":\"single.gain\",\"value\":8}");
+	ask(SAVE);
+	check(file_is("rx-gain 5\nunit 1 rx-gain 8\n") && start(NULL, NULL) > 0 && single.gain == 8, "and is the one it replaces");
+	put_file("unit two rx-gain 1\n");
+	check(start(NULL, NULL) < 0, "a unit that is not a number is refused");
+	put_file("unit 0 rx-gain 1\n");
+	check(start(NULL, NULL) < 0, "and unit 0");
+	put_file("unit 2\n");
+	check(start(NULL, NULL) < 0, "and a unit without an option");
+	{
+		char *argv[] = { "test", "--config", file, "--antenna", "--ppm", "-G", "1", NULL };
+
+		put_file("keying 1\n");
+		start(NULL, NULL);
+		check(options_command_line_has(7, argv, "rx-gain") && !options_command_line_has(7, argv, "ppm") && !options_command_line_has(7, argv, "keying"),
+		      "an option is found among the arguments, a value that looks like one is not");
+	}
 	put_file("ppm 2\nkeying 1\nrx-ppm 3\n");
 	start(NULL, NULL);
 
