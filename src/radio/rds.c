@@ -10550,6 +10550,2045 @@ static void rds_check_station(rds_decoder_t *rds)
 	}
 }
 
+/* groups 0A and 0B: basic tuning and switching information */
+static void rds_group_basic_tuning(rds_decoder_t *rds, int version, int tp, int pty)
+{
+	uint16_t pi = rds->blocks[0];
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 0A/0B - see RDS_0A_* macros in rds.h */
+	int ta = (b2 & RDS_0A_TA_MASK) >> RDS_0A_TA_BIT;
+	int ms = (b2 & RDS_0A_MS_MASK) >> RDS_0A_MS_BIT;
+	int di = (b2 & RDS_0A_DI_MASK) >> RDS_0A_DI_BIT;
+	int seg = b2 & RDS_0A_SEG_MASK;
+	rds->ta = ta;
+	rds->ta_status = rds->block_status[1];
+	rds->ms = ms;
+	rds->ms_status = rds->block_status[1];
+	
+	/* DI flags are transmitted per segment.
+	 * IEC 62106 Table 9: seg 0->d3, seg 1->d2, seg 2->d1, seg 3->d0
+	 * IEC 62106 Table 10: d0=stereo, d1=artificial head, d2=compressed, d3=dynamic PTY
+	 * Combined: seg 0->dynamic PTY, seg 1->compressed, seg 2->artificial head, seg 3->stereo */
+	switch (seg) {
+	case 0: rds->di_dynamic_pty = di; break;
+	case 1: rds->di_compressed = di; break;
+	case 2: rds->di_artificial_head = di; break;
+	case 3: rds->di_stereo = di; break;
+	}
+	rds->di_status = rds->block_status[1];
+	
+	/* ============================================================
+	 * AF Method A Decode (NEW - dedicated structure with PI tracking)
+	 * ============================================================
+	 * PI-change detection: clear AF list when station changes.
+	 * Only update slots when Block C is valid/corrected.
+	 * ============================================================ */
+	if (version == 0 && (rds->group_mask & (1<<2))) {
+		rds_af_method_a_dec_t *afd = &rds->af_method_a_dec;
+		
+		/* PI-change detection: clear list if PI changed */
+		if (rds->pi != afd->pi) {
+			if (afd->pi != 0 && rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 0A: PI changed %04X -> %04X, clearing AF list\n",
+				     afd->pi, rds->pi);
+			memset(afd, 0, sizeof(*afd));
+			afd->pi = rds->pi;
+		}
+		
+		/* Only process if Block C was decoded OK or corrected */
+		uint8_t block_status = rds->block_status[2];
+		if (block_status <= RDS_STATUS_CORRECTED && rds->pi != 0) {
+			uint8_t codes[2];
+			codes[0] = (b3 >> 8) & 0xFF;
+			codes[1] = b3 & 0xFF;
+			
+			int start_idx = 0;
+			
+			/* Check for Count Code (Start of new list) */
+			if (codes[0] >= 224 && codes[0] <= 249) {
+				afd->expected_count = codes[0] - 224;
+				afd->received_count = 0;
+				afd->complete = 0;
+				afd->lf_mf_follows = 0;
+				memset(afd->freq, 0, sizeof(afd->freq));
+				memset(afd->type, 0, sizeof(afd->type));
+				memset(afd->status, RDS_STATUS_NONE, sizeof(afd->status));
+				
+				/* Also init collector for Method B detection */
+				rds_af_collector_t *col = &rds->af_collector;
+				col->pi = rds->pi;
+				col->expected_count = codes[0] - 224;
+				col->received_pairs = 1;
+				col->tuning_freq = RDS_AF_FM_BASE + codes[1];
+				col->header_received = 1;
+				col->codes[0] = codes[0];
+				col->codes[1] = codes[1];
+				col->status[0] = block_status;
+				col->status[1] = block_status;
+				
+				/* Log count code - special case for 224 (no AF) */
+			if (afd->expected_count == 0) {
+				if (rds->debug)
+					LOGP(DRADIO, LOGL_DEBUG, "RDS 0A: AF code 224 (No AF exists)\n");
+				if (rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 0A: No AF (count 0)\n");
+			} else if (rds->debug) {
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 0A: AF list start, expecting %d frequencies\n",
+				     afd->expected_count);
+			}
+				
+				/* Count code consumes first byte */
+				start_idx = 1;
+			} else if (rds->af_collector.header_received) {
+				/* Store pair in collector for Method B analysis */
+				rds_af_collector_t *col = &rds->af_collector;
+				if (col->received_pairs < 26) {
+					int idx = col->received_pairs * 2;
+					col->codes[idx] = codes[0];
+					col->codes[idx + 1] = codes[1];
+					col->status[idx] = block_status;
+					col->status[idx + 1] = block_status;
+					col->received_pairs++;
+				}
+			}
+			
+			/* Process 1 or 2 items based on start_idx */
+			int is_us = rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc);
+			
+			for (int i = start_idx; i < 2; i++) {
+				uint8_t code = codes[i];
+				
+				if (afd->lf_mf_follows) {
+					/* Previous byte was 250 -> this is LF/MF code */
+					uint16_t freq_khz = 0;
+					rds_af_freq_type_t ftype = RDS_AF_FREQ_MF;
+					
+					if (code >= 1 && code <= 15) {
+						/* LF: 153-279 kHz */
+						freq_khz = 144 + code * 9;
+						ftype = RDS_AF_FREQ_LF;
+					} else if (code >= 16 && code <= 135) {
+						/* MF: 531-1602 kHz (RDS) or 540-1700 kHz (RBDS) */
+						if (is_us)
+							freq_khz = 540 + (code - 17) * 10;
+						else
+							freq_khz = 531 + (code - 16) * 9;
+						ftype = RDS_AF_FREQ_MF;
+					}
+					
+					if (freq_khz && afd->received_count < RDS_AF_MAX_METHOD_A && 
+					    afd->received_count < afd->expected_count) {
+						afd->freq[afd->received_count] = freq_khz;
+						afd->type[afd->received_count] = ftype;
+						afd->status[afd->received_count] = block_status;
+						afd->received_count++;
+						
+						if (rds->verbose)
+							LOGP(DRADIO, LOGL_INFO, "RDS 0A: %s AF %d kHz\n",
+							     ftype == RDS_AF_FREQ_LF ? "LF" : "MF", freq_khz);
+					}
+					afd->lf_mf_follows = 0;
+					
+				} else if (code == RDS_AF_LF_MF_FOLLOWS) {
+					/* Marker (250) -> next code is LF/MF */
+					afd->lf_mf_follows = 1;
+					
+				} else if (RDS_VALID_AF_CODE(code)) {
+					/* VHF Frequency (1-204) */
+					if (afd->received_count < RDS_AF_MAX_METHOD_A && 
+					    afd->received_count < afd->expected_count) {
+						afd->freq[afd->received_count] = RDS_AF_FM_BASE + code;
+						afd->type[afd->received_count] = RDS_AF_FREQ_VHF;
+						afd->status[afd->received_count] = block_status;
+						afd->received_count++;
+					}
+				} else {
+					/* Log reserved/invalid AF codes per IEC 62106 Table 11 */
+					if (code == 0) {
+						if (rds->verbose)
+							LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code 0 (not to be used)\n");
+					} else if (code >= RDS_AF_RESERVED1_MIN && code <= RDS_AF_RESERVED1_MAX) {
+						if (rds->verbose)
+							LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code %d (reserved 206-223)\n", code);
+					} else if (code >= RDS_AF_RESERVED2_MIN) {
+						if (rds->verbose)
+							LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code %d (reserved 251-255)\n", code);
+					}
+				}
+			}
+			
+			/* Check completion */
+			if (afd->received_count >= afd->expected_count && afd->expected_count > 0) {
+				/* Analyze collected data for Method B pattern */
+				rds_af_decode_complete(rds);
+			}
+		}
+	}
+	
+
+	
+	/* DEBUG: Compact codes */
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 0%c: PI=%04X PTY=%d TP=%d TA=%d M/S=%c DI[%d]=%d seg=%d\n",
+		     version ? 'B' : 'A', pi, pty, tp, ta, ms ? 'M' : 'S', seg, di, seg);
+	
+	/* Only update PS if block D is valid (in group_mask) */
+	if (rds->group_mask & (1<<3)) {
+		uint8_t c0 = (b4 >> 8) & 0xFF;
+		uint8_t c1 = b4 & 0xFF;
+
+		/* Detect partial PS update: segment chars differ from previous */
+		if (rds->ps_prev[seg*2] != (char)c0 || rds->ps_prev[seg*2+1] != (char)c1) {
+			if (rds->verbose) {
+				/* Show full PS string with this segment updated */
+				char ps_tmp[9];
+				char ps_display[64];
+				memcpy(ps_tmp, rds->ps_prev, 9);
+				ps_tmp[seg*2] = c0;
+				ps_tmp[seg*2+1] = c1;
+				ps_tmp[8] = '\0';
+				rds_text_to_display((uint8_t *)ps_tmp, 8, ps_display, sizeof(ps_display));
+				LOGP(DRADIO, LOGL_NOTICE, "RDS PS[%d] update: \"%s\"\n",
+				     seg, ps_display);
+			}
+			rds->ps_prev[seg*2] = c0;
+			rds->ps_prev[seg*2+1] = c1;
+		}
+
+		/* a name has the segments of one station */
+		if (rds->ps_pi != rds->pi) {
+			rds->ps_pi = rds->pi;
+			rds->ps_segments = 0;
+		}
+		rds->ps[seg*2] = c0;
+		rds->ps[seg*2+1] = c1;
+		rds->ps_status[seg*2] = rds->block_status[3];
+		rds->ps_status[seg*2+1] = rds->block_status[3];
+		rds->ps_segments |= (1 << seg);
+
+		/* On full decode (all 4 segments received), compare against previous successful full decode */
+		if (rds->ps_segments == 0x0F) {
+			rds->ps[8] = '\0';
+			rds->ps_successful_pi = rds->pi;
+			if (memcmp(rds->ps, rds->ps_prev_successful, 8) != 0) {
+				rds->ps_changes++;
+				rds_changed(rds, RDS_CHANGE_PS);
+				memcpy(rds->ps_prev_successful, rds->ps, 9);
+				memcpy(rds->ps_prev, rds->ps, 9);
+			}
+			/* Log complete DI summary once we have all segments
+			 * DI flag names from rds_tables.h: d0=dynamic_pty, d1=compressed, 
+			 * d2=artificial_head, d3=stereo (mapped to segments 3,2,1,0) */
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 0%c: Decoder Info: %s=%s, %s=%s, %s=%s, %s=%s\n",
+				     version ? 'B' : 'A',
+				     rds_get_di_name(3), rds_get_di_value_name(3, rds->di_stereo),
+				     rds_get_di_name(2), rds_get_di_value_name(2, rds->di_artificial_head),
+				     rds_get_di_name(1), rds_get_di_value_name(1, rds->di_compressed),
+				     rds_get_di_name(0), rds_get_di_value_name(0, rds->di_dynamic_pty));
+			/* Reset segments so next full decode requires all 4 fresh */
+			rds->ps_segments = 0;
+		}
+		
+		/* Verbose: Log Group 0 basic tuning info and PS segment
+		 * DI segment mapping: seg 0->d3, seg 1->d2, seg 2->d1, seg 3->d0 */
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 0%c: PTY=%d (%s), TP=%d, TA=%d (%s), "
+			     "M/S=%s, %s=%s, PS[%d]=\"%c%c\"\n",
+			     version ? 'B' : 'A', pty, rds_get_pty_name(pty, rds->force_rbds || RDS_IS_RBDS(rds->ecc)),
+			     tp, ta, rds_get_tp_ta_description(tp, ta),
+			     rds_get_ms_name(ms),
+			     rds_get_di_name(seg), rds_get_di_value_name(seg, di),
+			     seg,
+			     (rds->ps[seg*2] >= 0x20 && rds->ps[seg*2] <= 0x7E) ? rds->ps[seg*2] : '.',
+			     (rds->ps[seg*2+1] >= 0x20 && rds->ps[seg*2+1] <= 0x7E) ? rds->ps[seg*2+1] : '.');
+	}
+}
+
+/* groups 1A and 1B: programme item number and slow labelling codes */
+static void rds_group_slow_labelling(rds_decoder_t *rds, int version)
+{
+	uint16_t pi = rds->blocks[0];
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 1A/1B: Programme Item Number and slow labeling codes
+	 * See RDS_1A_* and RDS_PIN_* macros in rds.h for bit field definitions
+	 * Block B bits 4-0: Radio Paging (1A, deprecated) or Spare (1B)
+	 */
+	int b2_payload = b2 & RDS_B2_PAYLOAD_MASK;  /* Block B bits 4-0 */
+	
+	/* Group 1A: Radio Paging codes (EN 50067 Annex M)
+	 * Bits 4-2: transmitter network group designation
+	 * Bits 1-0: battery saving interval synchronization
+	 * IEC 62106:2018 removed paging; bits 4-0 are spare (should be 0).
+	 * Group 1B: Spare bits (should be 0) */
+	if (version == 0) {
+		rds_paging_dec_detect(rds, b2_payload, b3);
+		if (b2_payload != 0 && rds->paging_enabled) {
+			/* 1A: Decode as Radio Paging Codes (EN 50067 Annex M) */
+			rds_paging_dec_t *pd = &rds->paging_dec;
+			uint8_t old_desig = pd->rpc_group_desig;
+			uint8_t was_valid = pd->rpc_valid;
+			pd->rpc = b2_payload & 0x1F;
+			pd->rpc_group_desig = RDS_PAGING_RPC_DESIG(pd->rpc);
+			pd->rpc_batt_sync = RDS_PAGING_RPC_SYNC(pd->rpc);
+			pd->rpc_valid = 1;
+			/* B1/B0 change from 1A to 1A (interval sync), so only a
+			 * change of the group designation is reported */
+			if (!was_valid || old_desig != pd->rpc_group_desig)
+				rds_changed(rds, RDS_CHANGE_PAGING_RPC);
+			else if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: RPC=%d B1=%d B0=%d\n", pd->rpc,
+				     (pd->rpc_batt_sync >> 1) & 1, pd->rpc_batt_sync & 1);
+			if (rds->block_status[1] <= RDS_STATUS_CORRECTED)
+				rds_paging_dec_interval_sync(rds, pd->rpc_batt_sync);
+		} else if (b2_payload != 0) {
+			/* 1A without paging: bits 4-0 are spare per IEC 62106:2018 */
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Spare bits=%d (likely RPC -- %s to decode)\n",
+				     b2_payload, rds_paging_hint(rds));
+			else if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Spare bits (B2[4:0])=%d (expected 0)\n",
+				     b2_payload);
+		}
+	} else {
+		/* 1B: Spare bits (should be 0) */
+		if (b2_payload != 0) {
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: Spare bits (B2[4:0])=%d (expected 0)\n",
+				     b2_payload);
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1B: Spare bits=%d (expected 0, bits 4-0)\n",
+				     b2_payload);
+		}
+	}
+	
+	/* Group 1B: Block C contains PI repeat (for fast station ID) */
+	if (version == 1 && (rds->group_mask & (1<<2))) {
+		uint16_t pi_repeat = b3;
+		/* Validate PI repeat against Block A PI */
+		if (rds->group_mask & (1<<0)) {
+			if (pi_repeat != pi && rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: PI mismatch A=%04X C=%04X\n",
+				     pi, pi_repeat);
+		}
+		/* Use PI repeat if Block A was missing/bad */
+		if (!(rds->group_mask & (1<<0)) || rds->block_status[0] > RDS_STATUS_CORRECTED) {
+			if (rds->block_status[2] <= RDS_STATUS_CORRECTED) {
+				rds->pi = pi_repeat;
+				rds->pi_status = rds->block_status[2];
+				if (rds->debug)
+					LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: Using PI from Block C: %04X\n",
+					     pi_repeat);
+			}
+		}
+	}
+	/* Decode PIN from Block D (both 1A and 1B) */
+	if (rds->group_mask & (1<<3)) {
+		rds->pin = b4;
+		rds->pin_status = rds->block_status[3];
+		rds->pin_day = (b4 & RDS_PIN_DAY_MASK) >> RDS_PIN_DAY_SHIFT;
+		rds->pin_hour = (b4 & RDS_PIN_HOUR_MASK) >> RDS_PIN_HOUR_SHIFT;
+		rds->pin_minute = b4 & RDS_PIN_MINUTE_MASK;
+		
+		/* Validate PIN fields.
+		 * Hour 0-23 = start time; hour 24 = programme end time
+		 * (EN 50067 S.3.1.5.2 Note 2 p.24) -- accept both. */
+		int pin_valid = RDS_VALID_PIN_DAY(rds->pin_day) &&
+		                RDS_VALID_PIN_HOUR(rds->pin_hour) &&
+		                RDS_VALID_MINUTE(rds->pin_minute);
+		
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 1%c: PIN=0x%04X day=%d hour=%d min=%d%s\n",
+			     version ? 'B' : 'A', rds->pin, rds->pin_day, rds->pin_hour, rds->pin_minute,
+			     pin_valid ? "" : " [INVALID]");
+		
+		/* Paging 1A without valid PIN (day bits 0): block D carries the
+		 * paging system information (EN 50067 M.3.2.4.3, Fig. M.10a/b):
+		 *   bit 10 = 0: sub type 0, PAC bits 9-4, OPC bits 3-0
+		 *   bit 10 = 1: sub type 1, usage bits 9-8 (Table M.7):
+		 *     00 ECC bits 7-0, 11 CCF bits 7-0, 01/10 reserved */
+		if (version == 0 && rds->paging_enabled && rds->pin_day == 0 &&
+		    rds->block_status[3] <= RDS_STATUS_CORRECTED) {
+			rds_paging_dec_t *pd = &rds->paging_dec;
+
+			if (!(b4 & (1 << 10))) {
+				uint8_t pac = (b4 >> 4) & 0x3F, opc = b4 & 0x0F;
+				int changed = !(pd->si_valid & 1) || pd->si_pac != pac || pd->si_opc != opc;
+
+				pd->si_pac = pac;
+				pd->si_opc = opc;
+				pd->si_valid |= 1;
+				if (changed)
+					rds_changed(rds, RDS_CHANGE_PAGING_SI0);
+				/* OPC in block 4 as in blocks 3 of variants 0/2 (M.3.2.5.2) */
+				pd->opc = opc;
+				pd->opc_valid = 1;
+			} else {
+				uint8_t usage = (b4 >> 8) & 0x03, val = b4 & 0xFF;
+
+				if (usage == 0) {
+					int changed = !(pd->si_valid & 2) || pd->si_ecc != val;
+
+					pd->si_ecc = val;
+					pd->si_valid |= 2;
+					if (changed)
+						rds_changed(rds, RDS_CHANGE_PAGING_SI1);
+					/* same ECC as 1A variant 0 (M.3.2.5.2.1: ECC in block 4) */
+					rds->ecc = val;
+					rds->ecc_status = rds->block_status[3];
+				} else if (usage == 3) {
+					if (rds->verbose)
+						LOGP(DRADIO, LOGL_INFO, "RDS 1A: block D SI sub type 1: CCF=%u\n", val);
+				} else if (rds->debug) {
+					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: block D SI sub type 1: reserved usage %u\n", usage);
+				}
+			}
+			pin_valid = 0;	/* not a PIN */
+		}
+
+		if (rds->verbose && pin_valid) {
+			if (rds->pin_day != 0) {
+				if (rds->pin_hour == 24) {
+					LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
+					     "Programme end time: Day %d of month at %02d:%02d\n",
+					     version ? 'B' : 'A', rds->pin_day, 0, rds->pin_minute);
+				} else {
+					LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
+					     "Scheduled broadcast: Day %d of month, %02d:%02d\n",
+					     version ? 'B' : 'A', rds->pin_day, rds->pin_hour, rds->pin_minute);
+				}
+			} else {
+				LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
+				     "No scheduled broadcast time (day=0)\n",
+				     version ? 'B' : 'A');
+			}
+		}
+	}
+	
+	/* Group 1A: Slow Labeling Codes in Block C */
+	if (version == 0 && (rds->group_mask & (1<<2))) {
+		rds->linkage_actuator = (b3 & RDS_1A_LA_MASK) >> RDS_1A_LA_BIT;
+		int variant = (b3 & RDS_1A_VARIANT_MASK) >> RDS_1A_VARIANT_SHIFT;
+		int payload = b3 & RDS_1A_PAYLOAD_MASK;
+		uint8_t cc = (pi >> 12) & 0x0F;  /* Country code from PI */
+		
+	switch (variant) {
+		case RDS_1A_VARIANT_ECC:
+			/* Variant 0: Extended Country Code + OPC (EN 50067 M.3.2.4.1)
+			 * Bits 11-8: OPC (0=no enhanced paging, 1-15=operator)
+			 * Bits 7-0:  Extended Country Code */
+			rds->ecc = payload & 0xFF;
+			rds->ecc_status = rds->block_status[2];
+			{
+				uint8_t opc_val = (payload >> 8) & 0x0F;
+				/* EN 50067 Table D.1: Valid ECCs are E0-E4, A0-A6, D0-D3, F0-F2.
+				 * Any other value is not defined in the standard. */
+				if (!rds_is_valid_ecc(rds->ecc) && rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 1A: ECC=0x%02X -- "
+					     "not defined in EN 50067\n", rds->ecc);
+				/* Track OPC state (EN 50067 M.3.2.2) */
+				if (rds->paging_enabled) {
+					rds_paging_dec_t *pd = &rds->paging_dec;
+					if (!pd->opc_valid || pd->opc != opc_val) {
+						pd->opc = opc_val;
+						pd->opc_valid = 1;
+						rds_changed(rds, RDS_CHANGE_PAGING_OPC);
+					}
+				}
+				if (rds->debug)
+					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: ECC=0x%02X OPC=%d CC=%d LA=%d\n",
+					     rds->ecc, opc_val, cc, rds->linkage_actuator);
+				else if (rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 1A: ECC=0x%02X (%s), OPC=%d, LA=%d. "
+					     "Country=\"%s\", Linkage=%s\n",
+					     rds->ecc, rds_get_ecc_name(rds->ecc),
+					     opc_val, rds->linkage_actuator,
+					     rds_get_country_code(cc, rds->ecc),
+					     rds->linkage_actuator ? "Yes" : "No");
+			}
+			rds_changed(rds, RDS_CHANGE_ECC);
+			break;
+		case RDS_1A_VARIANT_LANGUAGE:
+			/* Language code */
+			rds->language_code = payload & 0xFF;
+			rds->language_status = rds->block_status[2];
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Language=%d LA=%d\n",
+				     rds->language_code, rds->linkage_actuator);
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Language Code=%d, "
+				     "Linkage Actuator=%d. "
+				     "Summary: Language=\"%s\", Programme Linkage=%s\n",
+				     rds->language_code, rds->linkage_actuator,
+				     rds_get_language_name(rds->language_code),
+				     rds->linkage_actuator ? "Yes" : "No");
+			break;
+			case RDS_1A_VARIANT_TMC_ID:
+			/* TMC identification (IEC 62106 Table 9)
+			 * Bits 11-0: TMC ID for traffic message channel
+			 * Used with Group 8A for TMC data */
+			rds->tmc_id = payload & RDS_1A_PAYLOAD_MASK;
+			rds->tmc_id_status = rds->block_status[2];
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: TMC ID=0x%03X LA=%d\n",
+				     rds->tmc_id, rds->linkage_actuator);
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: TMC ID=0x%03X (%d), "
+				     "Linkage Actuator=%d\n",
+				     rds->tmc_id, rds->tmc_id, rds->linkage_actuator);
+			break;
+		case RDS_1A_VARIANT_PAGER:
+			/* Paging identification (EN 50067 M.3.2.4.2)
+			 * Bits 11-8: OPC (0=no enhanced paging, 1-15=operator)
+			 * Bits 7-6:  reserved (zero)
+			 * Bits 5-0:  PAC (Paging Area Code, 0=all areas) */
+			if (rds->paging_enabled) {
+				rds_paging_dec_t *pd = &rds->paging_dec;
+				uint8_t opc_val = (payload >> 8) & 0xF;
+				uint8_t pac_val = payload & 0x3F;
+				rds->paging_id = payload & RDS_1A_PAYLOAD_MASK;
+				rds->paging_id_status = rds->block_status[2];
+				/* Track OPC state change */
+				if (!pd->opc_valid || pd->opc != opc_val) {
+					pd->opc = opc_val;
+					pd->opc_valid = 1;
+					rds_changed(rds, RDS_CHANGE_PAGING_OPC);
+				}
+				/* Track PAC state change */
+				if (!pd->pac_valid || pd->pac != pac_val) {
+					pd->pac = pac_val;
+					pd->pac_valid = 1;
+					rds_changed(rds, RDS_CHANGE_PAGING_PAC);
+				}
+				if (rds->debug)
+					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Paging OPC=%d PAC=%d LA=%d\n",
+					     opc_val, pac_val, rds->linkage_actuator);
+				else if (rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 1A: Paging OPC=%d, PAC=%d%s, LA=%d\n",
+					     opc_val, pac_val,
+					     pac_val ? "" : " (all areas)",
+					     rds->linkage_actuator);
+			} else if (rds->verbose) {
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Paging ID=0x%03X (ignored, "
+				     "%s to decode)\n",
+				     payload & RDS_1A_PAYLOAD_MASK, rds_paging_hint(rds));
+			}
+			break;
+		case RDS_1A_VARIANT_BCAST:
+			/* Broadcaster use (IEC 62106 Table 9)
+			 * Bits 11-0: Broadcaster-defined data */
+			rds->slc_broadcaster = payload & RDS_1A_PAYLOAD_MASK;
+			rds->slc_broadcaster_status = rds->block_status[2];
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Broadcaster=0x%03X LA=%d\n",
+				     rds->slc_broadcaster, rds->linkage_actuator);
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Broadcaster data=0x%03X, "
+				     "Linkage Actuator=%d\n",
+				     rds->slc_broadcaster, rds->linkage_actuator);
+			break;
+		case RDS_1A_VARIANT_EWS:
+			/* EWS channel ID (IEC 62106 Table 9)
+			 * Bits 11-0: Emergency Warning System channel number */
+			rds->ews_channel = payload & RDS_1A_PAYLOAD_MASK;
+			rds->ews_channel_status = rds->block_status[2];
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: EWS channel=%d LA=%d\n",
+				     rds->ews_channel, rds->linkage_actuator);
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: EWS Channel ID=%d, "
+				     "Linkage Actuator=%d\n",
+				     rds->ews_channel, rds->linkage_actuator);
+			break;
+		default:
+			/* Variants 4-5: Not assigned (IEC 62106 Table 9) */
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 1A: Unassigned variant %d, LA=%d, "
+				     "data=0x%03X\n", variant, rds->linkage_actuator,
+				     payload & RDS_1A_PAYLOAD_MASK);
+			break;
+		}
+
+	}
+}
+
+/* groups 2A and 2B: radiotext */
+static void rds_group_radiotext(rds_decoder_t *rds, int version)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 2A/2B: RadioText (IEC 62106 S6.1.5.3)
+	 * 
+	 * EN 50067: "A mixture of type 2A and type 2B groups must not be used
+	 * when transmitting any one given message."
+	 * 
+	 * We maintain separate buffers for 2A (64 chars) and 2B (32 chars).
+	 * The A/B flag is tracked independently for each version.
+	 * The display buffer (rt[]) is updated with whichever was last received.
+	 */
+	int ab_flag = (b2 & RDS_2A_AB_MASK) >> RDS_2A_AB_BIT;
+	int seg = b2 & RDS_2A_SEG_MASK;
+	
+	/* DEBUG: Compact codes */
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 2%c: AB=%d seg=%d\n",
+		     version ? 'B' : 'A', ab_flag, seg);
+	
+	if (version == 0) {
+		/* Group 2A: 64 chars (4 chars per segment, 16 segments) */
+		
+		/* Check A/B flag change for 2A buffer */
+		if (ab_flag != rds->rt_2a_ab) {
+			/* A/B flip = new RadioText message starting: the one
+			 * received so far is done (still in rt_2a) */
+			rds_changed(rds, RDS_CHANGE_RT_2A_END);
+			rds->rt_2a_ab = ab_flag;
+			rds->rtplus.text_tag_count = 0;
+			rds->rt_2a_segments = 0;
+			memset(rds->rt_2a, ' ', 64);
+			rds->rt_2a[64] = '\0';
+			memset(rds->rt_2a_status, RDS_STATUS_NONE, 64);
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 2A: A/B flag toggled to %c "
+				     "(clearing 2A buffer)\n", ab_flag ? 'B' : 'A');
+			/* IEC 62106-6 A.7: "When the receiver detects a change
+			 * in the RadioText A/B flag (indicating a new message)
+			 * RadioText decoding and decoding of RT+ tags may start
+			 * simultaneously." Old RT+ tags reference positions in
+			 * the old RadioText and are now stale. */
+			if (rds->rtplus.tag_count > 0) {
+				rds->rtplus.tag_count = 0;
+				if (rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS RT+: Tags invalidated "
+					     "by RT A/B change\n");
+			}
+		}
+		
+		int pos = seg * 4;
+		if (pos <= 60) {
+			rds->rt_2a[pos] = (b3 >> 8) & 0xFF;
+			rds->rt_2a[pos+1] = b3 & 0xFF;
+			rds->rt_2a[pos+2] = (b4 >> 8) & 0xFF;
+			rds->rt_2a[pos+3] = b4 & 0xFF;
+			rds->rt_2a_status[pos] = rds->block_status[2];
+			rds->rt_2a_status[pos+1] = rds->block_status[2];
+			rds->rt_2a_status[pos+2] = rds->block_status[3];
+			rds->rt_2a_status[pos+3] = rds->block_status[3];
+			rds->rt_2a_segments |= (1 << seg);
+			
+			if (rds->verbose) {
+				LOGP(DRADIO, LOGL_INFO, "RDS RX 2A: seg=%d pos=%d-%d AB=%c "
+				     "chars='%s%s%s%s'\n", seg, pos, pos+3, ab_flag ? 'B' : 'A',
+				     rds_char_to_display((uint8_t)rds->rt_2a[pos]),
+				     rds_char_to_display((uint8_t)rds->rt_2a[pos+1]),
+				     rds_char_to_display((uint8_t)rds->rt_2a[pos+2]),
+				     rds_char_to_display((uint8_t)rds->rt_2a[pos+3]));
+			}
+		}
+		
+		/* Update display buffer with 2A content
+		 * IEC 62106: "If no change in flag, segments should be written into
+		 * the existing displayed message." We follow spec literally.
+		 * Version and A/B flag tracked for status display. */
+		if (rds->rt_display_version == 1 && rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS: Now receiving 2A (was 2B)\n");
+		memcpy(rds->rt, rds->rt_2a, 65);
+		memcpy(rds->rt_status, rds->rt_2a_status, 64);
+		rds->rt_ab = rds->rt_2a_ab;
+		rds->rt_version = 0;
+		rds->rt_display_version = 0;
+		rds->rt_segments = rds->rt_2a_segments;
+		
+	} else {
+		/* Group 2B: 32 chars (2 chars per segment, 16 segments) */
+		
+		/* Check A/B flag change for 2B buffer */
+		if (ab_flag != rds->rt_2b_ab) {
+			rds->rt_2b_ab = ab_flag;
+			rds->rtplus.text_tag_count = 0;
+			rds->rt_2b_segments = 0;
+			memset(rds->rt_2b, ' ', 32);
+			rds->rt_2b[32] = '\0';
+			memset(rds->rt_2b_status, RDS_STATUS_NONE, 32);
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 2B: A/B flag toggled to %c "
+				     "(clearing 2B buffer)\n", ab_flag ? 'B' : 'A');
+		}
+		
+		/* Validate PI repeat in Block C (b3) */
+		if (b3 != rds->pi) {
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_NOTICE, "RDS 2B: PI mismatch in Block C (got %04X, expected %04X)\n",
+				     b3, rds->pi);
+			/* We could reject the group here, but for now we just log it */
+		}
+		
+		int pos = seg * 2;
+		if (pos <= 30) {
+			rds->rt_2b[pos] = (b4 >> 8) & 0xFF;
+			rds->rt_2b[pos+1] = b4 & 0xFF;
+			rds->rt_2b_status[pos] = rds->block_status[3];
+			rds->rt_2b_status[pos+1] = rds->block_status[3];
+			rds->rt_2b_segments |= (1 << seg);
+			
+			if (rds->verbose) {
+				LOGP(DRADIO, LOGL_INFO, "RDS RX 2B: seg=%d pos=%d-%d AB=%c "
+				     "chars='%s%s'\n", seg, pos, pos+1, ab_flag ? 'B' : 'A',
+				     rds_char_to_display((uint8_t)rds->rt_2b[pos]),
+				     rds_char_to_display((uint8_t)rds->rt_2b[pos+1]));
+			}
+		}
+		
+		/* Update display buffer with 2B content (padded to 64 for display)
+		 * IEC 62106: "If no change in flag, segments should be written into
+		 * the existing displayed message." We follow spec literally.
+		 * Version and A/B flag tracked for status display. */
+		if (rds->rt_display_version == 0 && rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS: Now receiving 2B (was 2A)\n");
+		memset(rds->rt, ' ', 64);
+		memcpy(rds->rt, rds->rt_2b, 32);
+		rds->rt[64] = '\0';
+		memset(rds->rt_status, RDS_STATUS_NONE, 64);
+		memcpy(rds->rt_status, rds->rt_2b_status, 32);
+		rds->rt_ab = rds->rt_2b_ab;
+		rds->rt_version = 1;
+		rds->rt_display_version = 1;
+		rds->rt_segments = rds->rt_2b_segments;
+	}
+}
+
+/* group 4A: clock time and date */
+static void rds_group_clock_time(rds_decoder_t *rds)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Paging: 4A replaces the first 1A of interval 0 (EN 50067 M.2.1.3) */
+	if (rds->paging_enabled)
+		rds->paging_dec.sync_after_4a = 1;
+
+	/* Group 4A: Clock-Time and Date (IEC 62106 S6.1.5.4)
+	 * See RDS_4A_* macros in rds.h for bit field definitions
+	 * Requires all 4 blocks for complete CT decode */
+	
+	if ((rds->group_mask & 0x0F) == 0x0F) {
+		/*
+		 * Extract MJD (17 bits spanning Block B and Block C)
+		 *
+		 * Modified Julian Date is a compact day number used in RDS
+		 * to represent calendar dates without complex encoding.
+		 * MJD 15079 = January 1, 1900; current dates are ~60000+.
+		 */
+		uint32_t mjd = ((b2 & RDS_4A_MJD_B2_MASK) << 15) |
+		               ((b3 & RDS_4A_MJD_B3_MASK) >> RDS_4A_MJD_B3_SHIFT);
+		
+		/* Extract hour (5 bits spanning B3 and B4) */
+		int hour = ((b3 & 0x0001) << 4) |
+		           ((b4 & RDS_4A_HOUR_B4_MASK) >> RDS_4A_HOUR_B4_SHIFT);
+		
+		/* Extract minute (6 bits in B4) */
+		int minute = (b4 & RDS_4A_MINUTE_MASK) >> RDS_4A_MINUTE_SHIFT;
+		
+		/* Extract timezone offset */
+		int tz_sign = (b4 & RDS_4A_TZ_SIGN_MASK) ? -1 : 1;
+		int tz_offset = (b4 & RDS_4A_TZ_OFFSET_MASK) * tz_sign;
+		
+		/* Validate before storing (use RDS_VALID_* macros) */
+		if (RDS_VALID_MJD(mjd) && RDS_VALID_HOUR(hour) && RDS_VALID_MINUTE(minute)) {
+			rds->ct_mjd = mjd;
+			rds->ct_hour = hour;
+			rds->ct_minute = minute;
+			rds->ct_offset = tz_offset;
+			rds->ct_valid = 1;
+			/* CT status = worst of all 4 blocks */
+			rds->ct_status = rds->block_status[0];
+			if (rds->block_status[1] > rds->ct_status) rds->ct_status = rds->block_status[1];
+			if (rds->block_status[2] > rds->ct_status) rds->ct_status = rds->block_status[2];
+			if (rds->block_status[3] > rds->ct_status) rds->ct_status = rds->block_status[3];
+			
+			/* Convert MJD to Gregorian date using helper function */
+			int year, month, day;
+			mjd_to_date(mjd, &year, &month, &day);
+			
+			/* Store original UTC date/time for delta calculation before modifying for local display */
+			int utc_year = year, utc_month = month, utc_day = day;
+			int utc_hour = hour, utc_minute = minute;
+			
+			/* Apply timezone offset to get local time (for display only) */
+			int local_day = day;
+			int local_hour = hour + (tz_offset / 2);
+			int local_minute = minute + (tz_offset % 2) * 30;
+			if (local_minute >= 60) { local_minute -= 60; local_hour++; }
+			if (local_minute < 0) { local_minute += 60; local_hour--; }
+			if (local_hour >= 24) { local_hour -= 24; local_day++; }
+			if (local_hour < 0) { local_hour += 24; local_day--; }
+			
+			/* DEBUG: Compact codes */
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 4A: MJD=%u hour=%d min=%d tz=%+d\n",
+				     mjd, hour, minute, tz_offset);
+			
+			/* Verbose: Log decoded Clock-Time with UTC, offset, and local time */
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 4A: Clock-Time received. "
+				     "UTC=%04d-%02d-%02d %02d:%02d, "
+				     "Timezone offset=%+.1f hours. "
+				     "Local time=%02d:%02d\n",
+				     utc_year, utc_month, utc_day, utc_hour, utc_minute,
+				     tz_offset / 2.0,
+				     local_hour, local_minute);
+			
+			/* Calculate delta from system time using original UTC values */
+			struct tm tm_rx = {0};
+			tm_rx.tm_year = utc_year - 1900;
+			tm_rx.tm_mon = utc_month - 1;  /* mjd_to_date returns 1-12, tm_mon expects 0-11 */
+			tm_rx.tm_mday = utc_day;
+			tm_rx.tm_hour = utc_hour;
+			tm_rx.tm_min = utc_minute;
+			tm_rx.tm_sec = 0;
+			tm_rx.tm_isdst = -1;
+			/* We need UTC timestamp. timegm is non-standard but common on Linux */
+#if defined(__GLIBC__) || defined(__linux__)
+			time_t rx_utc = timegm(&tm_rx);
+#else
+			/* Portable fallback: temporarily set TZ to UTC */
+			char *old_tz = getenv("TZ");
+			setenv("TZ", "UTC", 1);
+			tzset();
+			time_t rx_utc = mktime(&tm_rx);
+			if (old_tz) setenv("TZ", old_tz, 1);
+			else unsetenv("TZ");
+			tzset();
+#endif
+			time_t sys_now = get_time_t();
+			rds->ct_utc_timestamp = rx_utc;
+			rds->ct_rx_sys_time = sys_now;
+
+			/* (the time delta to the system: the display's) */
+			rds_changed(rds, RDS_CHANGE_CT);
+		} else {
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 4A: Invalid CT data "
+				     "(MJD=%u hour=%d min=%d)\n", mjd, hour, minute);
+		}
+	}
+}
+
+/* group 9A: emergency warning system */
+static void rds_group_ews(rds_decoder_t *rds)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 9A: Emergency Warning System (EWS)
+	 * EN 50067 S.3.1.5.13, Figure 29.
+	 * B[3:0] = 4 country-defined bits; C = 16-bit data; D = 16-bit data.
+	 * Format assigned unilaterally per country -- we store raw bits. */
+	uint8_t ews_b_lo = b2 & 0x0F;
+	rds->ews_9a_b_lo   = ews_b_lo;
+	rds->ews_9a_data_c = b3;
+	rds->ews_9a_data_d = b4;
+	rds->ews_9a_status = RDS_STATUS_VALID;
+	if (rds->verbose)
+		LOGP(DRADIO, LOGL_INFO,
+		     "RDS 9A EWS: b_lo=0x%X c=0x%04X d=0x%04X\n",
+		     ews_b_lo, b3, b4);
+}
+
+/* group 10A: programme type name */
+static void rds_group_ptyn(rds_decoder_t *rds)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 10A: Programme Type Name (IEC 62106 S6.1.5.8)
+	 * PTYN (8 chars) transmitted in Blocks C and D */
+	
+	int ab = (b2 >> RDS_10A_AB_FLAG_BIT) & 1;
+	int seg = (b2 >> RDS_10A_SEGMENT_BIT) & 1;
+	
+	/* Block B defines context */
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 10A: AB=%d seg=%d\n", ab, seg);
+
+	/* Handle A/B flag change (PTYN changed) */
+	if (ab != rds->ptyn_ab) {
+		rds->ptyn_ab = ab;
+		rds->ptyn_segments = 0;
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 10A: PTYN Change Flag toggled "
+			     "(new PTY Name starting)\n");
+	}
+	
+	int pos = seg * 4;
+	
+	/* Decode Block C (Chars 1-2 or 5-6) */
+	if (rds->group_mask & (1<<2)) {
+		rds->ptyn[pos]   = (b3 >> 8) & 0xFF;
+		rds->ptyn[pos+1] = b3 & 0xFF;
+		rds->ptyn_status[pos]   = rds->block_status[2];
+		rds->ptyn_status[pos+1] = rds->block_status[2];
+	}
+	
+	/* Decode Block D (Chars 3-4 or 7-8) */
+	if (rds->group_mask & (1<<3)) {
+		rds->ptyn[pos+2] = (b4 >> 8) & 0xFF;
+		rds->ptyn[pos+3] = b4 & 0xFF;
+		rds->ptyn_status[pos+2] = rds->block_status[3];
+		rds->ptyn_status[pos+3] = rds->block_status[3];
+	}
+	
+	rds->ptyn_segments |= (1 << seg);
+	
+	/* Full PTYN received or updated */
+	if (rds->verbose && (rds->group_mask & 0x0C)) {
+		/* Sanitize for display */
+		char ptyn_disp[9];
+		int i;
+		memcpy(ptyn_disp, rds->ptyn, 8);
+		for (i=0; i<8; i++) 
+			if (ptyn_disp[i] < 0x20 || ptyn_disp[i] > 0x7E) ptyn_disp[i] = ' ';
+		ptyn_disp[8] = '\0';
+		
+		LOGP(DRADIO, LOGL_INFO, "RDS 10A: PTYN segment %d/2 received. "
+		     "Current PTYN=\"%s\"\n", seg + 1, ptyn_disp);
+	}
+}
+
+/* group 7A: radio paging */
+static void rds_group_paging(rds_decoder_t *rds)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 7A: Radio Paging (EN 50067 Annex M)
+	 * Block B bit 4: A/B flag, bits 3-0: PSAC */
+	uint8_t ab_flag = (b2 >> RDS_7A_AB_FLAG_BIT) & 1;
+	uint8_t psac = b2 & RDS_7A_PSAC_MASK;
+	rds_paging_dec_t *pd = &rds->paging_dec;
+
+	/* Check for A/B flag change -> new message */
+	if (pd->assembling && ab_flag != pd->ab_flag) {
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: A/B flag changed (%d->%d), resetting reassembly\n",
+			     pd->ab_flag, ab_flag);
+		pd->assembling = 0;
+		pd->msg_len = 0;
+	}
+	pd->ab_flag = ab_flag;
+
+	/* Check timeout on partial messages */
+	if (pd->assembling && pd->timeout_sec > 0) {
+		time_t now = get_time_t();
+		if (now - pd->assembly_start > pd->timeout_sec) {
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: reassembly timeout, discarding partial message\n");
+			pd->assembling = 0;
+			pd->msg_len = 0;
+		}
+	}
+
+	switch (psac) {
+	case RDS_7A_PSAC_FUNC_ADDR: {
+		/* PSAC 1: international functions address group (M.2.1.6.6).
+		 * Address in C + D high byte; D low byte = country digits X1 X2. */
+		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+		pd->address = addr;
+		pd->msg_type = RDS_PAGING_INTLFUNC;
+		pd->assembling = 1;
+		pd->assembly_start = get_time_t();
+		pd->msg_len = 0;
+		pd->last_ni = 1;
+		pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
+		pd->expected_psac = RDS_7A_PSAC_NUM10_DATA;
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: INTLFUNC addr=%02u-%04u flag=%s (assembling)\n",
+			     addr / 10000, addr % 10000, PAG_AB(ab_flag));
+		break;
+	}
+	case RDS_7A_PSAC_INTL15: {
+		/* PSAC 7: international 15-digit numeric address group (M.2.1.6.5).
+		 * Address in C + D high byte; D low byte = country digits X1 X2. */
+		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+		pd->address = addr;
+		pd->msg_type = RDS_PAGING_INTL15;
+		pd->assembling = 1;
+		pd->assembly_start = get_time_t();
+		pd->msg_len = 0;
+		pd->last_ni = 1;
+		pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
+		pd->expected_psac = RDS_7A_PSAC_NUM18_DATA1;
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: INTL15 addr=%02u-%04u flag=%s (assembling)\n",
+			     addr / 10000, addr % 10000, PAG_AB(ab_flag));
+		break;
+	}
+	case RDS_7A_PSAC_TONE: {
+		/* Tone-only: single group, address in C+D upper, ctrl in D lower */
+		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+		uint8_t ctrl = b4 & 0xFF;
+		pd->address = addr;
+		pd->msg_type = RDS_PAGING_TONE;
+		pd->msg_valid = 1;
+		pd->last_type = RDS_PAGING_TONE;
+		pd->last_address = addr;
+		pd->last_msg[0] = '\0';
+		pd->last_msg_len = 0;
+		/* Enhanced control byte: E2E1E0 R P3P2P1P0 */
+		pd->last_ctrl = ctrl;
+		pd->last_tonetype = (ctrl >> RDS_PAGING_CTRL_E_SHIFT) & 0x07;
+		pd->last_r_flag = (ctrl >> RDS_PAGING_CTRL_R_BIT) & 1;
+		pd->last_call_counter = ctrl & 0x0F;
+		pd->last_ni = 0;
+		rds_paging_received(rds, ab_flag);
+		break;
+	}
+	case RDS_7A_PSAC_NUM10_ADDR: {
+		/* 10-digit numeric: address group */
+		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+		uint8_t nib[2] = { (b4 >> 4) & 0xF, b4 & 0xF };
+		pd->address = addr;
+		pd->msg_type = RDS_PAGING_NUM10;
+		pd->assembling = 1;
+		pd->assembly_start = get_time_t();
+		pd->msg_len = 0;
+		rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
+		pd->msg_len = 2;
+		pd->expected_psac = RDS_7A_PSAC_NUM10_DATA;
+		if (rds->verbose) {
+			char prog[RDS_PAGING_NUM10_DIGITS + 1];
+			int k;
+			for (k = 0; k < RDS_PAGING_NUM10_DIGITS; k++)
+				prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
+			prog[RDS_PAGING_NUM10_DIGITS] = '\0';
+			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM10 addr=%02u-%04u flag=%s (assembling: \"%s\")\n",
+			     addr / 10000, addr % 10000, PAG_AB(ab_flag), prog);
+		}
+		break;
+	}
+	case RDS_7A_PSAC_NUM10_DATA: {
+		/* PSAC 3: 10-digit numeric data group, OR the international
+		 * functions data group (X3 + F1..F7 hex). */
+		if (pd->assembling && pd->msg_type == RDS_PAGING_INTLFUNC) {
+			/* Block C: X3 (hi nibble) completes country code; F1 F2 F3.
+			 * Block D: F4 F5 F6 F7. Functions use full hex 0-F. */
+			uint8_t x3 = (b3 >> 12) & 0xF;
+			pd->last_country_code += x3;
+			uint8_t nib[7] = {
+				(b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+				(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+			};
+			char tmp[8];
+			int n = rds_paging_hex_decode(nib, 7, tmp, sizeof(tmp));
+			memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+			pd->msg_len += n;
+			pd->msg_buf[pd->msg_len] = '\0';
+			pd->assembling = 0;
+			pd->msg_valid = 1;
+			pd->last_type = RDS_PAGING_INTLFUNC;
+			pd->last_address = pd->address;
+			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+			pd->last_msg_len = pd->msg_len;
+			rds_paging_received(rds, ab_flag);
+			break;
+		}
+		/* 10-digit numeric: data group (8 digits) */
+		if (!pd->assembling || pd->msg_type != RDS_PAGING_NUM10) {
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: NUM10 data without address, ignoring\n");
+			break;
+		}
+		uint8_t nib[8] = {
+			(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+			(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+		};
+		char tmp[9];
+		rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
+		memcpy(pd->msg_buf + pd->msg_len, tmp, 8);
+		pd->msg_len += 8;
+		pd->msg_buf[pd->msg_len] = '\0';
+		pd->assembling = 0;
+		pd->msg_valid = 1;
+		pd->last_type = RDS_PAGING_NUM10;
+		pd->last_address = pd->address;
+		memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+		pd->last_msg_len = pd->msg_len;
+		rds_paging_received(rds, ab_flag);
+		break;
+	}
+	case RDS_7A_PSAC_NUM18_ADDR: {
+		/* 18-digit numeric: address group */
+		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+		uint8_t nib[2] = { (b4 >> 4) & 0xF, b4 & 0xF };
+		pd->address = addr;
+		pd->msg_type = RDS_PAGING_NUM18;
+		pd->assembling = 1;
+		pd->assembly_start = get_time_t();
+		pd->msg_len = 0;
+		rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
+		pd->msg_len = 2;
+		pd->expected_psac = RDS_7A_PSAC_NUM18_DATA1;
+		if (rds->verbose) {
+			char prog[RDS_PAGING_NUM18_DIGITS + 1];
+			int k;
+			for (k = 0; k < RDS_PAGING_NUM18_DIGITS; k++)
+				prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
+			prog[RDS_PAGING_NUM18_DIGITS] = '\0';
+			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM18 addr=%02u-%04u flag=%s (assembling: \"%s\")\n",
+			     addr / 10000, addr % 10000, PAG_AB(ab_flag), prog);
+		}
+		break;
+	}
+	case RDS_7A_PSAC_NUM18_DATA1:
+	case RDS_7A_PSAC_NUM18_DATA2: {
+		/* PSAC 5/6: 18-digit national data groups, OR 15-digit
+		 * international data groups (M.2.1.6.5). */
+		if (pd->assembling && pd->msg_type == RDS_PAGING_INTL15) {
+			if (psac == RDS_7A_PSAC_NUM18_DATA1) {
+				/* Group 2: X3 (block C hi nibble) completes country
+				 * code, then A1 A2 A3 (C) + A4 A5 A6 A7 (D). */
+				uint8_t x3 = (b3 >> 12) & 0xF;
+				pd->last_country_code += x3;
+				uint8_t nib[7] = {
+					(b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+					(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+				};
+				char tmp[8];
+				int n = rds_paging_bcd_decode(nib, 7, tmp, sizeof(tmp));
+				memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+				pd->msg_len += n;
+				pd->expected_psac = RDS_7A_PSAC_NUM18_DATA2;
+			} else {
+				/* Group 3: A8..A15 (8 digits across C and D). */
+				uint8_t nib[8] = {
+					(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+					(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+				};
+				char tmp[9];
+				int n = rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
+				memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+				pd->msg_len += n;
+				pd->msg_buf[pd->msg_len] = '\0';
+				pd->assembling = 0;
+				pd->msg_valid = 1;
+				pd->last_type = RDS_PAGING_INTL15;
+				pd->last_address = pd->address;
+				memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+				pd->last_msg_len = pd->msg_len;
+				rds_paging_received(rds, ab_flag);
+			}
+			break;
+		}
+		/* 18-digit numeric: data groups */
+		if (!pd->assembling || pd->msg_type != RDS_PAGING_NUM18) {
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: NUM18 data without address, ignoring\n");
+			break;
+		}
+		if (psac != pd->expected_psac) {
+			if (rds->verbose)
+				LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: NUM18 PSAC out of sequence (got %d, expected %d)\n",
+				     psac, pd->expected_psac);
+			break;
+		}
+		uint8_t nib[8] = {
+			(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+			(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+		};
+		char tmp[9];
+		rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
+		memcpy(pd->msg_buf + pd->msg_len, tmp, 8);
+		pd->msg_len += 8;
+		pd->msg_buf[pd->msg_len] = '\0';
+
+		if (psac == RDS_7A_PSAC_NUM18_DATA2) {
+			/* Complete */
+			pd->assembling = 0;
+			pd->msg_valid = 1;
+			pd->last_type = RDS_PAGING_NUM18;
+			pd->last_address = pd->address;
+			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+			pd->last_msg_len = pd->msg_len;
+			rds_paging_received(rds, ab_flag);
+		} else {
+			pd->expected_psac = RDS_7A_PSAC_NUM18_DATA2;
+			if (rds->verbose) {
+				char prog[RDS_PAGING_NUM18_DIGITS + 1];
+				int k;
+				for (k = 0; k < RDS_PAGING_NUM18_DIGITS; k++)
+					prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
+				prog[RDS_PAGING_NUM18_DIGITS] = '\0';
+				LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM18 addr=%02u-%04u (assembling: \"%s\")\n",
+				     pd->address / 10000, pd->address % 10000, prog);
+			}
+		}
+		break;
+	}
+	case RDS_7A_PSAC_ALPHA_ADDR: {
+		/* PSAC=8: address group for alpha or enhanced variable-length.
+		 * Control byte in D lower byte determines message type via MT.
+		 * Only ALPHA and VNUM use this -- tone/basic numeric do not. */
+		uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
+		uint8_t ctrl = b4 & 0xFF;
+		uint8_t mt = (ctrl >> RDS_PAGING_CTRL_MT_SHIFT) & 0x03;
+		pd->address = addr;
+		pd->assembling = 1;
+		pd->assembly_start = get_time_t();
+		pd->msg_len = 0;
+		pd->overflow_logged = 0;
+		pd->expected_psac = RDS_7A_PSAC_ALPHA_DATA_FIRST;
+		/* Enhanced control byte: MT1 MT0 NI R P3P2P1P0 */
+		pd->last_ctrl = ctrl;
+		pd->last_tonetype = 0;
+		pd->assembly_mt = mt;
+		pd->last_ni = (ctrl >> RDS_PAGING_CTRL_NI_BIT) & 1;
+		pd->last_r_flag = (ctrl >> RDS_PAGING_CTRL_R_BIT) & 1;
+		pd->last_call_counter = ctrl & 0x0F;
+		pd->last_country_code = 0;
+		pd->last_opc = 0;
+		pd->intl_pending = pd->last_ni; /* expect country code in next group */
+		pd->msg_type = (mt == RDS_PAGING_CTRL_MT_NUMERIC)   ? RDS_PAGING_VNUM
+			       : (mt == RDS_PAGING_CTRL_MT_FUNCTIONS) ? RDS_PAGING_FUNCTIONS
+								      : RDS_PAGING_ALPHA;
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: %s addr=%02u-%04u flag=%s %s tx=%s cnt=%d ctrl=0x%02X (assembling)\n",
+			     rds_paging_type_name(pd->msg_type),
+			     addr / 10000, addr % 10000, PAG_AB(ab_flag),
+			     PAG_NI(pd->last_ni), PAG_R(pd->last_r_flag),
+			     pd->last_call_counter, ctrl);
+		break;
+	}
+	case RDS_7A_PSAC_ALPHA_END: {
+		/* PSAC=0xF: end-of-message for alpha or vnum.
+		 * This group carries the final data, not an empty sentinel. */
+		if (!pd->assembling ||
+		    (pd->msg_type != RDS_PAGING_ALPHA && pd->msg_type != RDS_PAGING_VNUM &&
+		     pd->msg_type != RDS_PAGING_FUNCTIONS)) {
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: end (PSAC=F) without address, ignoring\n");
+			break;
+		}
+		if (pd->msg_type != RDS_PAGING_ALPHA) {
+			/* VNUM / FUNCTIONS: extract 8 nibbles from blocks C and D */
+			uint8_t nib[8] = {
+				(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+				(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+			};
+			char tmp[9];
+			int n = rds_paging_vdata_decode(pd->msg_type, nib, 8, tmp, sizeof(tmp));
+			if (rds_paging_dec_room(pd, n)) {
+				memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+				pd->msg_len += n;
+			}
+			/* Strip trailing BCD spaces (numeric only; functions has none) */
+			if (pd->msg_type == RDS_PAGING_VNUM)
+				while (pd->msg_len > 0 && pd->msg_buf[pd->msg_len - 1] == ' ')
+					pd->msg_len--;
+			rds_paging_dec_check_len(pd);
+			pd->assembling = 0;
+			pd->msg_buf[pd->msg_len] = '\0';
+			pd->msg_valid = 1;
+			pd->last_type = pd->msg_type;
+			pd->last_address = pd->address;
+			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+			pd->last_msg_len = pd->msg_len;
+			rds_paging_received(rds, ab_flag);
+		} else {
+			/* Alpha: extract up to 4 characters from blocks C and D */
+			if (rds_paging_dec_room(pd, 4)) {
+				pd->msg_buf[pd->msg_len++] = (b3 >> 8) & 0xFF;
+				pd->msg_buf[pd->msg_len++] = b3 & 0xFF;
+				pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
+				pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
+			}
+			/* Strip trailing padding (spaces 0x20) from final group */
+			while (pd->msg_len > 0 && pd->msg_buf[pd->msg_len - 1] == 0x20)
+				pd->msg_len--;
+			rds_paging_dec_check_len(pd);
+			pd->assembling = 0;
+			pd->msg_buf[pd->msg_len] = '\0';
+			pd->msg_valid = 1;
+			pd->last_type = RDS_PAGING_ALPHA;
+			pd->last_address = pd->address;
+			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
+			pd->last_msg_len = pd->msg_len;
+			rds_paging_received(rds, ab_flag);
+		}
+		break;
+	}
+	default:
+		/* PSAC 9-14: data groups for alpha, vnum or functions */
+		if (psac >= RDS_7A_PSAC_ALPHA_DATA_FIRST && psac <= RDS_7A_PSAC_ALPHA_DATA_LAST) {
+			if (!pd->assembling ||
+			    (pd->msg_type != RDS_PAGING_ALPHA && pd->msg_type != RDS_PAGING_VNUM &&
+			     pd->msg_type != RDS_PAGING_FUNCTIONS)) {
+				if (rds->debug)
+					LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: data (PSAC=%d) without address, ignoring\n", psac);
+				break;
+			}
+			/* International mode (EN 50067 M.3.5.7): first data group
+			 * has Block C = I1I2I3(12) + OPC(4), Block D = message data.
+			 * Extract country code, then process Block D only. */
+			if (pd->intl_pending) {
+				pd->intl_pending = 0;
+				uint8_t i1 = (b3 >> 12) & 0xF;
+				uint8_t i2 = (b3 >> 8) & 0xF;
+				uint8_t i3 = (b3 >> 4) & 0xF;
+				pd->last_country_code = i1 * 100 + i2 * 10 + i3;
+				pd->last_opc = b3 & 0xF;
+				if (rds->verbose) {
+					const char *cname = mcc_name(pd->last_country_code);
+					LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: %s addr=%02u-%04u international: MCC=%d (%s) OPC=%d\n",
+					     rds_paging_type_name(pd->msg_type),
+					     pd->address / 10000, pd->address % 10000,
+					     pd->last_country_code,
+					     cname ? cname : "unknown",
+					     pd->last_opc);
+				}
+				/* Block D carries partial message data */
+				if (pd->msg_type != RDS_PAGING_ALPHA) {
+					uint8_t nib[4] = {
+						(b4 >> 12) & 0xF, (b4 >> 8) & 0xF,
+						(b4 >> 4) & 0xF, b4 & 0xF
+					};
+					char tmp[5];
+					int n = rds_paging_vdata_decode(pd->msg_type, nib, 4, tmp, sizeof(tmp));
+					if (rds_paging_dec_room(pd, n)) {
+						memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+						pd->msg_len += n;
+					}
+				} else {
+					/* Alpha: 2 chars from Block D */
+					if (rds_paging_dec_room(pd, 2)) {
+						pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
+						pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
+					}
+				}
+			} else if (pd->msg_type != RDS_PAGING_ALPHA) {
+				/* VNUM / FUNCTIONS: 8 nibbles per group */
+				uint8_t nib[8] = {
+					(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
+					(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
+				};
+				char tmp[9];
+				int n = rds_paging_vdata_decode(pd->msg_type, nib, 8, tmp, sizeof(tmp));
+				if (rds_paging_dec_room(pd, n)) {
+					memcpy(pd->msg_buf + pd->msg_len, tmp, n);
+					pd->msg_len += n;
+				}
+			} else {
+				/* 4 alpha characters per group */
+				if (rds_paging_dec_room(pd, 4)) {
+					pd->msg_buf[pd->msg_len++] = (b3 >> 8) & 0xFF;
+					pd->msg_buf[pd->msg_len++] = b3 & 0xFF;
+					pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
+					pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
+				}
+			}
+			/* Update expected PSAC (cycles 9-14) */
+			pd->expected_psac = (psac < RDS_7A_PSAC_ALPHA_DATA_LAST) ? psac + 1 : RDS_7A_PSAC_ALPHA_DATA_FIRST;
+			if (rds->verbose) {
+				pd->msg_buf[pd->msg_len] = '\0';
+				if (pd->msg_type == RDS_PAGING_VNUM) {
+					LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: VNUM data PSAC=%d addr=%02u-%04u (assembling: \"%s...\")\n",
+					     psac, pd->address / 10000, pd->address % 10000, pd->msg_buf);
+				} else {
+					char alpha_partial[RDS_PAGING_DISP_SIZE];
+					rds_text_to_display((uint8_t *)pd->msg_buf, pd->msg_len, alpha_partial, sizeof(alpha_partial));
+					LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: ALPHA data PSAC=%d addr=%02u-%04u (assembling: \"%s...\")\n",
+					     psac, pd->address / 10000, pd->address % 10000, alpha_partial);
+				}
+			}
+		} else {
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: unknown PSAC=%d\n", psac);
+		}
+		break;
+	}
+}
+
+/* group 13A: enhanced radio paging */
+static void rds_group_enhanced_paging(rds_decoder_t *rds)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 13A: Enhanced Radio Paging (EN 50067 M.3.4)
+	 * Address notification for battery saving.
+	 * Only decoded as paging when enhanced paging is active (OPC 0).
+	 * Per EN 50067: "13A groups are optional" and available for ODA
+	 * when not used for paging. If OPC=0 or not yet received,
+	 * this condition is false and falls through to ODA routing. */
+	rds_paging_dec_t *pd = &rds->paging_dec;
+	/* Block B bits 4-3: CS, bits 2-0: STY -- per EN 50067 Fig M.11a */
+	uint8_t sty = (b2 >> RDS_13A_STY_SHIFT) & 0x07;
+
+	if (sty == 0) {
+		/* Sub-type 000: 25-bit address notification (one 13A group)
+		 * Block B: CS[4:3], STY=000[2:0]
+		 * Block C: IT[15:12], S1[11], S2[10], X[9], notify[24:16][8:0]
+		 * Block D: notify[15:0] */
+		static const char * const cs_desc[] = {
+			"1-min cycle", "reserved", "2-min even", "2-min odd"
+		};
+		pd->cycle_selection = (b2 >> RDS_13A_CS_SHIFT) & 0x03;
+		pd->interval_num    = (b3 >> RDS_13A_IT_SHIFT) & 0x0F;
+		uint8_t  s1        = (b3 >> RDS_13A_S1_BIT) & 1;
+		uint8_t  s2        = (b3 >> RDS_13A_S2_BIT) & 1;
+		uint32_t notify_hi = b3 & RDS_13A_NOTIFY_HI_MASK;           /* bits 8:0 = notify[24:16] */
+		uint32_t notify_lo = b4 & RDS_13A_NOTIFY_LO_MASK;           /* bits 15:0 = notify[15:0] */
+		uint32_t word      = (notify_hi << 16) | notify_lo;
+		pd->notify_bits    = word;
+		pd->notify_50bit   = 0;
+		pd->notify_sty     = sty;
+		pd->enhanced_valid = 1;
+
+		/* Count active notification bits */
+		int active = 0;
+		uint32_t tmp = word;
+		while (tmp) { active += tmp & 1; tmp >>= 1; }
+
+		LOGP(DRADIO, LOGL_NOTICE, "RDS 13A: notify STY=000 (25-bit) CS=%d (%s) "
+		     "IT=%d notify=0x%07X (%d/25 sub-groups active) S1=%d S2=%d\n",
+		     pd->cycle_selection, cs_desc[pd->cycle_selection],
+		     pd->interval_num, word, active, s1, s2);
+	} else if (sty == 1) {
+		/* Sub-type 001: 50-bit notification, high half (bits 49-25)
+		 * Block B: CS[4:3], STY=001[2:0]
+		 * Block C: IT[15:12], S1[11], S2[10], X[9], notify[49:41][8:0]
+		 * Block D: notify[40:25] (16 bits) */
+		static const char * const cs_desc[] = {
+			"1-min cycle", "reserved", "2-min even", "2-min odd"
+		};
+		pd->cycle_selection = (b2 >> RDS_13A_CS_SHIFT) & 0x03;
+		pd->interval_num    = (b3 >> RDS_13A_IT_SHIFT) & 0x0F;
+		uint32_t notify_hi  = b3 & RDS_13A_NOTIFY_HI_MASK;
+		uint32_t notify_lo  = b4 & RDS_13A_NOTIFY_LO_MASK;
+		pd->notify_bits_hi  = (notify_hi << 16) | notify_lo;
+		pd->notify_50bit    = 1;
+		pd->notify_sty      = sty;
+		pd->enhanced_valid  = 1;
+
+		LOGP(DRADIO, LOGL_NOTICE, "RDS 13A: notify STY=001 (50-bit high) CS=%d (%s) "
+		     "IT=%d bits_49_25=0x%07X\n",
+		     pd->cycle_selection, cs_desc[pd->cycle_selection],
+		     pd->interval_num, pd->notify_bits_hi);
+	} else if (sty == 2) {
+		/* Sub-type 010: 50-bit notification, low half (bits 24-0)
+		 * Block C: IT[15:12], S1[11], S2[10], X[9], notify[24:16][8:0]
+		 * Block D: notify[15:0] */
+		uint32_t notify_hi  = b3 & RDS_13A_NOTIFY_HI_MASK;
+		uint32_t notify_lo  = b4 & RDS_13A_NOTIFY_LO_MASK;
+		pd->notify_bits_lo  = (notify_hi << 16) | notify_lo;
+		pd->notify_sty      = sty;
+
+		/* Combine with previously received high half */
+		pd->notify_bits = ((uint64_t)pd->notify_bits_hi << 25) | pd->notify_bits_lo;
+
+		int active = 0;
+		uint64_t tmp = pd->notify_bits;
+		while (tmp) { active += tmp & 1; tmp >>= 1; }
+
+		LOGP(DRADIO, LOGL_NOTICE, "RDS 13A: notify STY=010 (50-bit low) "
+		     "bits_24_0=0x%07X combined=0x%013llX (%d/50 sub-groups active)\n",
+		     pd->notify_bits_lo,
+		     (unsigned long long)pd->notify_bits, active);
+	} else if (sty == 3) {
+		LOGP(DRADIO, LOGL_NOTICE, "RDS 13A: VAS (Value Added Services) "
+		     "STY=011 C=0x%04X D=0x%04X\n", b3, b4);
+	} else {
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 13A: STY=%d (reserved)\n", sty);
+	}
+}
+
+/* groups 14A and 14B: enhanced other networks */
+static void rds_group_eon(rds_decoder_t *rds, int version)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 14A/14B: Enhanced Other Networks (EON) - IEC 62106 S6.1.5.14 */
+	/* Block D contains ON-PI (PI of the Other Network) */
+	uint16_t on_pi = b4;
+	int tp_on = (b2 >> RDS_14A_TP_ON_BIT) & 1;  /* TP flag for ON */
+	
+	/* Ignore if Block D is missing */
+	if (!(rds->group_mask & (1<<3)))
+		goto group14_done;
+	
+
+	/* a group of another station, or a wrong PI */
+	if (rds->pi != rds->station_pi)
+		goto group14_done;
+
+	/* Find or create EON entry for this PI */
+	rds_eon_entry_t *eon = NULL;
+	int eon_idx = -1;
+	
+	/* Search existing entries */
+	for (int i = 0; i < rds->eon_count; i++) {
+		if (rds->eon[i].pi == on_pi) {
+			eon = &rds->eon[i];
+			eon_idx = i;
+			break;
+		}
+	}
+	
+	/* Create new entry if not found and space available */
+	if (!eon && rds->eon_count < RDS_EON_MAX_ENTRIES) {
+		eon_idx = rds->eon_count++;
+		eon = &rds->eon[eon_idx];
+		memset(eon, 0, sizeof(*eon));
+		eon->pi = on_pi;
+		memset(eon->ps, ' ', 8);
+		eon->ps[8] = '\0';
+	}
+	
+	if (!eon) {
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 14A: EON database full, ignoring PI=%04X\n", on_pi);
+		goto group14_done;
+	}
+	
+	/* Update TP for this network */
+	eon->tp = tp_on;
+	eon->last_update = rds->groups_received;
+	eon->groups++;
+	
+	/* Update legacy single-slot fields */
+	rds->on_pi = on_pi;
+	rds->on_tp = tp_on;
+
+	if (version == 0) { /* 14A */
+		int usage = b2 & RDS_14A_USAGE_MASK;
+		
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 14A: ON-PI=%04X Usage=%d TP=%d\n", 
+			     on_pi, usage, tp_on);
+
+		if (usage <= 3) {
+			/* Variants 0-3: ON-PS Characters (IEC 62106 Table 17) */
+			int pos = usage * 2;
+			if (rds->group_mask & (1<<2)) { /* Block C valid */
+				eon->ps[pos]   = (b3 >> 8) & 0xFF;
+				eon->ps[pos+1] = b3 & 0xFF;
+				eon->ps_segments |= (1 << usage);
+				
+				/* Update legacy fields */
+				rds->on_ps[pos]   = eon->ps[pos];
+				rds->on_ps[pos+1] = eon->ps[pos+1];
+				rds->on_ps_segments = eon->ps_segments;
+				
+				if (rds->verbose) {
+					char on_ps_disp[9];
+					memcpy(on_ps_disp, eon->ps, 8);
+					for (int i = 0; i < 8; i++)
+						if (on_ps_disp[i] < 0x20 || on_ps_disp[i] > 0x7E) 
+							on_ps_disp[i] = ' ';
+					on_ps_disp[8] = '\0';
+					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON-PS segment %d/4. "
+					     "Other Network (PI=%04X) Name=\"%s\"\n", 
+					     usage+1, on_pi, on_ps_disp);
+				}
+			}
+		}
+		else if (usage == RDS_14A_VARIANT_AF) {
+			/* Variant 4: AF Method A for ON */
+			if (rds->group_mask & (1<<2)) {
+				uint8_t code[2] = { (b3 >> 8) & 0xFF, b3 & 0xFF };
+
+				/* an LF or MF code looks like an FM one: read a list from its count on */
+				if (code[0] >= RDS_AF_COUNT_MIN && code[0] <= RDS_AF_COUNT_MAX) {
+					eon->af_uncounted = 0;
+					eon->af_counted = 1;
+					eon->af_lf_mf_follows = 0;
+				} else if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
+					eon->af_uncounted++;
+
+				for (int i = 0; i < 2; i++) {
+					if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
+						break;
+					if (eon->af_lf_mf_follows) {
+						int khz = rds_lf_mf_code_to_freq(code[i], rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc));
+
+						eon->af_lf_mf_follows = 0;
+						if (khz)
+							eon_af_store(eon, khz, (code[i] <= 15) ? RDS_AF_FREQ_LF : RDS_AF_FREQ_MF);
+					} else if (code[i] == RDS_AF_LF_MF_FOLLOWS)
+						eon->af_lf_mf_follows = 1;
+					else if (RDS_VALID_AF_CODE(code[i]))
+						eon_af_store(eon, RDS_AF_FM_BASE + code[i], RDS_AF_FREQ_VHF);
+				}
+
+				if (rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) AFs: %d, %d "
+					     "(count=%d)\n", on_pi, code[0], code[1], eon->af_count);
+			} else {
+				eon->af_lf_mf_follows = 0;
+				eon->af_counted = 0;
+			}
+		}
+		else if (usage >= RDS_14A_VARIANT_MAP_5 && usage <= RDS_14A_VARIANT_MAP_10) {
+			/* Variants 5-10: Mapped AF */
+			if (rds->group_mask & (1<<2))
+				eon_mapped_store(rds, eon, usage, (b3 >> 8) & 0xFF, b3 & 0xFF);
+		}
+		else if (usage == 11) {
+			if ((rds->group_mask & (1<<2)) && rds->verbose)
+				LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Unassigned "
+				     "usage variant %d, data=0x%04X\n", on_pi, usage, b3);
+		}
+		else if (usage == RDS_14A_VARIANT_LINK) {
+			/* Variant 12: Linkage Information (EN 50067 S.3.2.1.8, Fig 41/42)
+			 * Block C (b15..b0):
+			 *   b15 = LA (Linkage Actuator)
+			 *   b14 = EG (Extended Generic): 0=national/ODA, 1=international/extended
+			 *   b13 = X  (unassigned)
+			 *   b12 = ILS (International Linkage Set): 0=national flat LSN, 1=CI+LI
+			 *   b11..b0 = LSN (Linkage Set Number)
+			 *     When ILS=0: flat 12-bit national LSN
+			 *     When ILS=1: bits 11-8 = CI (Country Identifier), bits 7-0 = LI
+			 */
+			if (rds->group_mask & (1<<2)) {
+				int la  = (b3 >> RDS_14A_LINK_LA_BIT)  & 1;
+				int eg  = (b3 >> RDS_14A_LINK_EG_BIT)  & 1;
+				int ils = (b3 >> RDS_14A_LINK_ILS_BIT) & 1;
+				uint16_t lsn = b3 & RDS_14A_LINK_LSN_MASK;
+
+				eon->linkage_la  = la;
+				eon->linkage_eg  = eg;
+				eon->linkage_ils = ils;
+				eon->linkage_lsn = lsn;
+
+				if (rds->verbose) {
+					if (ils) {
+						uint8_t ci = (lsn >> RDS_14A_LINK_CI_SHIFT) & 0x0F;
+						uint8_t li = lsn & RDS_14A_LINK_LI_MASK;
+						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Linkage: "
+						     "LA=%d EG=%d ILS=1 CI=0x%X LI=0x%02X\n",
+						     on_pi, la, eg, ci, li);
+					} else {
+						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Linkage: "
+						     "LA=%d EG=%d ILS=0 LSN=0x%03X\n",
+						     on_pi, la, eg, lsn);
+					}
+				}
+			}
+		}
+		else if (usage == 13) {
+			/* Variant 13: ON-PTY and ON-TA (IEC 62106 S6.1.5.14) */
+			if (rds->group_mask & (1<<2)) {
+				int on_pty = (b3 >> RDS_14A_INFO_PTY_SHIFT) & 0x1F;
+				int on_ta  = b3 & RDS_14A_INFO_TA_MASK;
+				
+				eon->pty = on_pty;
+				eon->ta = on_ta;
+				eon->enable_flags |= RDS_EON_FLAG_PTY;
+				
+				/* Update legacy fields */
+				rds->on_pty = on_pty;
+				rds->on_ta = on_ta;
+				
+				if (rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Info: "
+					     "PTY=%d (%s), TA=%s\n",
+					     on_pi, on_pty, rds_get_pty_name(on_pty, rds->force_rbds || RDS_IS_RBDS(rds->ecc)),
+					     on_ta ? "Yes" : "No");
+			}
+		}
+		else if (usage == 14) {
+			/* Variant 14: ON-PIN (IEC 62106 S6.1.5.14) */
+			if (rds->group_mask & (1<<2)) {
+				eon->pin = b3;
+				eon->pin_day = (b3 >> 11) & 0x1F;
+				eon->pin_hour = (b3 >> 6) & 0x1F;
+				eon->pin_minute = b3 & 0x3F;
+				
+				/* Update legacy field */
+				rds->on_pin = b3;
+				
+				if (rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) PIN: "
+					     "Day %d, %02d:%02d\n", 
+					     on_pi, eon->pin_day, eon->pin_hour, eon->pin_minute);
+			}
+		}
+		else if (usage == 15) {
+			/* Variant 15: Broadcaster Data (reserved) */
+			if (rds->group_mask & (1<<2)) {
+				eon->broadcaster_data = b3;
+				
+				if (rds->verbose)
+					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Broadcaster: "
+					     "0x%04X\n", on_pi, b3);
+			}
+		}
+	} else { /* 14B */
+		/* Group 14B: TA Switch (IEC 62106 S6.1.5.14) */
+		int ta_on = (b2 >> 3) & 1;  /* Block B bit 3 is TA for ON */
+		
+		eon->ta = ta_on;
+		rds->on_ta = ta_on;
+		
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 14B: ON (PI=%04X) TA Switch: TA=%s\n",
+			     on_pi, ta_on ? "Yes" : "No");
+	}
+	
+group14_done:
+	; /* Empty statement for label */
+}
+
+/* group 3A: application identification for open data */
+static void rds_group_oda_announcement(rds_decoder_t *rds)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 3A: Open Data Application Identification (IEC 62106 S6.1.5.5)
+	 * Block B bits 4-0: Application Group Type code
+	 * Block C: Application-specific message (ODA-dependent)
+	 * Block D: Application Identification (AID) - 16-bit registered code
+	 */
+	int app_group = b2 & RDS_3A_APP_GROUP_MASK;
+	uint16_t oda_message = b3;
+	uint16_t aid = b4;
+	
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 3A: AppGroup=%d%c AID=%04X msg=%04X\n",
+		     app_group >> 1, (app_group & 1) ? 'B' : 'A', aid, oda_message);
+	
+	/* Store ODA registration in oda_apps[] indexed by carrier group type
+	 * This allows the decoder to later identify ODA data on other groups.
+	 * EN 50067 S.3.1.5.4: code 0x00 = "not currently carried in associated
+	 * group"; code 0x1F = "temporary data fault". These are encoder-status
+	 * indicators, not real carrier-group assignments -- do not register them. */
+	if ((rds->group_mask & (1<<3))) {  /* Block D (AID) valid */
+		if (app_group == 0x00 || app_group == 0x1F) {
+			/* Status indication only */
+			if (rds->debug)
+				LOGP(DRADIO, LOGL_DEBUG, "RDS 3A: status code 0x%02X "
+				     "(%s) AID=0x%04X -- not a carrier assignment\n",
+				     app_group,
+				     app_group == 0x00 ? "not carried" : "data fault",
+				     aid);
+		} else {
+		rds_oda_app_t *oda = &rds->oda_apps[app_group];
+		
+		/* Check if this is a new or updated registration */
+		int is_new = !oda->registered || oda->aid != aid;
+		
+		oda->carrier_group = app_group;
+		oda->aid = aid;
+		oda->message = oda_message;
+		oda->registered = 1;
+		oda->timestamp = get_time_t();
+		
+		if (is_new && rds->oda_app_count < 32)
+			rds->oda_app_count++;
+		
+		if (rds->verbose) {
+			const char *oda_name = "Unknown";
+			/* Common ODA AIDs (EBU ODA Registry) */
+			switch (aid) {
+			case RDS_ODA_AID_DAB_XREF:    oda_name = "DAB Cross-Reference"; break;
+			case RDS_ODA_AID_RT_PLUS:    oda_name = "RadioText Plus (RT+)"; break;
+			case RDS_ODA_AID_ERT_PLUS:   oda_name = "RT+ for eRT"; break;
+			case RDS_ODA_AID_ERT:        oda_name = "Enhanced RadioText (eRT)"; break;
+			case RDS_ODA_AID_TMC_ALERT:
+			case RDS_ODA_AID_TMC_ALERT2: oda_name = "TMC Alert-C"; break;
+			case RDS_ODA_AID_STATION_LOGO: oda_name = "Station Logo"; break;
+			}
+			LOGP(DRADIO, LOGL_INFO, "RDS 3A: ODA %s - "
+			     "AID=0x%04X (%s), carrier=Group %d%c, msg=0x%04X\n",
+			     is_new ? "Registered" : "Updated",
+			     aid, oda_name,
+			     app_group >> 1, (app_group & 1) ? 'B' : 'A',
+			     oda_message);
+
+			/* TMC system-info: the 3A ODA message field (block C of the
+			 * 3A group) carries TMC service configuration.
+			 * redsea tmc.cc: variant = getBits<2>(message,14).
+			 * Variant 0: LTN=bits[11:6], AFI=bit[5], MGS=bits[3:0]
+			 * Variant 1: SID=bits[11:6], gap=bits[13:12], LTCC/ltecc
+			 * Variant 2: SID=bits[11:6], EncID=bits[5:1], LTN=bits[27:22] */
+			if (aid == RDS_ODA_AID_TMC_ALERT ||
+			    aid == RDS_ODA_AID_TMC_ALERT2) {
+				int tmc_variant = (oda_message >> 14) & 0x3;
+				switch (tmc_variant) {
+				case 0: { /* Service info: LTN, AFI, scope */
+					int ltn = (oda_message >> 6) & 0x3F;
+					int afi = (oda_message >> 5) & 1;
+					int mgs = oda_message & 0xF;
+					rds->tmc_ltn = ltn;
+					LOGP(DRADIO, LOGL_INFO,
+					     "RDS 3A TMC sys-info v0: LTN=%u %s AFI=%d scope=0x%X\n",
+					     ltn, ltn ? "" : "(encrypted)", afi, mgs);
+					break; }
+				case 1: { /* Gap/timing + LTCC */
+					static const int gap_vals[4] = {3,5,8,11};
+					int g    = (oda_message >> 12) & 0x3;
+					int sid  = (oda_message >> 6) & 0x3F;
+					int ltcc = oda_message & 0xF;  /* location table country code */
+					LOGP(DRADIO, LOGL_INFO,
+					     "RDS 3A TMC sys-info v1: SID=%u gap=%d groups LTCC=%u\n",
+					     sid, gap_vals[g], ltcc);
+					break; }
+				case 2: { /* Encrypted service */
+					int sid   = (oda_message >> 6) & 0x3F;
+					int encid = oda_message & 0x1F;
+					LOGP(DRADIO, LOGL_INFO,
+					     "RDS 3A TMC sys-info v2: SID=%u EncID=%u (encrypted)\n",
+					     sid, encid);
+					break; }
+				default:
+					break;
+				}
+			}
+		}
+		} /* else: valid carrier assignment */
+	}
+}
+
+/* group 3B: open data */
+static void rds_group_3b(rds_decoder_t *rds)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 3B: ODA-only (IEC 62106 S6.1.5.5)
+	 * No standard meaning - entirely ODA application dependent.
+	 * Block C: PI repeat (standard for all version B groups)
+	 * Block D: ODA-specific payload
+	 */
+	int oda_payload_b = b2 & RDS_3B_PAYLOAD_MASK;
+	uint16_t pi_repeat = b3;  /* Block C */
+	uint16_t oda_data = b4;   /* Block D */
+	
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 3B: ODA-only payload=%02X PI=%04X data=%04X\n",
+		     oda_payload_b, pi_repeat, oda_data);
+	
+	/* Check if an ODA is registered for group 3B (code 7 = 3<<1 | 1) */
+	if (rds->oda_apps[7].registered) {
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 3B: ODA data for AID=0x%04X, "
+			     "payload=%02X data=%04X\n",
+			     rds->oda_apps[7].aid, oda_payload_b, oda_data);
+	} else {
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS 3B: ODA data (no 3A registration yet)\n");
+	}
+}
+
+/* groups 5A and 5B: transparent data channels */
+static void rds_group_tdc(rds_decoder_t *rds, int version)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 5: Transparent Data Channels (TDC) or ODA
+	 * EN 50067 S.3.1.5.8, Fig 22 (5A) / Fig 23 (5B).
+	 * Block B b4:0 = channel number (0-31).
+	 * 5A: Block C + Block D = 4 data bytes (offsets C/D).
+	 * 5B: Block C = PI repeat (offset C'), Block D = 2 data bytes. */
+	uint8_t channel = b2 & 0x1F;
+	uint8_t data[4];
+	int len = 0;
+
+	if (version == 0 && (rds->group_mask & (1<<2)) && (rds->group_mask & (1<<3))) {
+		/* 5A: 4 bytes from blocks C and D */
+		data[0] = (b3 >> 8) & 0xFF;
+		data[1] =  b3       & 0xFF;
+		data[2] = (b4 >> 8) & 0xFF;
+		data[3] =  b4       & 0xFF;
+		len = 4;
+	} else if (version == 1 && (rds->group_mask & (1<<3))) {
+		/* 5B: 2 bytes from block D; block C = PI repeat */
+		data[0] = (b4 >> 8) & 0xFF;
+		data[1] =  b4       & 0xFF;
+		len = 2;
+	}
+
+	if (len > 0) {
+		if (rds->debug)
+			LOGP(DRADIO, LOGL_DEBUG, "RDS 5%c: TDC ch=%d %d bytes\n",
+			     version ? 'B' : 'A', channel, len);
+		if (rds->sink.tdc)
+			rds->sink.tdc(rds->sink.arg, channel, data, len);
+	}
+}
+
+/* groups 6A and 6B: in-house applications */
+static void rds_group_in_house(rds_decoder_t *rds, int version)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 6: In-House applications (IH) or ODA
+	 * EN 50067 S.3.1.5.9, Fig 24.
+	 * Block B b4:0 = operator-defined IH bits.
+	 * 6A: Block C = 16-bit IH data (offset C), Block D = 16-bit IH data.
+	 * 6B: Block C = PI repeat (offset C'), Block D = 16-bit IH data. */
+	uint8_t b_payload = b2 & 0x1F;
+	uint16_t c_data   = (rds->group_mask & (1<<2)) ? b3 : 0;
+	uint16_t d_data   = (rds->group_mask & (1<<3)) ? b4 : 0;
+
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 6%c: IH b_payload=%02X c=%04X d=%04X\n",
+		     version ? 'B' : 'A', b_payload, c_data, d_data);
+	if (rds->sink.ih)
+		rds->sink.ih(rds->sink.arg, b_payload, version, c_data, d_data);
+}
+
+/* group 15A: long programme service name */
+static void rds_group_long_ps(rds_decoder_t *rds)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b3 = rds->blocks[2];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 15A: Long PS name (RBDS / NRSC-4-B S.6.1.5.20)
+	 * 8 segments x 4 chars = 32-char UTF-8 long programme service name.
+	 * Block B[2:0] = segment (0-7); Block C+D = 4 chars.
+	 * Source: redsea station.cc::decodeType15A (MIT). */
+	int seg = b2 & 0x07;
+	int pos = seg * 4;
+
+	if ((rds->group_mask & (1<<2)) && pos < RDS_LONG_PS_LEN - 1) {
+		rds->long_ps[pos]     = (b3 >> 8) & 0xFF;
+		rds->long_ps[pos + 1] =  b3       & 0xFF;
+		rds->long_ps_status[pos]     = rds->block_status[2];
+		rds->long_ps_status[pos + 1] = rds->block_status[2];
+	}
+	if ((rds->group_mask & (1<<3)) && pos + 2 < RDS_LONG_PS_LEN - 1) {
+		rds->long_ps[pos + 2] = (b4 >> 8) & 0xFF;
+		rds->long_ps[pos + 3] =  b4       & 0xFF;
+		rds->long_ps_status[pos + 2] = rds->block_status[3];
+		rds->long_ps_status[pos + 3] = rds->block_status[3];
+	}
+	rds->long_ps_segments |= (1 << seg);
+
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 15A: Long PS seg=%d\n", seg);
+
+	/* all 8 segments received: the long PS is complete */
+	if (rds->long_ps_segments == 0xFF)
+		rds_changed(rds, RDS_CHANGE_LPS);
+}
+
+/* group 15B: fast basic tuning and switching information */
+static void rds_group_fast_tuning(rds_decoder_t *rds)
+{
+	uint16_t b2 = rds->blocks[1];
+	uint16_t b4 = rds->blocks[3];
+
+	/* Group 15B: Fast Basic Tuning and Switching (EN 50067 S.3.1.5.21, Fig 39)
+	 * Blocks 2 and 4 carry identical flag sets (TA/MS/DI/segment) for
+	 * robustness -- if one block is lost the other still carries the update.
+	 * Block 3 = PI repeat (offset C').
+	 *
+	 * Use block 2 when available; fall back to block 4 when block 2 is
+	 * missing/uncorrectable (per redsea station.cc). */
+	uint16_t bflags;
+	uint8_t  bflags_status;
+	if (rds->group_mask & (1<<1)) {
+		/* Block 2 (B) present */
+		bflags        = b2;
+		bflags_status = rds->block_status[1];
+	} else {
+		/* Block 2 absent but block 4 (D) may carry the same data */
+		bflags        = b4;
+		bflags_status = rds->block_status[3];
+	}
+
+	int ta  = (bflags & RDS_15B_TA_MASK)  >> RDS_15B_TA_BIT;
+	int ms  = (bflags & RDS_15B_MS_MASK)  >> RDS_15B_MS_BIT;
+	int di  = (bflags & RDS_15B_DI_MASK)  >> RDS_15B_DI_BIT;
+	int seg =  bflags & RDS_15B_SEG_MASK;
+
+	/* Update TA and M/S */
+	rds->ta        = ta;
+	rds->ta_status = bflags_status;
+	rds->ms        = ms;
+	rds->ms_status = bflags_status;
+
+	/* Store DI bit into the appropriate decoder flag field, exactly as
+	 * the 0A/0B path does (EN 50067 Table 9: seg0->d3=dynamic_pty   seg3->d0=stereo) */
+	switch (seg) {
+	case 0: rds->di_dynamic_pty    = di; break;
+	case 1: rds->di_compressed     = di; break;
+	case 2: rds->di_artificial_head= di; break;
+	case 3: rds->di_stereo         = di; break;
+	}
+	rds->di_status = bflags_status;
+	
+	if (rds->debug)
+		LOGP(DRADIO, LOGL_DEBUG, "RDS 15B: TA=%d M/S=%d DI=%d seg=%d\n",
+		     ta, ms, di, seg);
+	
+	if (rds->verbose)
+		LOGP(DRADIO, LOGL_INFO, "RDS 15B: Fast Switching - "
+		     "TA=%s, M/S=%s, DI[%d]=%d\n",
+		     ta ? "Yes" : "No",
+		     ms ? "Music" : "Speech",
+		     seg, di);
+}
+
+/* a group type without a decoder of its own: logged, an open data group is noted */
+static void rds_group_other(rds_decoder_t *rds, int group_type, int version)
+{
+	/* Unhandled group type -- check if ODA-eligible.
+	 * Per IEC 62106, groups that can carry ODA data when
+	 * announced via Group 3A:
+	 *   5A/5B, 6A/6B, 7A, 8A, 9A, 11A/11B, 12A/12B, 13A, 13B
+	 * Non-ODA unhandled:
+	 *   4B:  Clock-Time (version B, no standard use)
+	 *   15A: Fast Basic Tuning (RBDS only, long form)
+	 */
+	int gc = (group_type << 1) | version;
+	int is_oda_eligible = (group_type == 5 || group_type == 6 ||
+			       (group_type == 7 && version == 0) ||
+			       group_type == 8 ||
+			       (group_type == 9 && version == 0) ||
+			       group_type == 11 || group_type == 12 ||
+			       group_type == 13);
+	if (is_oda_eligible && rds->oda_apps[gc].registered) {
+		/* ODA registered -- handled by ODA routing below */
+	} else if (is_oda_eligible) {
+		if (rds->verbose) {
+			int hint = !rds->paging_enabled &&
+				   ((group_type == 7 && version == 0) || (group_type == 13 && version == 0));
+			LOGP(DRADIO, LOGL_INFO, "RDS %d%c: ODA-eligible group (no 3A registration yet)%s%s%s\n",
+			     group_type, version ? 'B' : 'A', hint ? " (" : "",
+			     hint ? rds_paging_hint(rds) : "", hint ? " to decode as Radio Paging)" : "");
+		}
+	} else {
+		if (rds->verbose)
+			LOGP(DRADIO, LOGL_INFO, "RDS %d%c: Not decoded (no built-in handler)\n",
+			     group_type, version ? 'B' : 'A');
+	}
+}
+
 static void rds_decode_group(rds_decoder_t *rds)
 {
 	uint16_t pi = rds->blocks[0];
@@ -10631,1937 +12670,39 @@ static void rds_decode_group(rds_decoder_t *rds)
 	if (group_code_stat >= 0 && group_code_stat < 32)
 		rds->group_type_counts[group_code_stat]++;
 	
-	if (group_type == 0) {
-		/* Group 0A/0B - see RDS_0A_* macros in rds.h */
-		int ta = (b2 & RDS_0A_TA_MASK) >> RDS_0A_TA_BIT;
-		int ms = (b2 & RDS_0A_MS_MASK) >> RDS_0A_MS_BIT;
-		int di = (b2 & RDS_0A_DI_MASK) >> RDS_0A_DI_BIT;
-		int seg = b2 & RDS_0A_SEG_MASK;
-		rds->ta = ta;
-		rds->ta_status = rds->block_status[1];
-		rds->ms = ms;
-		rds->ms_status = rds->block_status[1];
-		
-		/* DI flags are transmitted per segment.
-		 * IEC 62106 Table 9: seg 0->d3, seg 1->d2, seg 2->d1, seg 3->d0
-		 * IEC 62106 Table 10: d0=stereo, d1=artificial head, d2=compressed, d3=dynamic PTY
-		 * Combined: seg 0->dynamic PTY, seg 1->compressed, seg 2->artificial head, seg 3->stereo */
-		switch (seg) {
-		case 0: rds->di_dynamic_pty = di; break;
-		case 1: rds->di_compressed = di; break;
-		case 2: rds->di_artificial_head = di; break;
-		case 3: rds->di_stereo = di; break;
-		}
-		rds->di_status = rds->block_status[1];
-		
-		/* ============================================================
-		 * AF Method A Decode (NEW - dedicated structure with PI tracking)
-		 * ============================================================
-		 * PI-change detection: clear AF list when station changes.
-		 * Only update slots when Block C is valid/corrected.
-		 * ============================================================ */
-		if (version == 0 && (rds->group_mask & (1<<2))) {
-			rds_af_method_a_dec_t *afd = &rds->af_method_a_dec;
-			
-			/* PI-change detection: clear list if PI changed */
-			if (rds->pi != afd->pi) {
-				if (afd->pi != 0 && rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 0A: PI changed %04X -> %04X, clearing AF list\n",
-					     afd->pi, rds->pi);
-				memset(afd, 0, sizeof(*afd));
-				afd->pi = rds->pi;
-			}
-			
-			/* Only process if Block C was decoded OK or corrected */
-			uint8_t block_status = rds->block_status[2];
-			if (block_status <= RDS_STATUS_CORRECTED && rds->pi != 0) {
-				uint8_t codes[2];
-				codes[0] = (b3 >> 8) & 0xFF;
-				codes[1] = b3 & 0xFF;
-				
-				int start_idx = 0;
-				
-				/* Check for Count Code (Start of new list) */
-				if (codes[0] >= 224 && codes[0] <= 249) {
-					afd->expected_count = codes[0] - 224;
-					afd->received_count = 0;
-					afd->complete = 0;
-					afd->lf_mf_follows = 0;
-					memset(afd->freq, 0, sizeof(afd->freq));
-					memset(afd->type, 0, sizeof(afd->type));
-					memset(afd->status, RDS_STATUS_NONE, sizeof(afd->status));
-					
-					/* Also init collector for Method B detection */
-					rds_af_collector_t *col = &rds->af_collector;
-					col->pi = rds->pi;
-					col->expected_count = codes[0] - 224;
-					col->received_pairs = 1;
-					col->tuning_freq = RDS_AF_FM_BASE + codes[1];
-					col->header_received = 1;
-					col->codes[0] = codes[0];
-					col->codes[1] = codes[1];
-					col->status[0] = block_status;
-					col->status[1] = block_status;
-					
-					/* Log count code - special case for 224 (no AF) */
-				if (afd->expected_count == 0) {
-					if (rds->debug)
-						LOGP(DRADIO, LOGL_DEBUG, "RDS 0A: AF code 224 (No AF exists)\n");
-					if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 0A: No AF (count 0)\n");
-				} else if (rds->debug) {
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 0A: AF list start, expecting %d frequencies\n",
-					     afd->expected_count);
-				}
-					
-					/* Count code consumes first byte */
-					start_idx = 1;
-				} else if (rds->af_collector.header_received) {
-					/* Store pair in collector for Method B analysis */
-					rds_af_collector_t *col = &rds->af_collector;
-					if (col->received_pairs < 26) {
-						int idx = col->received_pairs * 2;
-						col->codes[idx] = codes[0];
-						col->codes[idx + 1] = codes[1];
-						col->status[idx] = block_status;
-						col->status[idx + 1] = block_status;
-						col->received_pairs++;
-					}
-				}
-				
-				/* Process 1 or 2 items based on start_idx */
-				int is_us = rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc);
-				
-				for (int i = start_idx; i < 2; i++) {
-					uint8_t code = codes[i];
-					
-					if (afd->lf_mf_follows) {
-						/* Previous byte was 250 -> this is LF/MF code */
-						uint16_t freq_khz = 0;
-						rds_af_freq_type_t ftype = RDS_AF_FREQ_MF;
-						
-						if (code >= 1 && code <= 15) {
-							/* LF: 153-279 kHz */
-							freq_khz = 144 + code * 9;
-							ftype = RDS_AF_FREQ_LF;
-						} else if (code >= 16 && code <= 135) {
-							/* MF: 531-1602 kHz (RDS) or 540-1700 kHz (RBDS) */
-							if (is_us)
-								freq_khz = 540 + (code - 17) * 10;
-							else
-								freq_khz = 531 + (code - 16) * 9;
-							ftype = RDS_AF_FREQ_MF;
-						}
-						
-						if (freq_khz && afd->received_count < RDS_AF_MAX_METHOD_A && 
-						    afd->received_count < afd->expected_count) {
-							afd->freq[afd->received_count] = freq_khz;
-							afd->type[afd->received_count] = ftype;
-							afd->status[afd->received_count] = block_status;
-							afd->received_count++;
-							
-							if (rds->verbose)
-								LOGP(DRADIO, LOGL_INFO, "RDS 0A: %s AF %d kHz\n",
-								     ftype == RDS_AF_FREQ_LF ? "LF" : "MF", freq_khz);
-						}
-						afd->lf_mf_follows = 0;
-						
-					} else if (code == RDS_AF_LF_MF_FOLLOWS) {
-						/* Marker (250) -> next code is LF/MF */
-						afd->lf_mf_follows = 1;
-						
-					} else if (RDS_VALID_AF_CODE(code)) {
-						/* VHF Frequency (1-204) */
-						if (afd->received_count < RDS_AF_MAX_METHOD_A && 
-						    afd->received_count < afd->expected_count) {
-							afd->freq[afd->received_count] = RDS_AF_FM_BASE + code;
-							afd->type[afd->received_count] = RDS_AF_FREQ_VHF;
-							afd->status[afd->received_count] = block_status;
-							afd->received_count++;
-						}
-					} else {
-						/* Log reserved/invalid AF codes per IEC 62106 Table 11 */
-						if (code == 0) {
-							if (rds->verbose)
-								LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code 0 (not to be used)\n");
-						} else if (code >= RDS_AF_RESERVED1_MIN && code <= RDS_AF_RESERVED1_MAX) {
-							if (rds->verbose)
-								LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code %d (reserved 206-223)\n", code);
-						} else if (code >= RDS_AF_RESERVED2_MIN) {
-							if (rds->verbose)
-								LOGP(DRADIO, LOGL_INFO, "RDS 0A: AF code %d (reserved 251-255)\n", code);
-						}
-					}
-				}
-				
-				/* Check completion */
-				if (afd->received_count >= afd->expected_count && afd->expected_count > 0) {
-					/* Analyze collected data for Method B pattern */
-					rds_af_decode_complete(rds);
-				}
-			}
-		}
-		
-
-		
-		/* DEBUG: Compact codes */
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 0%c: PI=%04X PTY=%d TP=%d TA=%d M/S=%c DI[%d]=%d seg=%d\n",
-			     version ? 'B' : 'A', pi, pty, tp, ta, ms ? 'M' : 'S', seg, di, seg);
-		
-		/* Only update PS if block D is valid (in group_mask) */
-		if (rds->group_mask & (1<<3)) {
-			uint8_t c0 = (b4 >> 8) & 0xFF;
-			uint8_t c1 = b4 & 0xFF;
-
-			/* Detect partial PS update: segment chars differ from previous */
-			if (rds->ps_prev[seg*2] != (char)c0 || rds->ps_prev[seg*2+1] != (char)c1) {
-				if (rds->verbose) {
-					/* Show full PS string with this segment updated */
-					char ps_tmp[9];
-					char ps_display[64];
-					memcpy(ps_tmp, rds->ps_prev, 9);
-					ps_tmp[seg*2] = c0;
-					ps_tmp[seg*2+1] = c1;
-					ps_tmp[8] = '\0';
-					rds_text_to_display((uint8_t *)ps_tmp, 8, ps_display, sizeof(ps_display));
-					LOGP(DRADIO, LOGL_NOTICE, "RDS PS[%d] update: \"%s\"\n",
-					     seg, ps_display);
-				}
-				rds->ps_prev[seg*2] = c0;
-				rds->ps_prev[seg*2+1] = c1;
-			}
-
-			/* a name has the segments of one station */
-			if (rds->ps_pi != rds->pi) {
-				rds->ps_pi = rds->pi;
-				rds->ps_segments = 0;
-			}
-			rds->ps[seg*2] = c0;
-			rds->ps[seg*2+1] = c1;
-			rds->ps_status[seg*2] = rds->block_status[3];
-			rds->ps_status[seg*2+1] = rds->block_status[3];
-			rds->ps_segments |= (1 << seg);
-
-			/* On full decode (all 4 segments received), compare against previous successful full decode */
-			if (rds->ps_segments == 0x0F) {
-				rds->ps[8] = '\0';
-				rds->ps_successful_pi = rds->pi;
-				if (memcmp(rds->ps, rds->ps_prev_successful, 8) != 0) {
-					rds->ps_changes++;
-					rds_changed(rds, RDS_CHANGE_PS);
-					memcpy(rds->ps_prev_successful, rds->ps, 9);
-					memcpy(rds->ps_prev, rds->ps, 9);
-				}
-				/* Log complete DI summary once we have all segments
-				 * DI flag names from rds_tables.h: d0=dynamic_pty, d1=compressed, 
-				 * d2=artificial_head, d3=stereo (mapped to segments 3,2,1,0) */
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 0%c: Decoder Info: %s=%s, %s=%s, %s=%s, %s=%s\n",
-					     version ? 'B' : 'A',
-					     rds_get_di_name(3), rds_get_di_value_name(3, rds->di_stereo),
-					     rds_get_di_name(2), rds_get_di_value_name(2, rds->di_artificial_head),
-					     rds_get_di_name(1), rds_get_di_value_name(1, rds->di_compressed),
-					     rds_get_di_name(0), rds_get_di_value_name(0, rds->di_dynamic_pty));
-				/* Reset segments so next full decode requires all 4 fresh */
-				rds->ps_segments = 0;
-			}
-			
-			/* Verbose: Log Group 0 basic tuning info and PS segment
-			 * DI segment mapping: seg 0->d3, seg 1->d2, seg 2->d1, seg 3->d0 */
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 0%c: PTY=%d (%s), TP=%d, TA=%d (%s), "
-				     "M/S=%s, %s=%s, PS[%d]=\"%c%c\"\n",
-				     version ? 'B' : 'A', pty, rds_get_pty_name(pty, rds->force_rbds || RDS_IS_RBDS(rds->ecc)),
-				     tp, ta, rds_get_tp_ta_description(tp, ta),
-				     rds_get_ms_name(ms),
-				     rds_get_di_name(seg), rds_get_di_value_name(seg, di),
-				     seg,
-				     (rds->ps[seg*2] >= 0x20 && rds->ps[seg*2] <= 0x7E) ? rds->ps[seg*2] : '.',
-				     (rds->ps[seg*2+1] >= 0x20 && rds->ps[seg*2+1] <= 0x7E) ? rds->ps[seg*2+1] : '.');
-		}
-	}
-	else if (group_type == 1) {
-		/* Group 1A/1B: Programme Item Number and slow labeling codes
-		 * See RDS_1A_* and RDS_PIN_* macros in rds.h for bit field definitions
-		 * Block B bits 4-0: Radio Paging (1A, deprecated) or Spare (1B)
-		 */
-		int b2_payload = b2 & RDS_B2_PAYLOAD_MASK;  /* Block B bits 4-0 */
-		
-		/* Group 1A: Radio Paging codes (EN 50067 Annex M)
-		 * Bits 4-2: transmitter network group designation
-		 * Bits 1-0: battery saving interval synchronization
-		 * IEC 62106:2018 removed paging; bits 4-0 are spare (should be 0).
-		 * Group 1B: Spare bits (should be 0) */
-		if (version == 0) {
-			rds_paging_dec_detect(rds, b2_payload, b3);
-			if (b2_payload != 0 && rds->paging_enabled) {
-				/* 1A: Decode as Radio Paging Codes (EN 50067 Annex M) */
-				rds_paging_dec_t *pd = &rds->paging_dec;
-				uint8_t old_desig = pd->rpc_group_desig;
-				uint8_t was_valid = pd->rpc_valid;
-				pd->rpc = b2_payload & 0x1F;
-				pd->rpc_group_desig = RDS_PAGING_RPC_DESIG(pd->rpc);
-				pd->rpc_batt_sync = RDS_PAGING_RPC_SYNC(pd->rpc);
-				pd->rpc_valid = 1;
-				/* B1/B0 change from 1A to 1A (interval sync), so only a
-				 * change of the group designation is reported */
-				if (!was_valid || old_desig != pd->rpc_group_desig)
-					rds_changed(rds, RDS_CHANGE_PAGING_RPC);
-				else if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: RPC=%d B1=%d B0=%d\n", pd->rpc,
-					     (pd->rpc_batt_sync >> 1) & 1, pd->rpc_batt_sync & 1);
-				if (rds->block_status[1] <= RDS_STATUS_CORRECTED)
-					rds_paging_dec_interval_sync(rds, pd->rpc_batt_sync);
-			} else if (b2_payload != 0) {
-				/* 1A without paging: bits 4-0 are spare per IEC 62106:2018 */
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: Spare bits=%d (likely RPC -- %s to decode)\n",
-					     b2_payload, rds_paging_hint(rds));
-				else if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Spare bits (B2[4:0])=%d (expected 0)\n",
-					     b2_payload);
-			}
-		} else {
-			/* 1B: Spare bits (should be 0) */
-			if (b2_payload != 0) {
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: Spare bits (B2[4:0])=%d (expected 0)\n",
-					     b2_payload);
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1B: Spare bits=%d (expected 0, bits 4-0)\n",
-					     b2_payload);
-			}
-		}
-		
-		/* Group 1B: Block C contains PI repeat (for fast station ID) */
-		if (version == 1 && (rds->group_mask & (1<<2))) {
-			uint16_t pi_repeat = b3;
-			/* Validate PI repeat against Block A PI */
-			if (rds->group_mask & (1<<0)) {
-				if (pi_repeat != pi && rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: PI mismatch A=%04X C=%04X\n",
-					     pi, pi_repeat);
-			}
-			/* Use PI repeat if Block A was missing/bad */
-			if (!(rds->group_mask & (1<<0)) || rds->block_status[0] > RDS_STATUS_CORRECTED) {
-				if (rds->block_status[2] <= RDS_STATUS_CORRECTED) {
-					rds->pi = pi_repeat;
-					rds->pi_status = rds->block_status[2];
-					if (rds->debug)
-						LOGP(DRADIO, LOGL_DEBUG, "RDS 1B: Using PI from Block C: %04X\n",
-						     pi_repeat);
-				}
-			}
-		}
-	/* Decode PIN from Block D (both 1A and 1B) */
-		if (rds->group_mask & (1<<3)) {
-			rds->pin = b4;
-			rds->pin_status = rds->block_status[3];
-			rds->pin_day = (b4 & RDS_PIN_DAY_MASK) >> RDS_PIN_DAY_SHIFT;
-			rds->pin_hour = (b4 & RDS_PIN_HOUR_MASK) >> RDS_PIN_HOUR_SHIFT;
-			rds->pin_minute = b4 & RDS_PIN_MINUTE_MASK;
-			
-			/* Validate PIN fields.
-			 * Hour 0-23 = start time; hour 24 = programme end time
-			 * (EN 50067 S.3.1.5.2 Note 2 p.24) -- accept both. */
-			int pin_valid = RDS_VALID_PIN_DAY(rds->pin_day) &&
-			                RDS_VALID_PIN_HOUR(rds->pin_hour) &&
-			                RDS_VALID_MINUTE(rds->pin_minute);
-			
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 1%c: PIN=0x%04X day=%d hour=%d min=%d%s\n",
-				     version ? 'B' : 'A', rds->pin, rds->pin_day, rds->pin_hour, rds->pin_minute,
-				     pin_valid ? "" : " [INVALID]");
-			
-			/* Paging 1A without valid PIN (day bits 0): block D carries the
-			 * paging system information (EN 50067 M.3.2.4.3, Fig. M.10a/b):
-			 *   bit 10 = 0: sub type 0, PAC bits 9-4, OPC bits 3-0
-			 *   bit 10 = 1: sub type 1, usage bits 9-8 (Table M.7):
-			 *     00 ECC bits 7-0, 11 CCF bits 7-0, 01/10 reserved */
-			if (version == 0 && rds->paging_enabled && rds->pin_day == 0 &&
-			    rds->block_status[3] <= RDS_STATUS_CORRECTED) {
-				rds_paging_dec_t *pd = &rds->paging_dec;
-
-				if (!(b4 & (1 << 10))) {
-					uint8_t pac = (b4 >> 4) & 0x3F, opc = b4 & 0x0F;
-					int changed = !(pd->si_valid & 1) || pd->si_pac != pac || pd->si_opc != opc;
-
-					pd->si_pac = pac;
-					pd->si_opc = opc;
-					pd->si_valid |= 1;
-					if (changed)
-						rds_changed(rds, RDS_CHANGE_PAGING_SI0);
-					/* OPC in block 4 as in blocks 3 of variants 0/2 (M.3.2.5.2) */
-					pd->opc = opc;
-					pd->opc_valid = 1;
-				} else {
-					uint8_t usage = (b4 >> 8) & 0x03, val = b4 & 0xFF;
-
-					if (usage == 0) {
-						int changed = !(pd->si_valid & 2) || pd->si_ecc != val;
-
-						pd->si_ecc = val;
-						pd->si_valid |= 2;
-						if (changed)
-							rds_changed(rds, RDS_CHANGE_PAGING_SI1);
-						/* same ECC as 1A variant 0 (M.3.2.5.2.1: ECC in block 4) */
-						rds->ecc = val;
-						rds->ecc_status = rds->block_status[3];
-					} else if (usage == 3) {
-						if (rds->verbose)
-							LOGP(DRADIO, LOGL_INFO, "RDS 1A: block D SI sub type 1: CCF=%u\n", val);
-					} else if (rds->debug) {
-						LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: block D SI sub type 1: reserved usage %u\n", usage);
-					}
-				}
-				pin_valid = 0;	/* not a PIN */
-			}
-
-			if (rds->verbose && pin_valid) {
-				if (rds->pin_day != 0) {
-					if (rds->pin_hour == 24) {
-						LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
-						     "Programme end time: Day %d of month at %02d:%02d\n",
-						     version ? 'B' : 'A', rds->pin_day, 0, rds->pin_minute);
-					} else {
-						LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
-						     "Scheduled broadcast: Day %d of month, %02d:%02d\n",
-						     version ? 'B' : 'A', rds->pin_day, rds->pin_hour, rds->pin_minute);
-					}
-				} else {
-					LOGP(DRADIO, LOGL_INFO, "RDS 1%c: Programme Item Number - "
-					     "No scheduled broadcast time (day=0)\n",
-					     version ? 'B' : 'A');
-				}
-			}
-		}
-		
-		/* Group 1A: Slow Labeling Codes in Block C */
-		if (version == 0 && (rds->group_mask & (1<<2))) {
-			rds->linkage_actuator = (b3 & RDS_1A_LA_MASK) >> RDS_1A_LA_BIT;
-			int variant = (b3 & RDS_1A_VARIANT_MASK) >> RDS_1A_VARIANT_SHIFT;
-			int payload = b3 & RDS_1A_PAYLOAD_MASK;
-			uint8_t cc = (pi >> 12) & 0x0F;  /* Country code from PI */
-			
-		switch (variant) {
-			case RDS_1A_VARIANT_ECC:
-				/* Variant 0: Extended Country Code + OPC (EN 50067 M.3.2.4.1)
-				 * Bits 11-8: OPC (0=no enhanced paging, 1-15=operator)
-				 * Bits 7-0:  Extended Country Code */
-				rds->ecc = payload & 0xFF;
-				rds->ecc_status = rds->block_status[2];
-				{
-					uint8_t opc_val = (payload >> 8) & 0x0F;
-					/* EN 50067 Table D.1: Valid ECCs are E0-E4, A0-A6, D0-D3, F0-F2.
-					 * Any other value is not defined in the standard. */
-					if (!rds_is_valid_ecc(rds->ecc) && rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 1A: ECC=0x%02X -- "
-						     "not defined in EN 50067\n", rds->ecc);
-					/* Track OPC state (EN 50067 M.3.2.2) */
-					if (rds->paging_enabled) {
-						rds_paging_dec_t *pd = &rds->paging_dec;
-						if (!pd->opc_valid || pd->opc != opc_val) {
-							pd->opc = opc_val;
-							pd->opc_valid = 1;
-							rds_changed(rds, RDS_CHANGE_PAGING_OPC);
-						}
-					}
-					if (rds->debug)
-						LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: ECC=0x%02X OPC=%d CC=%d LA=%d\n",
-						     rds->ecc, opc_val, cc, rds->linkage_actuator);
-					else if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 1A: ECC=0x%02X (%s), OPC=%d, LA=%d. "
-						     "Country=\"%s\", Linkage=%s\n",
-						     rds->ecc, rds_get_ecc_name(rds->ecc),
-						     opc_val, rds->linkage_actuator,
-						     rds_get_country_code(cc, rds->ecc),
-						     rds->linkage_actuator ? "Yes" : "No");
-				}
-				rds_changed(rds, RDS_CHANGE_ECC);
-				break;
-			case RDS_1A_VARIANT_LANGUAGE:
-				/* Language code */
-				rds->language_code = payload & 0xFF;
-				rds->language_status = rds->block_status[2];
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Language=%d LA=%d\n",
-					     rds->language_code, rds->linkage_actuator);
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: Language Code=%d, "
-					     "Linkage Actuator=%d. "
-					     "Summary: Language=\"%s\", Programme Linkage=%s\n",
-					     rds->language_code, rds->linkage_actuator,
-					     rds_get_language_name(rds->language_code),
-					     rds->linkage_actuator ? "Yes" : "No");
-				break;
-				case RDS_1A_VARIANT_TMC_ID:
-				/* TMC identification (IEC 62106 Table 9)
-				 * Bits 11-0: TMC ID for traffic message channel
-				 * Used with Group 8A for TMC data */
-				rds->tmc_id = payload & RDS_1A_PAYLOAD_MASK;
-				rds->tmc_id_status = rds->block_status[2];
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: TMC ID=0x%03X LA=%d\n",
-					     rds->tmc_id, rds->linkage_actuator);
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: TMC ID=0x%03X (%d), "
-					     "Linkage Actuator=%d\n",
-					     rds->tmc_id, rds->tmc_id, rds->linkage_actuator);
-				break;
-			case RDS_1A_VARIANT_PAGER:
-				/* Paging identification (EN 50067 M.3.2.4.2)
-				 * Bits 11-8: OPC (0=no enhanced paging, 1-15=operator)
-				 * Bits 7-6:  reserved (zero)
-				 * Bits 5-0:  PAC (Paging Area Code, 0=all areas) */
-				if (rds->paging_enabled) {
-					rds_paging_dec_t *pd = &rds->paging_dec;
-					uint8_t opc_val = (payload >> 8) & 0xF;
-					uint8_t pac_val = payload & 0x3F;
-					rds->paging_id = payload & RDS_1A_PAYLOAD_MASK;
-					rds->paging_id_status = rds->block_status[2];
-					/* Track OPC state change */
-					if (!pd->opc_valid || pd->opc != opc_val) {
-						pd->opc = opc_val;
-						pd->opc_valid = 1;
-						rds_changed(rds, RDS_CHANGE_PAGING_OPC);
-					}
-					/* Track PAC state change */
-					if (!pd->pac_valid || pd->pac != pac_val) {
-						pd->pac = pac_val;
-						pd->pac_valid = 1;
-						rds_changed(rds, RDS_CHANGE_PAGING_PAC);
-					}
-					if (rds->debug)
-						LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Paging OPC=%d PAC=%d LA=%d\n",
-						     opc_val, pac_val, rds->linkage_actuator);
-					else if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 1A: Paging OPC=%d, PAC=%d%s, LA=%d\n",
-						     opc_val, pac_val,
-						     pac_val ? "" : " (all areas)",
-						     rds->linkage_actuator);
-				} else if (rds->verbose) {
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: Paging ID=0x%03X (ignored, "
-					     "%s to decode)\n",
-					     payload & RDS_1A_PAYLOAD_MASK, rds_paging_hint(rds));
-				}
-				break;
-			case RDS_1A_VARIANT_BCAST:
-				/* Broadcaster use (IEC 62106 Table 9)
-				 * Bits 11-0: Broadcaster-defined data */
-				rds->slc_broadcaster = payload & RDS_1A_PAYLOAD_MASK;
-				rds->slc_broadcaster_status = rds->block_status[2];
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: Broadcaster=0x%03X LA=%d\n",
-					     rds->slc_broadcaster, rds->linkage_actuator);
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: Broadcaster data=0x%03X, "
-					     "Linkage Actuator=%d\n",
-					     rds->slc_broadcaster, rds->linkage_actuator);
-				break;
-			case RDS_1A_VARIANT_EWS:
-				/* EWS channel ID (IEC 62106 Table 9)
-				 * Bits 11-0: Emergency Warning System channel number */
-				rds->ews_channel = payload & RDS_1A_PAYLOAD_MASK;
-				rds->ews_channel_status = rds->block_status[2];
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 1A: EWS channel=%d LA=%d\n",
-					     rds->ews_channel, rds->linkage_actuator);
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: EWS Channel ID=%d, "
-					     "Linkage Actuator=%d\n",
-					     rds->ews_channel, rds->linkage_actuator);
-				break;
-			default:
-				/* Variants 4-5: Not assigned (IEC 62106 Table 9) */
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 1A: Unassigned variant %d, LA=%d, "
-					     "data=0x%03X\n", variant, rds->linkage_actuator,
-					     payload & RDS_1A_PAYLOAD_MASK);
-				break;
-			}
-
-		}
-	}
-	else if (group_type == 2) {
-		/* Group 2A/2B: RadioText (IEC 62106 S6.1.5.3)
-		 * 
-		 * EN 50067: "A mixture of type 2A and type 2B groups must not be used
-		 * when transmitting any one given message."
-		 * 
-		 * We maintain separate buffers for 2A (64 chars) and 2B (32 chars).
-		 * The A/B flag is tracked independently for each version.
-		 * The display buffer (rt[]) is updated with whichever was last received.
-		 */
-		int ab_flag = (b2 & RDS_2A_AB_MASK) >> RDS_2A_AB_BIT;
-		int seg = b2 & RDS_2A_SEG_MASK;
-		
-		/* DEBUG: Compact codes */
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 2%c: AB=%d seg=%d\n",
-			     version ? 'B' : 'A', ab_flag, seg);
-		
-		if (version == 0) {
-			/* Group 2A: 64 chars (4 chars per segment, 16 segments) */
-			
-			/* Check A/B flag change for 2A buffer */
-			if (ab_flag != rds->rt_2a_ab) {
-				/* A/B flip = new RadioText message starting: the one
-				 * received so far is done (still in rt_2a) */
-				rds_changed(rds, RDS_CHANGE_RT_2A_END);
-				rds->rt_2a_ab = ab_flag;
-				rds->rtplus.text_tag_count = 0;
-				rds->rt_2a_segments = 0;
-				memset(rds->rt_2a, ' ', 64);
-				rds->rt_2a[64] = '\0';
-				memset(rds->rt_2a_status, RDS_STATUS_NONE, 64);
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 2A: A/B flag toggled to %c "
-					     "(clearing 2A buffer)\n", ab_flag ? 'B' : 'A');
-				/* IEC 62106-6 A.7: "When the receiver detects a change
-				 * in the RadioText A/B flag (indicating a new message)
-				 * RadioText decoding and decoding of RT+ tags may start
-				 * simultaneously." Old RT+ tags reference positions in
-				 * the old RadioText and are now stale. */
-				if (rds->rtplus.tag_count > 0) {
-					rds->rtplus.tag_count = 0;
-					if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS RT+: Tags invalidated "
-						     "by RT A/B change\n");
-				}
-			}
-			
-			int pos = seg * 4;
-			if (pos <= 60) {
-				rds->rt_2a[pos] = (b3 >> 8) & 0xFF;
-				rds->rt_2a[pos+1] = b3 & 0xFF;
-				rds->rt_2a[pos+2] = (b4 >> 8) & 0xFF;
-				rds->rt_2a[pos+3] = b4 & 0xFF;
-				rds->rt_2a_status[pos] = rds->block_status[2];
-				rds->rt_2a_status[pos+1] = rds->block_status[2];
-				rds->rt_2a_status[pos+2] = rds->block_status[3];
-				rds->rt_2a_status[pos+3] = rds->block_status[3];
-				rds->rt_2a_segments |= (1 << seg);
-				
-				if (rds->verbose) {
-					LOGP(DRADIO, LOGL_INFO, "RDS RX 2A: seg=%d pos=%d-%d AB=%c "
-					     "chars='%s%s%s%s'\n", seg, pos, pos+3, ab_flag ? 'B' : 'A',
-					     rds_char_to_display((uint8_t)rds->rt_2a[pos]),
-					     rds_char_to_display((uint8_t)rds->rt_2a[pos+1]),
-					     rds_char_to_display((uint8_t)rds->rt_2a[pos+2]),
-					     rds_char_to_display((uint8_t)rds->rt_2a[pos+3]));
-				}
-			}
-			
-			/* Update display buffer with 2A content
-			 * IEC 62106: "If no change in flag, segments should be written into
-			 * the existing displayed message." We follow spec literally.
-			 * Version and A/B flag tracked for status display. */
-			if (rds->rt_display_version == 1 && rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS: Now receiving 2A (was 2B)\n");
-			memcpy(rds->rt, rds->rt_2a, 65);
-			memcpy(rds->rt_status, rds->rt_2a_status, 64);
-			rds->rt_ab = rds->rt_2a_ab;
-			rds->rt_version = 0;
-			rds->rt_display_version = 0;
-			rds->rt_segments = rds->rt_2a_segments;
-			
-		} else {
-			/* Group 2B: 32 chars (2 chars per segment, 16 segments) */
-			
-			/* Check A/B flag change for 2B buffer */
-			if (ab_flag != rds->rt_2b_ab) {
-				rds->rt_2b_ab = ab_flag;
-				rds->rtplus.text_tag_count = 0;
-				rds->rt_2b_segments = 0;
-				memset(rds->rt_2b, ' ', 32);
-				rds->rt_2b[32] = '\0';
-				memset(rds->rt_2b_status, RDS_STATUS_NONE, 32);
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 2B: A/B flag toggled to %c "
-					     "(clearing 2B buffer)\n", ab_flag ? 'B' : 'A');
-			}
-			
-			/* Validate PI repeat in Block C (b3) */
-			if (b3 != rds->pi) {
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_NOTICE, "RDS 2B: PI mismatch in Block C (got %04X, expected %04X)\n",
-					     b3, rds->pi);
-				/* We could reject the group here, but for now we just log it */
-			}
-			
-			int pos = seg * 2;
-			if (pos <= 30) {
-				rds->rt_2b[pos] = (b4 >> 8) & 0xFF;
-				rds->rt_2b[pos+1] = b4 & 0xFF;
-				rds->rt_2b_status[pos] = rds->block_status[3];
-				rds->rt_2b_status[pos+1] = rds->block_status[3];
-				rds->rt_2b_segments |= (1 << seg);
-				
-				if (rds->verbose) {
-					LOGP(DRADIO, LOGL_INFO, "RDS RX 2B: seg=%d pos=%d-%d AB=%c "
-					     "chars='%s%s'\n", seg, pos, pos+1, ab_flag ? 'B' : 'A',
-					     rds_char_to_display((uint8_t)rds->rt_2b[pos]),
-					     rds_char_to_display((uint8_t)rds->rt_2b[pos+1]));
-				}
-			}
-			
-			/* Update display buffer with 2B content (padded to 64 for display)
-			 * IEC 62106: "If no change in flag, segments should be written into
-			 * the existing displayed message." We follow spec literally.
-			 * Version and A/B flag tracked for status display. */
-			if (rds->rt_display_version == 0 && rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS: Now receiving 2B (was 2A)\n");
-			memset(rds->rt, ' ', 64);
-			memcpy(rds->rt, rds->rt_2b, 32);
-			rds->rt[64] = '\0';
-			memset(rds->rt_status, RDS_STATUS_NONE, 64);
-			memcpy(rds->rt_status, rds->rt_2b_status, 32);
-			rds->rt_ab = rds->rt_2b_ab;
-			rds->rt_version = 1;
-			rds->rt_display_version = 1;
-			rds->rt_segments = rds->rt_2b_segments;
-		}
-	}
-	else if (group_type == 4 && version == 0) {
-		/* Paging: 4A replaces the first 1A of interval 0 (EN 50067 M.2.1.3) */
-		if (rds->paging_enabled)
-			rds->paging_dec.sync_after_4a = 1;
-
-		/* Group 4A: Clock-Time and Date (IEC 62106 S6.1.5.4)
-		 * See RDS_4A_* macros in rds.h for bit field definitions
-		 * Requires all 4 blocks for complete CT decode */
-		
-		if ((rds->group_mask & 0x0F) == 0x0F) {
-			/*
-			 * Extract MJD (17 bits spanning Block B and Block C)
-			 *
-			 * Modified Julian Date is a compact day number used in RDS
-			 * to represent calendar dates without complex encoding.
-			 * MJD 15079 = January 1, 1900; current dates are ~60000+.
-			 */
-			uint32_t mjd = ((b2 & RDS_4A_MJD_B2_MASK) << 15) |
-			               ((b3 & RDS_4A_MJD_B3_MASK) >> RDS_4A_MJD_B3_SHIFT);
-			
-			/* Extract hour (5 bits spanning B3 and B4) */
-			int hour = ((b3 & 0x0001) << 4) |
-			           ((b4 & RDS_4A_HOUR_B4_MASK) >> RDS_4A_HOUR_B4_SHIFT);
-			
-			/* Extract minute (6 bits in B4) */
-			int minute = (b4 & RDS_4A_MINUTE_MASK) >> RDS_4A_MINUTE_SHIFT;
-			
-			/* Extract timezone offset */
-			int tz_sign = (b4 & RDS_4A_TZ_SIGN_MASK) ? -1 : 1;
-			int tz_offset = (b4 & RDS_4A_TZ_OFFSET_MASK) * tz_sign;
-			
-			/* Validate before storing (use RDS_VALID_* macros) */
-			if (RDS_VALID_MJD(mjd) && RDS_VALID_HOUR(hour) && RDS_VALID_MINUTE(minute)) {
-				rds->ct_mjd = mjd;
-				rds->ct_hour = hour;
-				rds->ct_minute = minute;
-				rds->ct_offset = tz_offset;
-				rds->ct_valid = 1;
-				/* CT status = worst of all 4 blocks */
-				rds->ct_status = rds->block_status[0];
-				if (rds->block_status[1] > rds->ct_status) rds->ct_status = rds->block_status[1];
-				if (rds->block_status[2] > rds->ct_status) rds->ct_status = rds->block_status[2];
-				if (rds->block_status[3] > rds->ct_status) rds->ct_status = rds->block_status[3];
-				
-				/* Convert MJD to Gregorian date using helper function */
-				int year, month, day;
-				mjd_to_date(mjd, &year, &month, &day);
-				
-				/* Store original UTC date/time for delta calculation before modifying for local display */
-				int utc_year = year, utc_month = month, utc_day = day;
-				int utc_hour = hour, utc_minute = minute;
-				
-				/* Apply timezone offset to get local time (for display only) */
-				int local_day = day;
-				int local_hour = hour + (tz_offset / 2);
-				int local_minute = minute + (tz_offset % 2) * 30;
-				if (local_minute >= 60) { local_minute -= 60; local_hour++; }
-				if (local_minute < 0) { local_minute += 60; local_hour--; }
-				if (local_hour >= 24) { local_hour -= 24; local_day++; }
-				if (local_hour < 0) { local_hour += 24; local_day--; }
-				
-				/* DEBUG: Compact codes */
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 4A: MJD=%u hour=%d min=%d tz=%+d\n",
-					     mjd, hour, minute, tz_offset);
-				
-				/* Verbose: Log decoded Clock-Time with UTC, offset, and local time */
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 4A: Clock-Time received. "
-					     "UTC=%04d-%02d-%02d %02d:%02d, "
-					     "Timezone offset=%+.1f hours. "
-					     "Local time=%02d:%02d\n",
-					     utc_year, utc_month, utc_day, utc_hour, utc_minute,
-					     tz_offset / 2.0,
-					     local_hour, local_minute);
-				
-				/* Calculate delta from system time using original UTC values */
-				struct tm tm_rx = {0};
-				tm_rx.tm_year = utc_year - 1900;
-				tm_rx.tm_mon = utc_month - 1;  /* mjd_to_date returns 1-12, tm_mon expects 0-11 */
-				tm_rx.tm_mday = utc_day;
-				tm_rx.tm_hour = utc_hour;
-				tm_rx.tm_min = utc_minute;
-				tm_rx.tm_sec = 0;
-				tm_rx.tm_isdst = -1;
-				/* We need UTC timestamp. timegm is non-standard but common on Linux */
-#if defined(__GLIBC__) || defined(__linux__)
-				time_t rx_utc = timegm(&tm_rx);
-#else
-				/* Portable fallback: temporarily set TZ to UTC */
-				char *old_tz = getenv("TZ");
-				setenv("TZ", "UTC", 1);
-				tzset();
-				time_t rx_utc = mktime(&tm_rx);
-				if (old_tz) setenv("TZ", old_tz, 1);
-				else unsetenv("TZ");
-				tzset();
-#endif
-				time_t sys_now = get_time_t();
-				rds->ct_utc_timestamp = rx_utc;
-				rds->ct_rx_sys_time = sys_now;
-
-				/* (the time delta to the system: the display's) */
-				rds_changed(rds, RDS_CHANGE_CT);
-			} else {
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 4A: Invalid CT data "
-					     "(MJD=%u hour=%d min=%d)\n", mjd, hour, minute);
-			}
-		}
-	}
-	else if (group_type == 9 && version == 0) {
-		/* Group 9A: Emergency Warning System (EWS)
-		 * EN 50067 S.3.1.5.13, Figure 29.
-		 * B[3:0] = 4 country-defined bits; C = 16-bit data; D = 16-bit data.
-		 * Format assigned unilaterally per country -- we store raw bits. */
-		uint8_t ews_b_lo = b2 & 0x0F;
-		rds->ews_9a_b_lo   = ews_b_lo;
-		rds->ews_9a_data_c = b3;
-		rds->ews_9a_data_d = b4;
-		rds->ews_9a_status = RDS_STATUS_VALID;
-		if (rds->verbose)
-			LOGP(DRADIO, LOGL_INFO,
-			     "RDS 9A EWS: b_lo=0x%X c=0x%04X d=0x%04X\n",
-			     ews_b_lo, b3, b4);
-	}
-	else if (group_type == 10 && version == 0) {
-		/* Group 10A: Programme Type Name (IEC 62106 S6.1.5.8)
-		 * PTYN (8 chars) transmitted in Blocks C and D */
-		
-		int ab = (b2 >> RDS_10A_AB_FLAG_BIT) & 1;
-		int seg = (b2 >> RDS_10A_SEGMENT_BIT) & 1;
-		
-		/* Block B defines context */
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 10A: AB=%d seg=%d\n", ab, seg);
-
-		/* Handle A/B flag change (PTYN changed) */
-		if (ab != rds->ptyn_ab) {
-			rds->ptyn_ab = ab;
-			rds->ptyn_segments = 0;
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 10A: PTYN Change Flag toggled "
-				     "(new PTY Name starting)\n");
-		}
-		
-		int pos = seg * 4;
-		
-		/* Decode Block C (Chars 1-2 or 5-6) */
-		if (rds->group_mask & (1<<2)) {
-			rds->ptyn[pos]   = (b3 >> 8) & 0xFF;
-			rds->ptyn[pos+1] = b3 & 0xFF;
-			rds->ptyn_status[pos]   = rds->block_status[2];
-			rds->ptyn_status[pos+1] = rds->block_status[2];
-		}
-		
-		/* Decode Block D (Chars 3-4 or 7-8) */
-		if (rds->group_mask & (1<<3)) {
-			rds->ptyn[pos+2] = (b4 >> 8) & 0xFF;
-			rds->ptyn[pos+3] = b4 & 0xFF;
-			rds->ptyn_status[pos+2] = rds->block_status[3];
-			rds->ptyn_status[pos+3] = rds->block_status[3];
-		}
-		
-		rds->ptyn_segments |= (1 << seg);
-		
-		/* Full PTYN received or updated */
-		if (rds->verbose && (rds->group_mask & 0x0C)) {
-			/* Sanitize for display */
-			char ptyn_disp[9];
-			int i;
-			memcpy(ptyn_disp, rds->ptyn, 8);
-			for (i=0; i<8; i++) 
-				if (ptyn_disp[i] < 0x20 || ptyn_disp[i] > 0x7E) ptyn_disp[i] = ' ';
-			ptyn_disp[8] = '\0';
-			
-			LOGP(DRADIO, LOGL_INFO, "RDS 10A: PTYN segment %d/2 received. "
-			     "Current PTYN=\"%s\"\n", seg + 1, ptyn_disp);
-		}
-	}
-	else if (group_type == 7 && version == 0 && rds_paging_group(rds, 14)) {
-		/* Group 7A: Radio Paging (EN 50067 Annex M)
-		 * Block B bit 4: A/B flag, bits 3-0: PSAC */
-		uint8_t ab_flag = (b2 >> RDS_7A_AB_FLAG_BIT) & 1;
-		uint8_t psac = b2 & RDS_7A_PSAC_MASK;
-		rds_paging_dec_t *pd = &rds->paging_dec;
-
-		/* Check for A/B flag change -> new message */
-		if (pd->assembling && ab_flag != pd->ab_flag) {
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: A/B flag changed (%d->%d), resetting reassembly\n",
-				     pd->ab_flag, ab_flag);
-			pd->assembling = 0;
-			pd->msg_len = 0;
-		}
-		pd->ab_flag = ab_flag;
-
-		/* Check timeout on partial messages */
-		if (pd->assembling && pd->timeout_sec > 0) {
-			time_t now = get_time_t();
-			if (now - pd->assembly_start > pd->timeout_sec) {
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: reassembly timeout, discarding partial message\n");
-				pd->assembling = 0;
-				pd->msg_len = 0;
-			}
-		}
-
-		switch (psac) {
-		case RDS_7A_PSAC_FUNC_ADDR: {
-			/* PSAC 1: international functions address group (M.2.1.6.6).
-			 * Address in C + D high byte; D low byte = country digits X1 X2. */
-			uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-			pd->address = addr;
-			pd->msg_type = RDS_PAGING_INTLFUNC;
-			pd->assembling = 1;
-			pd->assembly_start = get_time_t();
-			pd->msg_len = 0;
-			pd->last_ni = 1;
-			pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
-			pd->expected_psac = RDS_7A_PSAC_NUM10_DATA;
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: INTLFUNC addr=%02u-%04u flag=%s (assembling)\n",
-				     addr / 10000, addr % 10000, PAG_AB(ab_flag));
-			break;
-		}
-		case RDS_7A_PSAC_INTL15: {
-			/* PSAC 7: international 15-digit numeric address group (M.2.1.6.5).
-			 * Address in C + D high byte; D low byte = country digits X1 X2. */
-			uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-			pd->address = addr;
-			pd->msg_type = RDS_PAGING_INTL15;
-			pd->assembling = 1;
-			pd->assembly_start = get_time_t();
-			pd->msg_len = 0;
-			pd->last_ni = 1;
-			pd->last_country_code = ((b4 >> 4) & 0xF) * 100 + (b4 & 0xF) * 10;
-			pd->expected_psac = RDS_7A_PSAC_NUM18_DATA1;
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: INTL15 addr=%02u-%04u flag=%s (assembling)\n",
-				     addr / 10000, addr % 10000, PAG_AB(ab_flag));
-			break;
-		}
-		case RDS_7A_PSAC_TONE: {
-			/* Tone-only: single group, address in C+D upper, ctrl in D lower */
-			uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-			uint8_t ctrl = b4 & 0xFF;
-			pd->address = addr;
-			pd->msg_type = RDS_PAGING_TONE;
-			pd->msg_valid = 1;
-			pd->last_type = RDS_PAGING_TONE;
-			pd->last_address = addr;
-			pd->last_msg[0] = '\0';
-			pd->last_msg_len = 0;
-			/* Enhanced control byte: E2E1E0 R P3P2P1P0 */
-			pd->last_ctrl = ctrl;
-			pd->last_tonetype = (ctrl >> RDS_PAGING_CTRL_E_SHIFT) & 0x07;
-			pd->last_r_flag = (ctrl >> RDS_PAGING_CTRL_R_BIT) & 1;
-			pd->last_call_counter = ctrl & 0x0F;
-			pd->last_ni = 0;
-			rds_paging_received(rds, ab_flag);
-			break;
-		}
-		case RDS_7A_PSAC_NUM10_ADDR: {
-			/* 10-digit numeric: address group */
-			uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-			uint8_t nib[2] = { (b4 >> 4) & 0xF, b4 & 0xF };
-			pd->address = addr;
-			pd->msg_type = RDS_PAGING_NUM10;
-			pd->assembling = 1;
-			pd->assembly_start = get_time_t();
-			pd->msg_len = 0;
-			rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
-			pd->msg_len = 2;
-			pd->expected_psac = RDS_7A_PSAC_NUM10_DATA;
-			if (rds->verbose) {
-				char prog[RDS_PAGING_NUM10_DIGITS + 1];
-				int k;
-				for (k = 0; k < RDS_PAGING_NUM10_DIGITS; k++)
-					prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
-				prog[RDS_PAGING_NUM10_DIGITS] = '\0';
-				LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM10 addr=%02u-%04u flag=%s (assembling: \"%s\")\n",
-				     addr / 10000, addr % 10000, PAG_AB(ab_flag), prog);
-			}
-			break;
-		}
-		case RDS_7A_PSAC_NUM10_DATA: {
-			/* PSAC 3: 10-digit numeric data group, OR the international
-			 * functions data group (X3 + F1..F7 hex). */
-			if (pd->assembling && pd->msg_type == RDS_PAGING_INTLFUNC) {
-				/* Block C: X3 (hi nibble) completes country code; F1 F2 F3.
-				 * Block D: F4 F5 F6 F7. Functions use full hex 0-F. */
-				uint8_t x3 = (b3 >> 12) & 0xF;
-				pd->last_country_code += x3;
-				uint8_t nib[7] = {
-					(b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-					(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-				};
-				char tmp[8];
-				int n = rds_paging_hex_decode(nib, 7, tmp, sizeof(tmp));
-				memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-				pd->msg_len += n;
-				pd->msg_buf[pd->msg_len] = '\0';
-				pd->assembling = 0;
-				pd->msg_valid = 1;
-				pd->last_type = RDS_PAGING_INTLFUNC;
-				pd->last_address = pd->address;
-				memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-				pd->last_msg_len = pd->msg_len;
-				rds_paging_received(rds, ab_flag);
-				break;
-			}
-			/* 10-digit numeric: data group (8 digits) */
-			if (!pd->assembling || pd->msg_type != RDS_PAGING_NUM10) {
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: NUM10 data without address, ignoring\n");
-				break;
-			}
-			uint8_t nib[8] = {
-				(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-				(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-			};
-			char tmp[9];
-			rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
-			memcpy(pd->msg_buf + pd->msg_len, tmp, 8);
-			pd->msg_len += 8;
-			pd->msg_buf[pd->msg_len] = '\0';
-			pd->assembling = 0;
-			pd->msg_valid = 1;
-			pd->last_type = RDS_PAGING_NUM10;
-			pd->last_address = pd->address;
-			memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-			pd->last_msg_len = pd->msg_len;
-			rds_paging_received(rds, ab_flag);
-			break;
-		}
-		case RDS_7A_PSAC_NUM18_ADDR: {
-			/* 18-digit numeric: address group */
-			uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-			uint8_t nib[2] = { (b4 >> 4) & 0xF, b4 & 0xF };
-			pd->address = addr;
-			pd->msg_type = RDS_PAGING_NUM18;
-			pd->assembling = 1;
-			pd->assembly_start = get_time_t();
-			pd->msg_len = 0;
-			rds_paging_bcd_decode(nib, 2, pd->msg_buf, sizeof(pd->msg_buf));
-			pd->msg_len = 2;
-			pd->expected_psac = RDS_7A_PSAC_NUM18_DATA1;
-			if (rds->verbose) {
-				char prog[RDS_PAGING_NUM18_DIGITS + 1];
-				int k;
-				for (k = 0; k < RDS_PAGING_NUM18_DIGITS; k++)
-					prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
-				prog[RDS_PAGING_NUM18_DIGITS] = '\0';
-				LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM18 addr=%02u-%04u flag=%s (assembling: \"%s\")\n",
-				     addr / 10000, addr % 10000, PAG_AB(ab_flag), prog);
-			}
-			break;
-		}
-		case RDS_7A_PSAC_NUM18_DATA1:
-		case RDS_7A_PSAC_NUM18_DATA2: {
-			/* PSAC 5/6: 18-digit national data groups, OR 15-digit
-			 * international data groups (M.2.1.6.5). */
-			if (pd->assembling && pd->msg_type == RDS_PAGING_INTL15) {
-				if (psac == RDS_7A_PSAC_NUM18_DATA1) {
-					/* Group 2: X3 (block C hi nibble) completes country
-					 * code, then A1 A2 A3 (C) + A4 A5 A6 A7 (D). */
-					uint8_t x3 = (b3 >> 12) & 0xF;
-					pd->last_country_code += x3;
-					uint8_t nib[7] = {
-						(b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-						(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-					};
-					char tmp[8];
-					int n = rds_paging_bcd_decode(nib, 7, tmp, sizeof(tmp));
-					memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-					pd->msg_len += n;
-					pd->expected_psac = RDS_7A_PSAC_NUM18_DATA2;
-				} else {
-					/* Group 3: A8..A15 (8 digits across C and D). */
-					uint8_t nib[8] = {
-						(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-						(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-					};
-					char tmp[9];
-					int n = rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
-					memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-					pd->msg_len += n;
-					pd->msg_buf[pd->msg_len] = '\0';
-					pd->assembling = 0;
-					pd->msg_valid = 1;
-					pd->last_type = RDS_PAGING_INTL15;
-					pd->last_address = pd->address;
-					memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-					pd->last_msg_len = pd->msg_len;
-					rds_paging_received(rds, ab_flag);
-				}
-				break;
-			}
-			/* 18-digit numeric: data groups */
-			if (!pd->assembling || pd->msg_type != RDS_PAGING_NUM18) {
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: NUM18 data without address, ignoring\n");
-				break;
-			}
-			if (psac != pd->expected_psac) {
-				if (rds->verbose)
-					LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: NUM18 PSAC out of sequence (got %d, expected %d)\n",
-					     psac, pd->expected_psac);
-				break;
-			}
-			uint8_t nib[8] = {
-				(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-				(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-			};
-			char tmp[9];
-			rds_paging_bcd_decode(nib, 8, tmp, sizeof(tmp));
-			memcpy(pd->msg_buf + pd->msg_len, tmp, 8);
-			pd->msg_len += 8;
-			pd->msg_buf[pd->msg_len] = '\0';
-
-			if (psac == RDS_7A_PSAC_NUM18_DATA2) {
-				/* Complete */
-				pd->assembling = 0;
-				pd->msg_valid = 1;
-				pd->last_type = RDS_PAGING_NUM18;
-				pd->last_address = pd->address;
-				memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-				pd->last_msg_len = pd->msg_len;
-				rds_paging_received(rds, ab_flag);
-			} else {
-				pd->expected_psac = RDS_7A_PSAC_NUM18_DATA2;
-				if (rds->verbose) {
-					char prog[RDS_PAGING_NUM18_DIGITS + 1];
-					int k;
-					for (k = 0; k < RDS_PAGING_NUM18_DIGITS; k++)
-						prog[k] = (k < pd->msg_len) ? pd->msg_buf[k] : '_';
-					prog[RDS_PAGING_NUM18_DIGITS] = '\0';
-					LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: NUM18 addr=%02u-%04u (assembling: \"%s\")\n",
-					     pd->address / 10000, pd->address % 10000, prog);
-				}
-			}
-			break;
-		}
-		case RDS_7A_PSAC_ALPHA_ADDR: {
-			/* PSAC=8: address group for alpha or enhanced variable-length.
-			 * Control byte in D lower byte determines message type via MT.
-			 * Only ALPHA and VNUM use this -- tone/basic numeric do not. */
-			uint32_t addr = rds_paging_addr_unpack(b3, (b4 >> 8) & 0xFF);
-			uint8_t ctrl = b4 & 0xFF;
-			uint8_t mt = (ctrl >> RDS_PAGING_CTRL_MT_SHIFT) & 0x03;
-			pd->address = addr;
-			pd->assembling = 1;
-			pd->assembly_start = get_time_t();
-			pd->msg_len = 0;
-			pd->overflow_logged = 0;
-			pd->expected_psac = RDS_7A_PSAC_ALPHA_DATA_FIRST;
-			/* Enhanced control byte: MT1 MT0 NI R P3P2P1P0 */
-			pd->last_ctrl = ctrl;
-			pd->last_tonetype = 0;
-			pd->assembly_mt = mt;
-			pd->last_ni = (ctrl >> RDS_PAGING_CTRL_NI_BIT) & 1;
-			pd->last_r_flag = (ctrl >> RDS_PAGING_CTRL_R_BIT) & 1;
-			pd->last_call_counter = ctrl & 0x0F;
-			pd->last_country_code = 0;
-			pd->last_opc = 0;
-			pd->intl_pending = pd->last_ni; /* expect country code in next group */
-			pd->msg_type = (mt == RDS_PAGING_CTRL_MT_NUMERIC)   ? RDS_PAGING_VNUM
-				       : (mt == RDS_PAGING_CTRL_MT_FUNCTIONS) ? RDS_PAGING_FUNCTIONS
-									      : RDS_PAGING_ALPHA;
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: %s addr=%02u-%04u flag=%s %s tx=%s cnt=%d ctrl=0x%02X (assembling)\n",
-				     rds_paging_type_name(pd->msg_type),
-				     addr / 10000, addr % 10000, PAG_AB(ab_flag),
-				     PAG_NI(pd->last_ni), PAG_R(pd->last_r_flag),
-				     pd->last_call_counter, ctrl);
-			break;
-		}
-		case RDS_7A_PSAC_ALPHA_END: {
-			/* PSAC=0xF: end-of-message for alpha or vnum.
-			 * This group carries the final data, not an empty sentinel. */
-			if (!pd->assembling ||
-			    (pd->msg_type != RDS_PAGING_ALPHA && pd->msg_type != RDS_PAGING_VNUM &&
-			     pd->msg_type != RDS_PAGING_FUNCTIONS)) {
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: end (PSAC=F) without address, ignoring\n");
-				break;
-			}
-			if (pd->msg_type != RDS_PAGING_ALPHA) {
-				/* VNUM / FUNCTIONS: extract 8 nibbles from blocks C and D */
-				uint8_t nib[8] = {
-					(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-					(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-				};
-				char tmp[9];
-				int n = rds_paging_vdata_decode(pd->msg_type, nib, 8, tmp, sizeof(tmp));
-				if (rds_paging_dec_room(pd, n)) {
-					memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-					pd->msg_len += n;
-				}
-				/* Strip trailing BCD spaces (numeric only; functions has none) */
-				if (pd->msg_type == RDS_PAGING_VNUM)
-					while (pd->msg_len > 0 && pd->msg_buf[pd->msg_len - 1] == ' ')
-						pd->msg_len--;
-				rds_paging_dec_check_len(pd);
-				pd->assembling = 0;
-				pd->msg_buf[pd->msg_len] = '\0';
-				pd->msg_valid = 1;
-				pd->last_type = pd->msg_type;
-				pd->last_address = pd->address;
-				memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-				pd->last_msg_len = pd->msg_len;
-				rds_paging_received(rds, ab_flag);
-			} else {
-				/* Alpha: extract up to 4 characters from blocks C and D */
-				if (rds_paging_dec_room(pd, 4)) {
-					pd->msg_buf[pd->msg_len++] = (b3 >> 8) & 0xFF;
-					pd->msg_buf[pd->msg_len++] = b3 & 0xFF;
-					pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
-					pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
-				}
-				/* Strip trailing padding (spaces 0x20) from final group */
-				while (pd->msg_len > 0 && pd->msg_buf[pd->msg_len - 1] == 0x20)
-					pd->msg_len--;
-				rds_paging_dec_check_len(pd);
-				pd->assembling = 0;
-				pd->msg_buf[pd->msg_len] = '\0';
-				pd->msg_valid = 1;
-				pd->last_type = RDS_PAGING_ALPHA;
-				pd->last_address = pd->address;
-				memcpy(pd->last_msg, pd->msg_buf, pd->msg_len + 1);
-				pd->last_msg_len = pd->msg_len;
-				rds_paging_received(rds, ab_flag);
-			}
-			break;
-		}
-		default:
-			/* PSAC 9-14: data groups for alpha, vnum or functions */
-			if (psac >= RDS_7A_PSAC_ALPHA_DATA_FIRST && psac <= RDS_7A_PSAC_ALPHA_DATA_LAST) {
-				if (!pd->assembling ||
-				    (pd->msg_type != RDS_PAGING_ALPHA && pd->msg_type != RDS_PAGING_VNUM &&
-				     pd->msg_type != RDS_PAGING_FUNCTIONS)) {
-					if (rds->debug)
-						LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: data (PSAC=%d) without address, ignoring\n", psac);
-					break;
-				}
-				/* International mode (EN 50067 M.3.5.7): first data group
-				 * has Block C = I1I2I3(12) + OPC(4), Block D = message data.
-				 * Extract country code, then process Block D only. */
-				if (pd->intl_pending) {
-					pd->intl_pending = 0;
-					uint8_t i1 = (b3 >> 12) & 0xF;
-					uint8_t i2 = (b3 >> 8) & 0xF;
-					uint8_t i3 = (b3 >> 4) & 0xF;
-					pd->last_country_code = i1 * 100 + i2 * 10 + i3;
-					pd->last_opc = b3 & 0xF;
-					if (rds->verbose) {
-						const char *cname = mcc_name(pd->last_country_code);
-						LOGP(DRADIO, LOGL_NOTICE, "RDS Paging RX: %s addr=%02u-%04u international: MCC=%d (%s) OPC=%d\n",
-						     rds_paging_type_name(pd->msg_type),
-						     pd->address / 10000, pd->address % 10000,
-						     pd->last_country_code,
-						     cname ? cname : "unknown",
-						     pd->last_opc);
-					}
-					/* Block D carries partial message data */
-					if (pd->msg_type != RDS_PAGING_ALPHA) {
-						uint8_t nib[4] = {
-							(b4 >> 12) & 0xF, (b4 >> 8) & 0xF,
-							(b4 >> 4) & 0xF, b4 & 0xF
-						};
-						char tmp[5];
-						int n = rds_paging_vdata_decode(pd->msg_type, nib, 4, tmp, sizeof(tmp));
-						if (rds_paging_dec_room(pd, n)) {
-							memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-							pd->msg_len += n;
-						}
-					} else {
-						/* Alpha: 2 chars from Block D */
-						if (rds_paging_dec_room(pd, 2)) {
-							pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
-							pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
-						}
-					}
-				} else if (pd->msg_type != RDS_PAGING_ALPHA) {
-					/* VNUM / FUNCTIONS: 8 nibbles per group */
-					uint8_t nib[8] = {
-						(b3 >> 12) & 0xF, (b3 >> 8) & 0xF, (b3 >> 4) & 0xF, b3 & 0xF,
-						(b4 >> 12) & 0xF, (b4 >> 8) & 0xF, (b4 >> 4) & 0xF, b4 & 0xF
-					};
-					char tmp[9];
-					int n = rds_paging_vdata_decode(pd->msg_type, nib, 8, tmp, sizeof(tmp));
-					if (rds_paging_dec_room(pd, n)) {
-						memcpy(pd->msg_buf + pd->msg_len, tmp, n);
-						pd->msg_len += n;
-					}
-				} else {
-					/* 4 alpha characters per group */
-					if (rds_paging_dec_room(pd, 4)) {
-						pd->msg_buf[pd->msg_len++] = (b3 >> 8) & 0xFF;
-						pd->msg_buf[pd->msg_len++] = b3 & 0xFF;
-						pd->msg_buf[pd->msg_len++] = (b4 >> 8) & 0xFF;
-						pd->msg_buf[pd->msg_len++] = b4 & 0xFF;
-					}
-				}
-				/* Update expected PSAC (cycles 9-14) */
-				pd->expected_psac = (psac < RDS_7A_PSAC_ALPHA_DATA_LAST) ? psac + 1 : RDS_7A_PSAC_ALPHA_DATA_FIRST;
-				if (rds->verbose) {
-					pd->msg_buf[pd->msg_len] = '\0';
-					if (pd->msg_type == RDS_PAGING_VNUM) {
-						LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: VNUM data PSAC=%d addr=%02u-%04u (assembling: \"%s...\")\n",
-						     psac, pd->address / 10000, pd->address % 10000, pd->msg_buf);
-					} else {
-						char alpha_partial[RDS_PAGING_DISP_SIZE];
-						rds_text_to_display((uint8_t *)pd->msg_buf, pd->msg_len, alpha_partial, sizeof(alpha_partial));
-						LOGP(DRADIO, LOGL_NOTICE, "RDS 7A: ALPHA data PSAC=%d addr=%02u-%04u (assembling: \"%s...\")\n",
-						     psac, pd->address / 10000, pd->address % 10000, alpha_partial);
-					}
-				}
-			} else {
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 7A: unknown PSAC=%d\n", psac);
-			}
-			break;
-		}
-	}
+	if (group_type == 0)
+		rds_group_basic_tuning(rds, version, tp, pty);
+	else if (group_type == 1)
+		rds_group_slow_labelling(rds, version);
+	else if (group_type == 2)
+		rds_group_radiotext(rds, version);
+	else if (group_type == 4 && version == 0)
+		rds_group_clock_time(rds);
+	else if (group_type == 9 && version == 0)
+		rds_group_ews(rds);
+	else if (group_type == 10 && version == 0)
+		rds_group_ptyn(rds);
+	else if (group_type == 7 && version == 0 && rds_paging_group(rds, 14))
+		rds_group_paging(rds);
 	else if (group_type == 13 && version == 0 && rds_paging_group(rds, 26)
-		 && rds->paging_dec.opc_valid && rds->paging_dec.opc != 0) {
-		/* Group 13A: Enhanced Radio Paging (EN 50067 M.3.4)
-		 * Address notification for battery saving.
-		 * Only decoded as paging when enhanced paging is active (OPC 0).
-		 * Per EN 50067: "13A groups are optional" and available for ODA
-		 * when not used for paging. If OPC=0 or not yet received,
-		 * this condition is false and falls through to ODA routing. */
-		rds_paging_dec_t *pd = &rds->paging_dec;
-		/* Block B bits 4-3: CS, bits 2-0: STY -- per EN 50067 Fig M.11a */
-		uint8_t sty = (b2 >> RDS_13A_STY_SHIFT) & 0x07;
-
-		if (sty == 0) {
-			/* Sub-type 000: 25-bit address notification (one 13A group)
-			 * Block B: CS[4:3], STY=000[2:0]
-			 * Block C: IT[15:12], S1[11], S2[10], X[9], notify[24:16][8:0]
-			 * Block D: notify[15:0] */
-			static const char * const cs_desc[] = {
-				"1-min cycle", "reserved", "2-min even", "2-min odd"
-			};
-			pd->cycle_selection = (b2 >> RDS_13A_CS_SHIFT) & 0x03;
-			pd->interval_num    = (b3 >> RDS_13A_IT_SHIFT) & 0x0F;
-			uint8_t  s1        = (b3 >> RDS_13A_S1_BIT) & 1;
-			uint8_t  s2        = (b3 >> RDS_13A_S2_BIT) & 1;
-			uint32_t notify_hi = b3 & RDS_13A_NOTIFY_HI_MASK;           /* bits 8:0 = notify[24:16] */
-			uint32_t notify_lo = b4 & RDS_13A_NOTIFY_LO_MASK;           /* bits 15:0 = notify[15:0] */
-			uint32_t word      = (notify_hi << 16) | notify_lo;
-			pd->notify_bits    = word;
-			pd->notify_50bit   = 0;
-			pd->notify_sty     = sty;
-			pd->enhanced_valid = 1;
-
-			/* Count active notification bits */
-			int active = 0;
-			uint32_t tmp = word;
-			while (tmp) { active += tmp & 1; tmp >>= 1; }
-
-			LOGP(DRADIO, LOGL_NOTICE, "RDS 13A: notify STY=000 (25-bit) CS=%d (%s) "
-			     "IT=%d notify=0x%07X (%d/25 sub-groups active) S1=%d S2=%d\n",
-			     pd->cycle_selection, cs_desc[pd->cycle_selection],
-			     pd->interval_num, word, active, s1, s2);
-		} else if (sty == 1) {
-			/* Sub-type 001: 50-bit notification, high half (bits 49-25)
-			 * Block B: CS[4:3], STY=001[2:0]
-			 * Block C: IT[15:12], S1[11], S2[10], X[9], notify[49:41][8:0]
-			 * Block D: notify[40:25] (16 bits) */
-			static const char * const cs_desc[] = {
-				"1-min cycle", "reserved", "2-min even", "2-min odd"
-			};
-			pd->cycle_selection = (b2 >> RDS_13A_CS_SHIFT) & 0x03;
-			pd->interval_num    = (b3 >> RDS_13A_IT_SHIFT) & 0x0F;
-			uint32_t notify_hi  = b3 & RDS_13A_NOTIFY_HI_MASK;
-			uint32_t notify_lo  = b4 & RDS_13A_NOTIFY_LO_MASK;
-			pd->notify_bits_hi  = (notify_hi << 16) | notify_lo;
-			pd->notify_50bit    = 1;
-			pd->notify_sty      = sty;
-			pd->enhanced_valid  = 1;
-
-			LOGP(DRADIO, LOGL_NOTICE, "RDS 13A: notify STY=001 (50-bit high) CS=%d (%s) "
-			     "IT=%d bits_49_25=0x%07X\n",
-			     pd->cycle_selection, cs_desc[pd->cycle_selection],
-			     pd->interval_num, pd->notify_bits_hi);
-		} else if (sty == 2) {
-			/* Sub-type 010: 50-bit notification, low half (bits 24-0)
-			 * Block C: IT[15:12], S1[11], S2[10], X[9], notify[24:16][8:0]
-			 * Block D: notify[15:0] */
-			uint32_t notify_hi  = b3 & RDS_13A_NOTIFY_HI_MASK;
-			uint32_t notify_lo  = b4 & RDS_13A_NOTIFY_LO_MASK;
-			pd->notify_bits_lo  = (notify_hi << 16) | notify_lo;
-			pd->notify_sty      = sty;
-
-			/* Combine with previously received high half */
-			pd->notify_bits = ((uint64_t)pd->notify_bits_hi << 25) | pd->notify_bits_lo;
-
-			int active = 0;
-			uint64_t tmp = pd->notify_bits;
-			while (tmp) { active += tmp & 1; tmp >>= 1; }
-
-			LOGP(DRADIO, LOGL_NOTICE, "RDS 13A: notify STY=010 (50-bit low) "
-			     "bits_24_0=0x%07X combined=0x%013llX (%d/50 sub-groups active)\n",
-			     pd->notify_bits_lo,
-			     (unsigned long long)pd->notify_bits, active);
-		} else if (sty == 3) {
-			LOGP(DRADIO, LOGL_NOTICE, "RDS 13A: VAS (Value Added Services) "
-			     "STY=011 C=0x%04X D=0x%04X\n", b3, b4);
-		} else {
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 13A: STY=%d (reserved)\n", sty);
-		}
-	}
-	else if (group_type == 14) {
-		/* Group 14A/14B: Enhanced Other Networks (EON) - IEC 62106 S6.1.5.14 */
-		/* Block D contains ON-PI (PI of the Other Network) */
-		uint16_t on_pi = b4;
-		int tp_on = (b2 >> RDS_14A_TP_ON_BIT) & 1;  /* TP flag for ON */
-		
-		/* Ignore if Block D is missing */
-		if (!(rds->group_mask & (1<<3)))
-			goto group14_done;
-		
-
-		/* a group of another station, or a wrong PI */
-		if (rds->pi != rds->station_pi)
-			goto group14_done;
-
-		/* Find or create EON entry for this PI */
-		rds_eon_entry_t *eon = NULL;
-		int eon_idx = -1;
-		
-		/* Search existing entries */
-		for (int i = 0; i < rds->eon_count; i++) {
-			if (rds->eon[i].pi == on_pi) {
-				eon = &rds->eon[i];
-				eon_idx = i;
-				break;
-			}
-		}
-		
-		/* Create new entry if not found and space available */
-		if (!eon && rds->eon_count < RDS_EON_MAX_ENTRIES) {
-			eon_idx = rds->eon_count++;
-			eon = &rds->eon[eon_idx];
-			memset(eon, 0, sizeof(*eon));
-			eon->pi = on_pi;
-			memset(eon->ps, ' ', 8);
-			eon->ps[8] = '\0';
-		}
-		
-		if (!eon) {
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 14A: EON database full, ignoring PI=%04X\n", on_pi);
-			goto group14_done;
-		}
-		
-		/* Update TP for this network */
-		eon->tp = tp_on;
-		eon->last_update = rds->groups_received;
-		eon->groups++;
-		
-		/* Update legacy single-slot fields */
-		rds->on_pi = on_pi;
-		rds->on_tp = tp_on;
-
-		if (version == 0) { /* 14A */
-			int usage = b2 & RDS_14A_USAGE_MASK;
-			
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 14A: ON-PI=%04X Usage=%d TP=%d\n", 
-				     on_pi, usage, tp_on);
-
-			if (usage <= 3) {
-				/* Variants 0-3: ON-PS Characters (IEC 62106 Table 17) */
-				int pos = usage * 2;
-				if (rds->group_mask & (1<<2)) { /* Block C valid */
-					eon->ps[pos]   = (b3 >> 8) & 0xFF;
-					eon->ps[pos+1] = b3 & 0xFF;
-					eon->ps_segments |= (1 << usage);
-					
-					/* Update legacy fields */
-					rds->on_ps[pos]   = eon->ps[pos];
-					rds->on_ps[pos+1] = eon->ps[pos+1];
-					rds->on_ps_segments = eon->ps_segments;
-					
-					if (rds->verbose) {
-						char on_ps_disp[9];
-						memcpy(on_ps_disp, eon->ps, 8);
-						for (int i = 0; i < 8; i++)
-							if (on_ps_disp[i] < 0x20 || on_ps_disp[i] > 0x7E) 
-								on_ps_disp[i] = ' ';
-						on_ps_disp[8] = '\0';
-						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON-PS segment %d/4. "
-						     "Other Network (PI=%04X) Name=\"%s\"\n", 
-						     usage+1, on_pi, on_ps_disp);
-					}
-				}
-			}
-			else if (usage == RDS_14A_VARIANT_AF) {
-				/* Variant 4: AF Method A for ON */
-				if (rds->group_mask & (1<<2)) {
-					uint8_t code[2] = { (b3 >> 8) & 0xFF, b3 & 0xFF };
-
-					/* an LF or MF code looks like an FM one: read a list from its count on */
-					if (code[0] >= RDS_AF_COUNT_MIN && code[0] <= RDS_AF_COUNT_MAX) {
-						eon->af_uncounted = 0;
-						eon->af_counted = 1;
-						eon->af_lf_mf_follows = 0;
-					} else if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
-						eon->af_uncounted++;
-
-					for (int i = 0; i < 2; i++) {
-						if (!eon->af_counted && eon->af_uncounted < RDS_EON_AF_UNCOUNTED)
-							break;
-						if (eon->af_lf_mf_follows) {
-							int khz = rds_lf_mf_code_to_freq(code[i], rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc));
-
-							eon->af_lf_mf_follows = 0;
-							if (khz)
-								eon_af_store(eon, khz, (code[i] <= 15) ? RDS_AF_FREQ_LF : RDS_AF_FREQ_MF);
-						} else if (code[i] == RDS_AF_LF_MF_FOLLOWS)
-							eon->af_lf_mf_follows = 1;
-						else if (RDS_VALID_AF_CODE(code[i]))
-							eon_af_store(eon, RDS_AF_FM_BASE + code[i], RDS_AF_FREQ_VHF);
-					}
-
-					if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) AFs: %d, %d "
-						     "(count=%d)\n", on_pi, code[0], code[1], eon->af_count);
-				} else {
-					eon->af_lf_mf_follows = 0;
-					eon->af_counted = 0;
-				}
-			}
-			else if (usage >= RDS_14A_VARIANT_MAP_5 && usage <= RDS_14A_VARIANT_MAP_10) {
-				/* Variants 5-10: Mapped AF */
-				if (rds->group_mask & (1<<2))
-					eon_mapped_store(rds, eon, usage, (b3 >> 8) & 0xFF, b3 & 0xFF);
-			}
-			else if (usage == 11) {
-				if ((rds->group_mask & (1<<2)) && rds->verbose)
-					LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Unassigned "
-					     "usage variant %d, data=0x%04X\n", on_pi, usage, b3);
-			}
-			else if (usage == RDS_14A_VARIANT_LINK) {
-				/* Variant 12: Linkage Information (EN 50067 S.3.2.1.8, Fig 41/42)
-				 * Block C (b15..b0):
-				 *   b15 = LA (Linkage Actuator)
-				 *   b14 = EG (Extended Generic): 0=national/ODA, 1=international/extended
-				 *   b13 = X  (unassigned)
-				 *   b12 = ILS (International Linkage Set): 0=national flat LSN, 1=CI+LI
-				 *   b11..b0 = LSN (Linkage Set Number)
-				 *     When ILS=0: flat 12-bit national LSN
-				 *     When ILS=1: bits 11-8 = CI (Country Identifier), bits 7-0 = LI
-				 */
-				if (rds->group_mask & (1<<2)) {
-					int la  = (b3 >> RDS_14A_LINK_LA_BIT)  & 1;
-					int eg  = (b3 >> RDS_14A_LINK_EG_BIT)  & 1;
-					int ils = (b3 >> RDS_14A_LINK_ILS_BIT) & 1;
-					uint16_t lsn = b3 & RDS_14A_LINK_LSN_MASK;
-
-					eon->linkage_la  = la;
-					eon->linkage_eg  = eg;
-					eon->linkage_ils = ils;
-					eon->linkage_lsn = lsn;
-
-					if (rds->verbose) {
-						if (ils) {
-							uint8_t ci = (lsn >> RDS_14A_LINK_CI_SHIFT) & 0x0F;
-							uint8_t li = lsn & RDS_14A_LINK_LI_MASK;
-							LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Linkage: "
-							     "LA=%d EG=%d ILS=1 CI=0x%X LI=0x%02X\n",
-							     on_pi, la, eg, ci, li);
-						} else {
-							LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Linkage: "
-							     "LA=%d EG=%d ILS=0 LSN=0x%03X\n",
-							     on_pi, la, eg, lsn);
-						}
-					}
-				}
-			}
-			else if (usage == 13) {
-				/* Variant 13: ON-PTY and ON-TA (IEC 62106 S6.1.5.14) */
-				if (rds->group_mask & (1<<2)) {
-					int on_pty = (b3 >> RDS_14A_INFO_PTY_SHIFT) & 0x1F;
-					int on_ta  = b3 & RDS_14A_INFO_TA_MASK;
-					
-					eon->pty = on_pty;
-					eon->ta = on_ta;
-					eon->enable_flags |= RDS_EON_FLAG_PTY;
-					
-					/* Update legacy fields */
-					rds->on_pty = on_pty;
-					rds->on_ta = on_ta;
-					
-					if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Info: "
-						     "PTY=%d (%s), TA=%s\n",
-						     on_pi, on_pty, rds_get_pty_name(on_pty, rds->force_rbds || RDS_IS_RBDS(rds->ecc)),
-						     on_ta ? "Yes" : "No");
-				}
-			}
-			else if (usage == 14) {
-				/* Variant 14: ON-PIN (IEC 62106 S6.1.5.14) */
-				if (rds->group_mask & (1<<2)) {
-					eon->pin = b3;
-					eon->pin_day = (b3 >> 11) & 0x1F;
-					eon->pin_hour = (b3 >> 6) & 0x1F;
-					eon->pin_minute = b3 & 0x3F;
-					
-					/* Update legacy field */
-					rds->on_pin = b3;
-					
-					if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) PIN: "
-						     "Day %d, %02d:%02d\n", 
-						     on_pi, eon->pin_day, eon->pin_hour, eon->pin_minute);
-				}
-			}
-			else if (usage == 15) {
-				/* Variant 15: Broadcaster Data (reserved) */
-				if (rds->group_mask & (1<<2)) {
-					eon->broadcaster_data = b3;
-					
-					if (rds->verbose)
-						LOGP(DRADIO, LOGL_INFO, "RDS 14A: ON (PI=%04X) Broadcaster: "
-						     "0x%04X\n", on_pi, b3);
-				}
-			}
-		} else { /* 14B */
-			/* Group 14B: TA Switch (IEC 62106 S6.1.5.14) */
-			int ta_on = (b2 >> 3) & 1;  /* Block B bit 3 is TA for ON */
-			
-			eon->ta = ta_on;
-			rds->on_ta = ta_on;
-			
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 14B: ON (PI=%04X) TA Switch: TA=%s\n",
-				     on_pi, ta_on ? "Yes" : "No");
-		}
-		
-group14_done:
-		; /* Empty statement for label */
-	}
-	else if (group_type == 3 && version == 0) {
-		/* Group 3A: Open Data Application Identification (IEC 62106 S6.1.5.5)
-		 * Block B bits 4-0: Application Group Type code
-		 * Block C: Application-specific message (ODA-dependent)
-		 * Block D: Application Identification (AID) - 16-bit registered code
-		 */
-		int app_group = b2 & RDS_3A_APP_GROUP_MASK;
-		uint16_t oda_message = b3;
-		uint16_t aid = b4;
-		
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 3A: AppGroup=%d%c AID=%04X msg=%04X\n",
-			     app_group >> 1, (app_group & 1) ? 'B' : 'A', aid, oda_message);
-		
-		/* Store ODA registration in oda_apps[] indexed by carrier group type
-		 * This allows the decoder to later identify ODA data on other groups.
-		 * EN 50067 S.3.1.5.4: code 0x00 = "not currently carried in associated
-		 * group"; code 0x1F = "temporary data fault". These are encoder-status
-		 * indicators, not real carrier-group assignments -- do not register them. */
-		if ((rds->group_mask & (1<<3))) {  /* Block D (AID) valid */
-			if (app_group == 0x00 || app_group == 0x1F) {
-				/* Status indication only */
-				if (rds->debug)
-					LOGP(DRADIO, LOGL_DEBUG, "RDS 3A: status code 0x%02X "
-					     "(%s) AID=0x%04X -- not a carrier assignment\n",
-					     app_group,
-					     app_group == 0x00 ? "not carried" : "data fault",
-					     aid);
-			} else {
-			rds_oda_app_t *oda = &rds->oda_apps[app_group];
-			
-			/* Check if this is a new or updated registration */
-			int is_new = !oda->registered || oda->aid != aid;
-			
-			oda->carrier_group = app_group;
-			oda->aid = aid;
-			oda->message = oda_message;
-			oda->registered = 1;
-			oda->timestamp = get_time_t();
-			
-			if (is_new && rds->oda_app_count < 32)
-				rds->oda_app_count++;
-			
-			if (rds->verbose) {
-				const char *oda_name = "Unknown";
-				/* Common ODA AIDs (EBU ODA Registry) */
-				switch (aid) {
-				case RDS_ODA_AID_DAB_XREF:    oda_name = "DAB Cross-Reference"; break;
-				case RDS_ODA_AID_RT_PLUS:    oda_name = "RadioText Plus (RT+)"; break;
-				case RDS_ODA_AID_ERT_PLUS:   oda_name = "RT+ for eRT"; break;
-				case RDS_ODA_AID_ERT:        oda_name = "Enhanced RadioText (eRT)"; break;
-				case RDS_ODA_AID_TMC_ALERT:
-				case RDS_ODA_AID_TMC_ALERT2: oda_name = "TMC Alert-C"; break;
-				case RDS_ODA_AID_STATION_LOGO: oda_name = "Station Logo"; break;
-				}
-				LOGP(DRADIO, LOGL_INFO, "RDS 3A: ODA %s - "
-				     "AID=0x%04X (%s), carrier=Group %d%c, msg=0x%04X\n",
-				     is_new ? "Registered" : "Updated",
-				     aid, oda_name,
-				     app_group >> 1, (app_group & 1) ? 'B' : 'A',
-				     oda_message);
-
-				/* TMC system-info: the 3A ODA message field (block C of the
-				 * 3A group) carries TMC service configuration.
-				 * redsea tmc.cc: variant = getBits<2>(message,14).
-				 * Variant 0: LTN=bits[11:6], AFI=bit[5], MGS=bits[3:0]
-				 * Variant 1: SID=bits[11:6], gap=bits[13:12], LTCC/ltecc
-				 * Variant 2: SID=bits[11:6], EncID=bits[5:1], LTN=bits[27:22] */
-				if (aid == RDS_ODA_AID_TMC_ALERT ||
-				    aid == RDS_ODA_AID_TMC_ALERT2) {
-					int tmc_variant = (oda_message >> 14) & 0x3;
-					switch (tmc_variant) {
-					case 0: { /* Service info: LTN, AFI, scope */
-						int ltn = (oda_message >> 6) & 0x3F;
-						int afi = (oda_message >> 5) & 1;
-						int mgs = oda_message & 0xF;
-						rds->tmc_ltn = ltn;
-						LOGP(DRADIO, LOGL_INFO,
-						     "RDS 3A TMC sys-info v0: LTN=%u %s AFI=%d scope=0x%X\n",
-						     ltn, ltn ? "" : "(encrypted)", afi, mgs);
-						break; }
-					case 1: { /* Gap/timing + LTCC */
-						static const int gap_vals[4] = {3,5,8,11};
-						int g    = (oda_message >> 12) & 0x3;
-						int sid  = (oda_message >> 6) & 0x3F;
-						int ltcc = oda_message & 0xF;  /* location table country code */
-						LOGP(DRADIO, LOGL_INFO,
-						     "RDS 3A TMC sys-info v1: SID=%u gap=%d groups LTCC=%u\n",
-						     sid, gap_vals[g], ltcc);
-						break; }
-					case 2: { /* Encrypted service */
-						int sid   = (oda_message >> 6) & 0x3F;
-						int encid = oda_message & 0x1F;
-						LOGP(DRADIO, LOGL_INFO,
-						     "RDS 3A TMC sys-info v2: SID=%u EncID=%u (encrypted)\n",
-						     sid, encid);
-						break; }
-					default:
-						break;
-					}
-				}
-			}
-			} /* else: valid carrier assignment */
-		}
-	}
-	else if (group_type == 3 && version == 1) {
-		/* Group 3B: ODA-only (IEC 62106 S6.1.5.5)
-		 * No standard meaning - entirely ODA application dependent.
-		 * Block C: PI repeat (standard for all version B groups)
-		 * Block D: ODA-specific payload
-		 */
-		int oda_payload_b = b2 & RDS_3B_PAYLOAD_MASK;
-		uint16_t pi_repeat = b3;  /* Block C */
-		uint16_t oda_data = b4;   /* Block D */
-		
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 3B: ODA-only payload=%02X PI=%04X data=%04X\n",
-			     oda_payload_b, pi_repeat, oda_data);
-		
-		/* Check if an ODA is registered for group 3B (code 7 = 3<<1 | 1) */
-		if (rds->oda_apps[7].registered) {
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 3B: ODA data for AID=0x%04X, "
-				     "payload=%02X data=%04X\n",
-				     rds->oda_apps[7].aid, oda_payload_b, oda_data);
-		} else {
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS 3B: ODA data (no 3A registration yet)\n");
-		}
-	}
-	else if (group_type == 5) {
-		/* Group 5: Transparent Data Channels (TDC) or ODA
-		 * EN 50067 S.3.1.5.8, Fig 22 (5A) / Fig 23 (5B).
-		 * Block B b4:0 = channel number (0-31).
-		 * 5A: Block C + Block D = 4 data bytes (offsets C/D).
-		 * 5B: Block C = PI repeat (offset C'), Block D = 2 data bytes. */
-		uint8_t channel = b2 & 0x1F;
-		uint8_t data[4];
-		int len = 0;
-
-		if (version == 0 && (rds->group_mask & (1<<2)) && (rds->group_mask & (1<<3))) {
-			/* 5A: 4 bytes from blocks C and D */
-			data[0] = (b3 >> 8) & 0xFF;
-			data[1] =  b3       & 0xFF;
-			data[2] = (b4 >> 8) & 0xFF;
-			data[3] =  b4       & 0xFF;
-			len = 4;
-		} else if (version == 1 && (rds->group_mask & (1<<3))) {
-			/* 5B: 2 bytes from block D; block C = PI repeat */
-			data[0] = (b4 >> 8) & 0xFF;
-			data[1] =  b4       & 0xFF;
-			len = 2;
-		}
-
-		if (len > 0) {
-			if (rds->debug)
-				LOGP(DRADIO, LOGL_DEBUG, "RDS 5%c: TDC ch=%d %d bytes\n",
-				     version ? 'B' : 'A', channel, len);
-			if (rds->sink.tdc)
-				rds->sink.tdc(rds->sink.arg, channel, data, len);
-		}
-	}
-	else if (group_type == 6) {
-		/* Group 6: In-House applications (IH) or ODA
-		 * EN 50067 S.3.1.5.9, Fig 24.
-		 * Block B b4:0 = operator-defined IH bits.
-		 * 6A: Block C = 16-bit IH data (offset C), Block D = 16-bit IH data.
-		 * 6B: Block C = PI repeat (offset C'), Block D = 16-bit IH data. */
-		uint8_t b_payload = b2 & 0x1F;
-		uint16_t c_data   = (rds->group_mask & (1<<2)) ? b3 : 0;
-		uint16_t d_data   = (rds->group_mask & (1<<3)) ? b4 : 0;
-
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 6%c: IH b_payload=%02X c=%04X d=%04X\n",
-			     version ? 'B' : 'A', b_payload, c_data, d_data);
-		if (rds->sink.ih)
-			rds->sink.ih(rds->sink.arg, b_payload, version, c_data, d_data);
-	}
-	else if (group_type == 15 && version == 0) {
-		/* Group 15A: Long PS name (RBDS / NRSC-4-B S.6.1.5.20)
-		 * 8 segments x 4 chars = 32-char UTF-8 long programme service name.
-		 * Block B[2:0] = segment (0-7); Block C+D = 4 chars.
-		 * Source: redsea station.cc::decodeType15A (MIT). */
-		int seg = b2 & 0x07;
-		int pos = seg * 4;
-
-		if ((rds->group_mask & (1<<2)) && pos < RDS_LONG_PS_LEN - 1) {
-			rds->long_ps[pos]     = (b3 >> 8) & 0xFF;
-			rds->long_ps[pos + 1] =  b3       & 0xFF;
-			rds->long_ps_status[pos]     = rds->block_status[2];
-			rds->long_ps_status[pos + 1] = rds->block_status[2];
-		}
-		if ((rds->group_mask & (1<<3)) && pos + 2 < RDS_LONG_PS_LEN - 1) {
-			rds->long_ps[pos + 2] = (b4 >> 8) & 0xFF;
-			rds->long_ps[pos + 3] =  b4       & 0xFF;
-			rds->long_ps_status[pos + 2] = rds->block_status[3];
-			rds->long_ps_status[pos + 3] = rds->block_status[3];
-		}
-		rds->long_ps_segments |= (1 << seg);
-
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 15A: Long PS seg=%d\n", seg);
-
-		/* all 8 segments received: the long PS is complete */
-		if (rds->long_ps_segments == 0xFF)
-			rds_changed(rds, RDS_CHANGE_LPS);
-	}
-	else if (group_type == 15 && version == 1) {
-		/* Group 15B: Fast Basic Tuning and Switching (EN 50067 S.3.1.5.21, Fig 39)
-		 * Blocks 2 and 4 carry identical flag sets (TA/MS/DI/segment) for
-		 * robustness -- if one block is lost the other still carries the update.
-		 * Block 3 = PI repeat (offset C').
-		 *
-		 * Use block 2 when available; fall back to block 4 when block 2 is
-		 * missing/uncorrectable (per redsea station.cc). */
-		uint16_t bflags;
-		uint8_t  bflags_status;
-		if (rds->group_mask & (1<<1)) {
-			/* Block 2 (B) present */
-			bflags        = b2;
-			bflags_status = rds->block_status[1];
-		} else {
-			/* Block 2 absent but block 4 (D) may carry the same data */
-			bflags        = b4;
-			bflags_status = rds->block_status[3];
-		}
-
-		int ta  = (bflags & RDS_15B_TA_MASK)  >> RDS_15B_TA_BIT;
-		int ms  = (bflags & RDS_15B_MS_MASK)  >> RDS_15B_MS_BIT;
-		int di  = (bflags & RDS_15B_DI_MASK)  >> RDS_15B_DI_BIT;
-		int seg =  bflags & RDS_15B_SEG_MASK;
-
-		/* Update TA and M/S */
-		rds->ta        = ta;
-		rds->ta_status = bflags_status;
-		rds->ms        = ms;
-		rds->ms_status = bflags_status;
-
-		/* Store DI bit into the appropriate decoder flag field, exactly as
-		 * the 0A/0B path does (EN 50067 Table 9: seg0->d3=dynamic_pty   seg3->d0=stereo) */
-		switch (seg) {
-		case 0: rds->di_dynamic_pty    = di; break;
-		case 1: rds->di_compressed     = di; break;
-		case 2: rds->di_artificial_head= di; break;
-		case 3: rds->di_stereo         = di; break;
-		}
-		rds->di_status = bflags_status;
-		
-		if (rds->debug)
-			LOGP(DRADIO, LOGL_DEBUG, "RDS 15B: TA=%d M/S=%d DI=%d seg=%d\n",
-			     ta, ms, di, seg);
-		
-		if (rds->verbose)
-			LOGP(DRADIO, LOGL_INFO, "RDS 15B: Fast Switching - "
-			     "TA=%s, M/S=%s, DI[%d]=%d\n",
-			     ta ? "Yes" : "No",
-			     ms ? "Music" : "Speech",
-			     seg, di);
-	}
-	else {
-		/* Unhandled group type -- check if ODA-eligible.
-		 * Per IEC 62106, groups that can carry ODA data when
-		 * announced via Group 3A:
-		 *   5A/5B, 6A/6B, 7A, 8A, 9A, 11A/11B, 12A/12B, 13A, 13B
-		 * Non-ODA unhandled:
-		 *   4B:  Clock-Time (version B, no standard use)
-		 *   15A: Fast Basic Tuning (RBDS only, long form)
-		 */
-		int gc = (group_type << 1) | version;
-		int is_oda_eligible = (group_type == 5 || group_type == 6 ||
-				       (group_type == 7 && version == 0) ||
-				       group_type == 8 ||
-				       (group_type == 9 && version == 0) ||
-				       group_type == 11 || group_type == 12 ||
-				       group_type == 13);
-		if (is_oda_eligible && rds->oda_apps[gc].registered) {
-			/* ODA registered -- handled by ODA routing below */
-		} else if (is_oda_eligible) {
-			if (rds->verbose) {
-				int hint = !rds->paging_enabled &&
-					   ((group_type == 7 && version == 0) || (group_type == 13 && version == 0));
-				LOGP(DRADIO, LOGL_INFO, "RDS %d%c: ODA-eligible group (no 3A registration yet)%s%s%s\n",
-				     group_type, version ? 'B' : 'A', hint ? " (" : "",
-				     hint ? rds_paging_hint(rds) : "", hint ? " to decode as Radio Paging)" : "");
-			}
-		} else {
-			if (rds->verbose)
-				LOGP(DRADIO, LOGL_INFO, "RDS %d%c: Not decoded (no built-in handler)\n",
-				     group_type, version ? 'B' : 'A');
-		}
-	}
+		 && rds->paging_dec.opc_valid && rds->paging_dec.opc != 0)
+		rds_group_enhanced_paging(rds);
+	else if (group_type == 14)
+		rds_group_eon(rds, version);
+	else if (group_type == 3 && version == 0)
+		rds_group_oda_announcement(rds);
+	else if (group_type == 3 && version == 1)
+		rds_group_3b(rds);
+	else if (group_type == 5)
+		rds_group_tdc(rds, version);
+	else if (group_type == 6)
+		rds_group_in_house(rds, version);
+	else if (group_type == 15 && version == 0)
+		rds_group_long_ps(rds);
+	else if (group_type == 15 && version == 1)
+		rds_group_fast_tuning(rds);
+	else
+		rds_group_other(rds, group_type, version);
 	
 	/* Debug: detailed group dump */
 
