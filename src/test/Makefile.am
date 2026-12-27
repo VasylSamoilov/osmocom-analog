@@ -1782,7 +1782,7 @@ test_rds_charset_LDADD = \
 noinst_PROGRAMS += test_radio_control
 CHECK_RUNS += test_radio_control
 
-test_radio_control_SOURCES = test_radio_control.c ../radio/radio.c ../radio/radio_control.c ../radio/rds_page.c ../radio/signal_meter.c ../radio/audio_debug.c
+test_radio_control_SOURCES = test_radio_control.c ../radio/radio.c ../radio/radio_control.c ../radio/rds_page.c ../radio/signal_meter.c ../radio/audio_debug.c ../radio/station_search.c
 
 test_radio_control_CPPFLAGS = $(AM_CPPFLAGS) -DHAVE_SDR
 

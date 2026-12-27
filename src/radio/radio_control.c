@@ -13,6 +13,7 @@
 #include "rds_tables.h"
 #include "rds_page.h"
 #include "signal_meter.h"
+#include "station_search.h"
 #include "radio_control.h"
 
 #define COMPONENTS_MAX	(15 + 2 * SCA_MAX)
@@ -60,6 +61,86 @@ void radio_control_set_tune(int (*tune)(radio_t *radio, double freq, char *why, 
 static const setting_t station_settings[] = {
 	{ .name = "freq", .type = SETTING_DOUBLE, .offset = offsetof(station_cfg_t, freq), .min = 1.0, .max = 1e11, .range = SETTING_REFUSE,
 	  .apply = SETTING_LIVE, .unit = " Hz", .help = "on the air; a station that receives and transmits moves with both" },
+	{ .name = NULL }
+};
+
+static int (*search_start)(radio_t *radio, const station_search_t *search, char *why, size_t len);
+static int (*search_stop)(radio_t *radio);
+
+void radio_control_set_search(int (*start)(radio_t *radio, const station_search_t *search, char *why, size_t len), int (*stop)(radio_t *radio))
+{
+	search_start = start;
+	search_stop = stop;
+}
+
+static const char *const search_directions[] = { "up", "down", NULL };
+
+static const setting_t search_args[] = {
+	{ .name = "direction", .type = SETTING_ENUM, .offset = offsetof(station_search_t, down), .choices = search_directions, .range = SETTING_REFUSE,
+	  .help = "to higher or lower frequencies; after the end of the band from its other end" },
+	{ .name = "min_cnr", .type = SETTING_DOUBLE, .offset = offsetof(station_search_t, min_cnr), .def = 20.0, .min = 5.0, .max = 60.0, .range = SETTING_REFUSE,
+	  .unit = " dB", .help = "a station has at least this carrier to noise" },
+	{ .name = "step", .type = SETTING_DOUBLE, .offset = offsetof(station_search_t, step), .def = 100e3, .min = 10e3, .max = 1e6, .range = SETTING_REFUSE,
+	  .unit = " Hz", .help = "between the channels, counted from low" },
+	{ .name = "low", .type = SETTING_DOUBLE, .offset = offsetof(station_search_t, low), .def = 87.5e6, .min = 1e6, .max = 1e10, .range = SETTING_REFUSE,
+	  .unit = " Hz", .help = "lowest channel" },
+	{ .name = "high", .type = SETTING_DOUBLE, .offset = offsetof(station_search_t, high), .def = 108e6, .min = 1e6, .max = 1e10, .range = SETTING_REFUSE,
+	  .unit = " Hz", .help = "highest channel" },
+	{ .name = NULL }
+};
+
+static int station_search_run(void *obj, const void *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	if (!search_start) {
+		snprintf(why, len, "this program has no search");
+		return -ENOTSUP;
+	}
+	return search_start(radio_of(obj), args, why, len);
+}
+
+static int station_search_end(void *obj, const void __attribute__((unused)) *args, json_out_t __attribute__((unused)) *result, char *why, size_t len)
+{
+	int rc = search_stop ? search_stop(radio_of(obj)) : -ENOENT;
+
+	if (rc < 0)
+		snprintf(why, len, "no search is running");
+	return rc;
+}
+
+static const control_action_t station_rx_actions[] = {
+	{ .name = "search", .help = "tune to the next FM station, the audio is muted meanwhile", .args = search_args, .args_size = sizeof(station_search_t), .run = station_search_run },
+	{ .name = "search_stop", .help = "end the search, back to the frequency where it began", .run = station_search_end },
+	{ .name = NULL }
+};
+
+typedef struct station_status {
+	int	searching;
+} station_status_t;
+
+static const control_field_t station_rx_fields[] = {
+	FIELD(station_status_t, searching, CONTROL_BOOL, NULL, "for the next station; freq is the one tried now"),
+	{ .name = NULL }
+};
+
+static void station_get_status(void *obj, void *status)
+{
+	((station_status_t *)status)->searching = radio_of(obj)->rx_probe_on;
+}
+
+typedef struct search_done {
+	int	found;
+	double	freq, cnr;
+} search_done_t;
+
+static const control_field_t search_done_fields[] = {
+	FIELD(search_done_t, found, CONTROL_BOOL, NULL, NULL),
+	FIELD(search_done_t, freq, CONTROL_DOUBLE, "Hz", "the station received now"),
+	FIELD(search_done_t, cnr, CONTROL_DOUBLE, "dB", "its carrier to noise; unknown when none was found"),
+	{ .name = NULL }
+};
+
+static const control_event_t station_rx_events[] = {
+	{ .name = "search_done", .help = "a search has ended by itself; without a station the receiver is where it began", .fields = search_done_fields },
 	{ .name = NULL }
 };
 
@@ -2014,6 +2095,21 @@ static const control_option_t *sca_options_of(int n)
 static const control_component_t station = { .help = "the station",
 	SETTINGS(station_settings, station_cfg_t, station_get_cfg, station_apply), .apply_class = station_apply_class, .options = station_options };
 
+static const control_component_t station_fm_rx = { .help = "the station",
+	SETTINGS(station_settings, station_cfg_t, station_get_cfg, station_apply), .apply_class = station_apply_class, .options = station_options,
+	STATUS(station_rx_fields, station_status_t, station_get_status), .actions = station_rx_actions, .events = station_rx_events };
+
+void radio_control_search_done(const radio_t *radio, int found, double freq, double cnr)
+{
+	search_done_t done = { .found = found, .freq = freq, .cnr = found ? cnr : NAN };
+	int i;
+
+	for (i = 0; i < items_n; i++) {
+		if (items[i].radio == radio && items[i].c.events == station_rx_events)
+			control_event(&items[i].c, "search_done", &done);
+	}
+}
+
 int radio_control_set_rds(radio_t *radio, char *const *settings, int count, char *why, size_t len)
 {
 	item_t item = { .radio = radio };
@@ -2166,7 +2262,7 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 
 	control_program("sdr", "radio");
 	if (rx) {
-		rc = add(n, radio, meter, "rx", NULL, -1, &station);
+		rc = add(n, radio, meter, "rx", NULL, -1, fm ? &station_fm_rx : &station);
 		if (rc == 0)
 			add_station_stream();
 		if (rc == 0)

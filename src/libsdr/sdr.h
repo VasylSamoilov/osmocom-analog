@@ -108,6 +108,8 @@ void calibrate_bias(void);
 void clear_bias(void);
 int sdr_get_samplerate(void *inst);
 int sdr_set_rx_frequency(double frequency);
+/* The frequencies that it takes, for an IQ file the part of its band; a device is asked when it is tuned: 0 to infinity */
+void sdr_rx_frequency_limits(double *lowest, double *highest);
 /* RX after sdr_set_rx_frequency(): drop what the ring holds and receives
  * until settle_sec after the retune returned, then what it holds at that
  * moment, so the next sdr_read() gives samples from the new frequency only,

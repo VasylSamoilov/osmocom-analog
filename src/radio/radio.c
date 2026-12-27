@@ -2616,6 +2616,7 @@ static void radio_chan_filter_edges(const radio_t *radio, double *pass, double *
  * the corner: at a deviation of 75 kHz the carrier swings, the noise at
  * +-f comes from further out (79.5 kHz at an 81 kHz edge read 1.5 dB high,
  * 106.5 kHz at 115 kHz 1.6 dB). */
+#define RADIO_CNR_TIME	0.2	/* time constant of the average (s) */
 #define RADIO_CNR_K	-153.8	/* calibrated: CNR 10 .. 60 dB within 0.3 dB, ideal and our TX alike */
 static void radio_cnr_init(radio_cnr_t *c, double fs, double flat)
 {
@@ -2637,7 +2638,7 @@ static void radio_cnr_init(radio_cnr_t *c, double fs, double flat)
 		c->lp_a[b] = 1.0 - exp(-2.0 * M_PI * bw[b] / fs);
 		c->norm[b] = (f > 0.0) ? 1.0 / (0.98 * bw[b] * f * f) : 0.0;
 	}
-	c->pow_a = 1.0 - exp(-1.0 / (0.2 * fs));
+	c->pow_a = 1.0 - exp(-1.0 / (RADIO_CNR_TIME * fs));
 	/* no band within reach (narrow FM): no estimate, no soft mute */
 	for (int b = 0; b < RADIO_CNR_BANDS; b++)
 		if (c->norm[b] > 0.0)
@@ -5188,6 +5189,54 @@ static void radio_rx_fm_squelch(radio_t *radio, sample_t **samples, float *baseb
 	}
 }
 
+#define RX_PROBE_GAIN	0.001	/* of the audio while the station search measures */
+
+void radio_probe_start(radio_t *radio, double wait)
+{
+	radio->rx_probe_on = 1;
+	radio->rx_probe_skip = (int)(wait * radio->signal_samplerate);
+	radio->rx_probe_num = 0;
+	radio->rx_probe_sum = 0.0;
+}
+
+void radio_probe_stop(radio_t *radio)
+{
+	radio->rx_probe_on = 0;
+}
+
+double radio_probe_get(const radio_t *radio, double *cnr, double *offset)
+{
+	double seconds = (double)radio->rx_probe_num / radio->signal_samplerate;
+
+	*cnr = NAN;
+	*offset = 0.0;
+	if (radio->rx_probe_num == 0)
+		return 0.0;
+	/* the average began at zero: it has only this part of the noise yet */
+	if (radio->rx_cnr.valid)
+		*cnr = radio->rx_cnr.cnr_db + 10.0 * log10(1.0 - exp(-seconds / RADIO_CNR_TIME));
+	*offset = radio->rx_probe_sum / radio->rx_probe_num;
+	return seconds;
+}
+
+/* The block of the multiplex belongs to the measurement, or to the time before it */
+static void radio_probe_process(radio_t *radio, const sample_t *mpx, int num)
+{
+	double sum = 0.0;
+	int i;
+
+	if (radio->rx_probe_skip > 0) {
+		radio->rx_probe_skip -= num;
+		memset(radio->rx_cnr.pow, 0, sizeof(radio->rx_cnr.pow));
+		radio->rx_cnr.valid = 0;
+		return;
+	}
+	for (i = 0; i < num; i++)
+		sum += mpx[i];
+	radio->rx_probe_sum += sum * radio->fm_deviation + num * radio->afc.correction_hz;
+	radio->rx_probe_num += num;
+}
+
 /* FM: the carrier-to-noise ratio of the block and what follows from it (soft mute, the periodic log) */
 static void radio_rx_fm_quality(radio_t *radio, sample_t **samples, int signal_num)
 {
@@ -5221,6 +5270,10 @@ static void radio_rx_fm_quality(radio_t *radio, sample_t **samples, int signal_n
 		radio->rx_mute_target = pow(10.0, -rx_soft_mute_db(c, radio->opts.rx_soft_mute_db, radio->rx_mute_wide) / 20.0);
 	} else
 		radio->rx_mute_target = 1.0;
+	if (radio->rx_probe_on) {
+		radio_probe_process(radio, samples[0], signal_num);
+		radio->rx_mute_target = RX_PROBE_GAIN;
+	}
 }
 
 /* FM: the frequency error of the block from the I/Q, and the correction of the demodulator that follows it slowly */

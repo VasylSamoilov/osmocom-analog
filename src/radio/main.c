@@ -56,6 +56,7 @@ enum paging_signal;
 #include "rds_tables.h"
 #include "rigctl_server.h"
 #include "signal_meter.h"
+#include "station_search.h"
 #include "../libmobile/mcc.h"
 #include "../libsample/sample_fpu.h"
 #include "../libtime/get_time.h"
@@ -328,11 +329,16 @@ static void station_set_frequency(station_t *s, int tx, double freq_hz)
 		s->rdsspy_srv.freq_khz = (int)lround(freq_hz / 1000.0);
 }
 
-/* Receive another station: what was measured and decoded belongs to the one before */
-static int station_tune_rx(station_t *s, double freq_hz)
-{
-	int rc;
+/* The search for the next station: only one station can be tuned, so there is one search */
+static struct {
+	int			on;
+	station_search_t	search;
+	double			from;	/* where it began (Hz) */
+} station_search;
+static void *station_sdr;		/* the SDR of the only station */
 
+static void station_leave(station_t *s)
+{
 	if (s->rds) {
 		if (s->radio.rds_dec.blocks_ok > 0) {
 			LOGP(DRADIO, LOGL_NOTICE, "Leaving %.1f MHz, last known RDS data:\n",
@@ -343,12 +349,11 @@ static int station_tune_rx(station_t *s, double freq_hz)
 			     s->frequency / 1e6);
 		}
 	}
-	LOGP(DRADIO, LOGL_NOTICE, "Re-tuning SDR RX to %.0f Hz\n", freq_hz);
-	rc = device_tune(0, freq_hz);
-	if (rc < 0) {
-		LOGP(DRADIO, LOGL_ERROR, "Failed to re-tune SDR RX to %.0f Hz\n", freq_hz);
-		return rc;
-	}
+}
+
+/* The device is at another station: what was measured and decoded belongs to the one before */
+static void station_arrive(station_t *s, double freq_hz)
+{
 	station_set_frequency(s, 0, freq_hz);
 	radio_afc_restart(&s->radio);
 	if (s->meter)
@@ -360,6 +365,27 @@ static int station_tune_rx(station_t *s, double freq_hz)
 	s->spectral_freq_idx = sdr_spectral_register_freq(freq_hz);
 	if (s->rdsspy_enabled)
 		rds_server_send_reset(&s->rdsspy_srv);
+}
+
+/* Receive another station; it ends a search, also when the device refuses the frequency */
+static int station_tune_rx(station_t *s, double freq_hz)
+{
+	int rc, searched = station_search.on;
+
+	if (searched) {
+		station_search.on = 0;
+		radio_probe_stop(&s->radio);
+	} else
+		station_leave(s);
+	LOGP(DRADIO, LOGL_NOTICE, "Re-tuning SDR RX to %.0f Hz\n", freq_hz);
+	rc = device_tune(0, freq_hz);
+	if (rc < 0) {
+		LOGP(DRADIO, LOGL_ERROR, "Failed to re-tune SDR RX to %.0f Hz\n", freq_hz);
+		if (searched && device_tune(0, station_search.from) == 0)
+			station_arrive(s, station_search.from);
+		return rc;
+	}
+	station_arrive(s, freq_hz);
 	return 0;
 }
 
@@ -377,14 +403,10 @@ static int station_tune_tx(station_t *s, double freq_hz)
 	return 0;
 }
 
-/* From the control socket: the only station, with an SDR of its own */
-static int station_tune(radio_t *radio, double freq_hz, char *why, size_t len)
+/* Can the control socket tune: only one station, with an SDR of its own. 0 or -errno */
+static int station_tunable(const radio_t *radio, char *why, size_t len)
 {
-	station_t *s = &stations[0];
-	double before = s->frequency;
-	int rc = 0;
-
-	if (num_stations != 1 || radio != &s->radio) {
+	if (num_stations != 1 || radio != &stations[0].radio) {
 		snprintf(why, len, "no retune with several stations");
 		return -EBUSY;
 	}
@@ -396,6 +418,17 @@ static int station_tune(radio_t *radio, double freq_hz, char *why, size_t len)
 		snprintf(why, len, "the SDR backend's channels are where they were registered");
 		return -ENOTSUP;
 	}
+	return 0;
+}
+
+static int station_tune(radio_t *radio, double freq_hz, char *why, size_t len)
+{
+	station_t *s = &stations[0];
+	double before = s->frequency;
+	int rc = station_tunable(radio, why, len);
+
+	if (rc < 0)
+		return rc;
 	if (s->rx)
 		rc = station_tune_rx(s, freq_hz);
 	if (rc == 0 && s->tx) {
@@ -406,6 +439,102 @@ static int station_tune(radio_t *radio, double freq_hz, char *why, size_t len)
 	if (rc < 0)
 		snprintf(why, len, "the SDR cannot be tuned there while it runs");
 	return rc;
+}
+
+#define SEARCH_SETTLE_S	0.005	/* the device after a retune */
+#define SEARCH_WAIT_S	0.05	/* the filters of the receiver after it */
+
+/* Back to where the search began, or on the last channel tried when it is a station */
+static void station_search_finish(station_t *s, int found, double cnr)
+{
+	double freq = station_search.search.freq;
+
+	if (found) {
+		station_search.on = 0;
+		radio_probe_stop(&s->radio);
+		station_arrive(s, freq);
+		LOGP(DRADIO, LOGL_NOTICE, "Search: a station at %.3f MHz, CNR %.1f dB\n", freq / 1e6, cnr);
+	} else {
+		station_tune_rx(s, station_search.from);
+		LOGP(DRADIO, LOGL_NOTICE, "Search: no station found\n");
+	}
+	radio_control_search_done(&s->radio, found, s->frequency, cnr);
+}
+
+/* Tune to the next channel and measure it */
+static void station_search_step(station_t *s, void *sdr)
+{
+	double freq;
+
+	if (!station_search_next(&station_search.search) || device_tune(0, station_search.search.freq) < 0) {
+		station_search_finish(s, 0, NAN);
+		return;
+	}
+	freq = station_search.search.freq;
+	station_set_frequency(s, 0, freq);
+	sdr_rx_settle(sdr, SEARCH_SETTLE_S);
+	radio_probe_start(&s->radio, SEARCH_WAIT_S);
+}
+
+/* After each block received during a search */
+static void station_search_poll(station_t *s, void *sdr)
+{
+	double cnr, offset, seconds = radio_probe_get(&s->radio, &cnr, &offset);
+	int rc = station_search_judge(&station_search.search, seconds, cnr, offset);
+
+	if (rc == 0)
+		return;
+	LOGP(DRADIO, LOGL_DEBUG, "Search: %.3f MHz CNR %.1f dB, carrier %+.1f kHz off, %.2f s: %s\n", station_search.search.freq / 1e6, cnr,
+	     offset / 1e3, seconds, (rc > 0) ? "a station" : "none");
+	if (rc > 0)
+		station_search_finish(s, 1, cnr);
+	else
+		station_search_step(s, sdr);
+}
+
+static int station_search_begin(radio_t *radio, const station_search_t *search, char *why, size_t len)
+{
+	station_t *s = &stations[0];
+	station_search_t next = *search;
+	double from, first, last;
+	int rc = station_tunable(radio, why, len);
+
+	if (rc < 0)
+		return rc;
+	if (s->tx) {
+		snprintf(why, len, "the transmitter would move along");
+		return -EBUSY;
+	}
+	if (s->xdr_enabled && s->xdr_srv.scan_active) {
+		snprintf(why, len, "a scan is running");
+		return -EBUSY;
+	}
+	if (!radio->rx_cnr.on) {
+		snprintf(why, len, "the reception is too narrow to measure a broadcast station");
+		return -ENOTSUP;
+	}
+	from = station_search.on ? station_search.from : s->frequency;
+	sdr_rx_frequency_limits(&first, &last);
+	rc = station_search_start(&next, s->frequency, first, last, why, len);
+	if (rc < 0)
+		return rc;
+	if (!station_search.on) {
+		station_leave(s);
+		if (s->rds)
+			rds_decoder_reset(&s->radio.rds_dec);
+	}
+	station_search.search = next;
+	station_search.from = from;
+	station_search.on = 1;
+	station_search_step(s, station_sdr);
+	return 0;
+}
+
+static int station_search_cancel(radio_t *radio)
+{
+	if (!station_search.on || radio != &stations[0].radio)
+		return -ENOENT;
+	return station_tune_rx(&stations[0], station_search.from);
 }
 
 /* Tune callback of XDR-GTK and RDS-Spy (RX side) */
@@ -426,6 +555,10 @@ static void radio_scan_cb(int freq_khz, void *arg)
 
 	if (retune_refused("Scan"))
 		return;
+	if (station_search.on) {
+		station_search.on = 0;
+		radio_probe_stop(&ctx->station->radio);
+	}
 	if (device_tune(0, freq_hz) < 0)
 		return;
 
@@ -2718,6 +2851,9 @@ static int station_poll(station_t *s, void *sdr)
 		if (got < 0)
 			return -1;
 
+		if (station_search.on)
+			station_search_poll(s, sdr);
+
 		/* Update 19 kHz stereo pilot info from radio_rx() results */
 		signal_meter_set_stereo_pilot(s->meter, s->radio.rx_pilot_mag_avg,
 					      s->radio.rx_pilot_locked);
@@ -3358,7 +3494,9 @@ static void main_control_add(void *sdr)
 
 	if (sdr && sdr_control_add(sdr) < 0)
 		LOGP(DCONTROL, LOGL_ERROR, "The SDR is not on the control socket.\n");
+	station_sdr = sdr;
 	radio_control_set_tune(station_tune);
+	radio_control_set_search(station_search_begin, station_search_cancel);
 	for (si = 0; si < num_stations; si++) {
 		station_t *s = &stations[si];
 

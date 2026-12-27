@@ -132,6 +132,7 @@ only its stations. `osmo-sdr-backend` also has:
 | component | what |
 |---|---|
 | `sdr/rx/ch<n>`, `sdr/tx/ch<n>` | `freq`, the station's frequency on the air: `set` tunes the SDR while it runs; a station with both directions moves with both. Not with several stations, on an SDR backend or on rpitx |
+| `sdr/rx/ch<n>` | with FM also `search`: tune to the next station `up` or `down` (`direction`), muted meanwhile, after the end of the band from its other end. A station has a carrier to noise of `min_cnr` (default 20 dB) or more and its carrier within half a `step` (default 100 kHz, 50 kHz at most) of the channel, so the channels beside a strong station are passed over. `low` and `high` are the band (default 87.5 to 108 MHz), channels are counted from `low`. `searching` is true meanwhile, the event `search_done` tells `found`, `freq` and `cnr`. Without a station, or after `search_stop`, the receiver is where the search began; setting `freq` ends it too. An empty channel takes about 0.16 s. Refused where `freq` cannot be set, and for a station that also transmits |
 | `sdr/rx/ch<n>/receiver` | stereo mode and blend, soft mute, AFC, de-emphasis (50 or 75 us in stereo; what is sent keeps the pre-emphasis of the start); level, carrier to noise, pilot |
 | `sdr/rx/ch<n>/squelch` | the noise squelch (mono FM) or carrier squelch (AM) |
 | `sdr/rx/ch<n>/subaudible`, `sdr/tx/ch<n>/subaudible` | CTCSS tone or DCS code: what opens the receiver, what it hears, what is sent |

@@ -220,6 +220,31 @@ function tuner(name, path) {
 	};
 	const move = sign => { if (freq() != null) tune(Math.round((wanted == null ? freq() : wanted) + sign * Number(step.value))); };
 
+	const value = n => { const p = App.programs[name]; return p ? p.values[path + '.' + n] : undefined; };
+	const search = direction => {
+		setText(answer, '');
+		request(name, { op: 'do', addr: path + '.search', args: { direction: direction } }).then(a => { if (!a.ok) showAnswer(answer, a); });
+	};
+	const down = el('button', { onclick: () => search('down') }, 'Search down'), up = el('button', { onclick: () => search('up') }, 'Search up');
+	const stop = el('button', { onclick: () => request(name, { op: 'do', addr: path + '.search_stop' }) }, 'Stop the search');
+	let searchSeen;	/* number of the event that ended the last search shown; undefined: before the first look */
+
+	/* The buttons of the search, and what a search without a station has ended with */
+	const updateSearch = () => {
+		const p = App.programs[name], can = !!p && !!metaOf(p, path, 'actions', 'search'), on = value('searching') === true;
+		const last = p && p.events.filter(e => e.addr === path + '.search_done').pop();
+
+		down.hidden = up.hidden = !can;
+		stop.hidden = !can;
+		stop.disabled = !on;
+		const seq = last ? last.seq : null, old = searchSeen === undefined;
+
+		if (seq === searchSeen) return;
+		searchSeen = seq;
+		if (!last || old) return;
+		if (last.values.found) setText(answer, ''); else showAnswer(answer, { ok: false, reason: 'No station found.' });
+	};
+
 	step.value = load('radio.step', '100000');
 	input.addEventListener('input', () => { edited = true; });
 	input.addEventListener('change', () => {
@@ -231,12 +256,13 @@ function tuner(name, path) {
 	return {
 		node: el('div', { class: 'row' }, labelled('Tune to (MHz)', input),
 			el('button', { onclick: () => move(-1), title: 'One step down' }, '\u2212'), el('button', { onclick: () => move(1), title: 'One step up' }, '+'),
-			labelled('Step', step), answer),
+			labelled('Step', step), down, up, stop, answer),
 		/* The nearest multiple of the step, of 100 kHz at most: stations are on odd ones of these too */
 		pick: hz => { const grid = Math.min(100000, Number(step.value)); tune(Math.round(hz / grid) * grid); },
 		update: () => {
 			const now = wanted == null ? freq() : wanted;
 			if (!edited && now != null && input.value !== String(now / 1e6)) input.value = now / 1e6;
+			updateSearch();
 		},
 	};
 }

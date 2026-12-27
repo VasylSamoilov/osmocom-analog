@@ -18,6 +18,7 @@
 #include "../radio/radio.h"
 #include "../radio/rds_page.h"
 #include "../radio/signal_meter.h"
+#include "../radio/station_search.h"
 #include "../radio/radio_control.h"
 
 #define BLOCK_S	0.02
@@ -262,6 +263,95 @@ static void two_way_streams(void)
 	ask("{\"op\":\"unstream\",\"addr\":\"sdr/rx/ch0/receiver.audio\"}");
 }
 
+/* The channels that a search tries, and what it takes for a station */
+static void test_search_channels(void)
+{
+	static const struct { double seconds, cnr, offset; int found; const char *what; } cases[] = {
+		{ 0.09, NAN, 0.0, 0, "too early to tell" },
+		{ 0.1, NAN, 0.0, -1, "no signal at all" },
+		{ 0.1, 9.9, 0.0, -1, "clearly empty" },
+		{ 0.1, 12.0, 0.0, 0, "perhaps a station" },
+		{ 0.1, 55.0, 100001.0, -1, "clearly the next channel but one" },
+		{ 0.35, 20.0, -49000.0, 1, "a station" },
+		{ 0.35, 19.9, 0.0, -1, "too weak" },
+		{ 0.35, 55.0, 51000.0, -1, "the station of the next channel" },
+	};
+	station_search_t s = { .low = 87.5e6, .high = 108e6, .step = 100e3, .min_cnr = 20.0 };
+	char why[100] = "";
+	unsigned int i;
+	int n;
+
+	printf("Station search:\n");
+	for (i = 0; i < sizeof(cases) / sizeof(cases[0]); i++)
+		check(station_search_judge(&s, cases[i].seconds, cases[i].cnr, cases[i].offset) == cases[i].found, cases[i].what);
+	check(station_search_start(&s, 107.9e6, 0.0, INFINITY, why, sizeof(why)) == 0 && s.channels == 206 && station_search_next(&s) && fabs(s.freq - 108e6) < 1.0
+	   && station_search_next(&s) && fabs(s.freq - 87.5e6) < 1.0, "up, over the end of the band");
+	for (n = 2; station_search_next(&s); n++)
+		;
+	check(n == 206 && fabs(s.freq - 107.9e6) < 1.0, "each channel once, the first one at last");
+	s.down = 1;
+	check(station_search_start(&s, 98.54e6, 0.0, INFINITY, why, sizeof(why)) == 0 && station_search_next(&s) && fabs(s.freq - 98.5e6) < 1.0
+	   && station_search_next(&s) && fabs(s.freq - 98.4e6) < 1.0, "down from between two channels");
+	check(station_search_start(&s, 87.5e6, 0.0, INFINITY, why, sizeof(why)) == 0 && station_search_next(&s) && fabs(s.freq - 108e6) < 1.0, "down over the end");
+	check(station_search_start(&s, 145e6, 0.0, INFINITY, why, sizeof(why)) == 0 && station_search_next(&s) && fabs(s.freq - 108e6) < 1.0, "from above the band to its end");
+	s.down = 0;
+	check(station_search_start(&s, 145e6, 0.0, INFINITY, why, sizeof(why)) == 0 && station_search_next(&s) && fabs(s.freq - 87.5e6) < 1.0, "up from above the band to its start");
+	check(station_search_start(&s, 50e6, 0.0, INFINITY, why, sizeof(why)) == 0 && station_search_next(&s) && fabs(s.freq - 87.5e6) < 1.0, "from below the band to its start");
+	check(station_search_start(&s, 98.5e6, 98.33e6, 98.66e6, why, sizeof(why)) == 0 && s.channels == 3 && station_search_next(&s) && fabs(s.freq - 98.6e6) < 1.0
+	   && station_search_next(&s) && fabs(s.freq - 98.4e6) < 1.0, "only what the receiver can be tuned to, on the same channels");
+	check(station_search_start(&s, 98.5e6, 110e6, 120e6, why, sizeof(why)) == -EINVAL && why[0], "nothing of the band can be received");
+}
+
+static station_search_t searched;
+static int searching;
+
+static int fake_search(radio_t *radio, const station_search_t *search, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	searched = *search;
+	searching = 1;
+	radio_probe_start(radio, 0.05);
+	return 0;
+}
+
+static int fake_stop(radio_t *radio)
+{
+	int was = searching;
+
+	searching = 0;
+	radio_probe_stop(radio);
+	return was ? 0 : -ENOENT;
+}
+
+/* The action, and the measurement of a channel with a carrier 1200 Hz off */
+static void test_search(void)
+{
+	double cnr, offset, seconds;
+	const char *event;
+
+	printf("The search of a station:\n");
+	check(refused(run("rx/ch0.search", ""), "ENOTSUP"), "no search without something that tunes");
+	radio_control_set_search(fake_search, fake_stop);
+	check(refused(run("rx/ch0.search_stop", ""), "ENOENT"), "nothing to stop");
+	check(refused(run("rx/ch0.search", "\"min_cnr\":1"), "ERANGE"), "a limit in the noise");
+	check(!strcmp(get("rx/ch0.searching"), "false") && ok(run("rx/ch0.search", "\"direction\":\"down\",\"step\":50000")) && searched.down
+	   && searched.step == 50e3 && searched.low == 87.5e6 && searched.high == 108e6 && searched.min_cnr == 20.0 && !strcmp(get("rx/ch0.searching"), "true"), "it begins");
+	carrier_error = 1200.0;
+	on_air(0.6, 0.02);
+	carrier_error = 0.0;
+	seconds = radio_probe_get(&rx, &cnr, &offset);
+	printf("      %.2f s, CNR %.1f dB, offset %.0f Hz\n", seconds, cnr, offset);
+	check(seconds > 0.5 && seconds < 0.6 && fabs(offset - 1200.0) < 60.0 && fabs(cnr - rx.rx_cnr.cnr_db) < 1.0, "the measurement of the channel");
+	check(atof(get("rx/ch0/receiver.mute_gain")) < -50.0, "the audio is muted");
+	check(ok(run("rx/ch0.search_stop", "")) && !strcmp(get("rx/ch0.searching"), "false"), "stopped");
+	on_air(0.1, 0.0);
+	check(atof(get("rx/ch0/receiver.mute_gain")) > -20.0, "the audio is back");
+	ask("{\"op\":\"subscribe\",\"addr\":\"sdr/rx/ch0\"}");
+	radio_control_search_done(&rx, 1, 98.5e6, 31.5);
+	event = ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx/ch0\"}");
+	check(strstr(event, "sdr/rx/ch0.search_done") && strstr(event, "\"found\":true") && strstr(event, "98500000") && strstr(event, "31.5"), "the event of its end");
+	radio_control_set_search(NULL, NULL);
+}
+
 static void test_two_way(void)
 {
 	double before;
@@ -370,6 +460,7 @@ static void test_broadcast(void)
 		check(0, "start");
 		return;
 	}
+	test_search();
 	on_air(3.0, 0.0);
 	check(!strcmp(get("rx/ch0/receiver.pilot"), "true") && atof(get("rx/ch0/receiver.blend_low")) == 100.0, "pilot found, full stereo");
 	check(fabs(atof(get("rx/ch0/receiver.pilot_level")) - 10.0) < 0.5, "pilot level");
@@ -906,6 +997,7 @@ int main(void)
 	fm_init(0);
 	am_init(0);
 	snprintf(path, sizeof(path), "./test_radio_control_%d.sock", (int)getpid());
+	test_search_channels();
 	test_two_way();
 	test_broadcast();
 	test_paging();

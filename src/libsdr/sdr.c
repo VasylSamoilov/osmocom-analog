@@ -2199,6 +2199,20 @@ void clear_bias(void)
 /* Set RX frequency on the active SDR backend */
 static double rx_retune_done;	/* when the last RX retune returned (get_time()) */
 
+void sdr_rx_frequency_limits(double *lowest, double *highest)
+{
+	const sdr_t *sdr = file_sdr;
+	double half;
+
+	*lowest = 0.0;
+	*highest = INFINITY;
+	if (rx_driver != 8 || !sdr)
+		return;
+	half = sdr_file_rx_rate() / 2.0 - CHANNELIZER_PASS * sdr->samplerate;
+	*lowest = sdr_file_rx_centre() - half;
+	*highest = sdr_file_rx_centre() + half;
+}
+
 int sdr_set_rx_frequency(double freq)
 {
 	int rc = -ENODEV;

@@ -38,6 +38,7 @@ osmoradio_SOURCES = \
 	radio_control.c \
 	rds_page.c \
 	signal_meter.c \
+	station_search.c \
 	main.c
 osmoradio_LDADD = \
 	$(COMMON_LA) \

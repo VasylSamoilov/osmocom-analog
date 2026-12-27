@@ -403,6 +403,11 @@ typedef struct radio {
 	double		rx_mute_gain;		/* the gain now (1: none), ramped per audio block */
 	double		rx_mute_target;		/* the gain the control asks for */
 	int		rx_mute_on;		/* on (FM, depth > 0), switched at run time (key 'u') */
+	/* the measurement of a channel for the station search, the audio is muted meanwhile */
+	int		rx_probe_on;
+	int		rx_probe_skip;		/* samples still to pass before it begins */
+	long		rx_probe_num;		/* samples measured */
+	double		rx_probe_sum;		/* of the carrier's offset in them (Hz) */
 	int		rx_mute_wide;		/* its table: the channel filter flat to >= 100 kHz (stereo) */
 	double		rx_blend_cnr;		/* the stereo blend's effective CNR (dB) */
 	double		rx_hiblend_cnr;		/* the high blend's (above 3 kHz) */
@@ -530,6 +535,11 @@ void radio_set_rx_snr(radio_t *radio, double snr_db);
 void radio_afc_enable(radio_t *radio, int enable);
 /* begin a new measurement, for another station: a plain average until the time constant is reached */
 void radio_afc_restart(radio_t *radio);
+/* FM: measure the channel received now, after wait seconds, with the audio muted; until radio_probe_stop() */
+void radio_probe_start(radio_t *radio, double wait);
+void radio_probe_stop(radio_t *radio);
+/* The seconds measured so far, the carrier to noise (dB, NAN: no signal) and the offset of the carrier (Hz) in them */
+double radio_probe_get(const radio_t *radio, double *cnr, double *offset);
 void radio_afc_set_time_constant(radio_t *radio, double tc_seconds);
 void radio_afc_set_max_correction(radio_t *radio, double max_hz);
 double radio_afc_get_correction(radio_t *radio);
