@@ -48,8 +48,8 @@ This tree
 =========
 
 This is a fork of osmocom-analog by Andreas Eversberg
-(https://gitea.osmocom.org/cellular-infrastructure/osmocom-analog), kept
-merged with upstream. In addition to upstream it has:
+(https://gitea.osmocom.org/cellular-infrastructure/osmocom-analog), with
+the changes of upstream that apply to it. In addition to upstream it has:
 
  * FLEX, more POCSAG and Golay/GSC, a shared message FIFO for the paging
    transmitters (--fifo / --fifo-file)
@@ -63,11 +63,18 @@ merged with upstream. In addition to upstream it has:
    subscriber book) and receiver (docs/ERMES.md)
  * --headless: the programs run without console and terminal
    (docs/HEADLESS.md)
- * osmo-ctl: a running program is read and changed over a control socket,
-   today its SDR (docs/CONTROL.md)
+ * osmo-web: the programs in a web browser. Pick and check the SDRs, calibrate
+   their clock, start and stop programs, listen to FM radio with RDS, send and
+   read pager messages (docs/WEB.md)
+ * osmo-ctl: a running program is read and changed over a control socket: its
+   SDR, settings, calls, phones, message queues and events; changed settings
+   can be saved to the config file or taken back (docs/CONTROL.md)
  * osmoradio: more RDS (RT+, TMC, paging), XDR-GTK protocol
  * NMT: SMS and DMS work, message waiting indicator, moving calls between
    voice channels (docs/NMT_*.md)
+ * RTMS: checked against the service manuals of two phones, tested with a
+   simulated phone only; a tool that unlocks the Italtel MB 45
+   (docs/rtms.html, extra/mb45_unlock)
  * AMPS / TACS work (docs/AMPS_IMPLEMENTATION_STATUS.md)
  * SDR: separate TX and RX devices (--sdr-tx-* / --sdr-rx-*), channelizer,
    polyphase resampler, PPM correction, upconverter, and the Raspberry Pi as
@@ -316,6 +323,7 @@ Documentation
    docs/NMT_ONAIR_TESTS.md                    NMT additions
  * docs/AMPS_IMPLEMENTATION_STATUS.md         AMPS / TACS
  * docs/FLEX_INFO_SERVICE_TEST.md             FLEX
+ * docs/rtms.html                             RTMS
  * docs/ERMES.md                              ERMES pager network
    (docs/ERMES-COVERAGE.md, docs/ERMES-TRACE.md: what is covered, the
    scheduler trace and its checker)
