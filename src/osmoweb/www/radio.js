@@ -197,6 +197,48 @@ function afcText(correction, freq) {
 	return correction.toFixed(0) + ' Hz' + (freq ? ' (' + (correction / freq * 1e6).toFixed(1) + ' ppm)' : '') + ', corrected';
 }
 
+/* The frequency of a station, typed in MHz or moved by steps. A step counts from the frequency asked
+ * for last, so that several quick ones add up while the radio still moves. */
+function tuner(name, path) {
+	const freq = () => { const p = App.programs[name]; return p ? p.values[path + '.freq'] : undefined; };
+	const steps = [['5000', '5 kHz'], ['12500', '12.5 kHz'], ['25000', '25 kHz'], ['50000', '50 kHz'], ['100000', '100 kHz'], ['200000', '200 kHz'], ['1000000', '1 MHz']];
+	const input = el('input', { type: 'text', inputmode: 'decimal' });
+	const step = el('select', { onchange: () => save('radio.step', step.value) }, steps.map(s => el('option', { value: s[0] }, s[1])));
+	const answer = el('span', { class: 'answer' });
+	let wanted = null, asked = 0, edited = false;
+
+	const tune = hz => {
+		const mine = ++asked;
+		edited = false;
+		wanted = hz;
+		request(name, { op: 'set', addr: path + '.freq', value: hz }).then(a => {
+			if (mine !== asked) return;
+			wanted = null;
+			if (a.ok) setText(answer, ''); else showAnswer(answer, a);
+			if (!a.ok) input.value = freq() / 1e6;
+		});
+	};
+	const move = sign => { if (freq() != null) tune(Math.round((wanted == null ? freq() : wanted) + sign * Number(step.value))); };
+
+	step.value = load('radio.step', '100000');
+	input.addEventListener('input', () => { edited = true; });
+	input.addEventListener('change', () => {
+		const mhzTyped = Number(input.value.trim().replace(',', '.'));
+		if (mhzTyped > 0) { tune(Math.round(mhzTyped * 1e6)); return; }
+		edited = false;
+		showAnswer(answer, { ok: false, reason: 'Give a frequency in MHz.' });
+	});
+	return {
+		node: el('div', { class: 'row' }, labelled('Tune to (MHz)', input),
+			el('button', { onclick: () => move(-1), title: 'One step down' }, '\u2212'), el('button', { onclick: () => move(1), title: 'One step up' }, '+'),
+			labelled('Step', step), answer),
+		update: () => {
+			const now = wanted == null ? freq() : wanted;
+			if (!edited && now != null && input.value !== String(now / 1e6)) input.value = now / 1e6;
+		},
+	};
+}
+
 /* One received station: what the receiver measures, RDS, the audio, the settings */
 function receivedStation(name, path) {
 	const v = n => { const p = App.programs[name]; return p ? p.values[path + '/' + n] : undefined; };
@@ -228,12 +270,13 @@ function receivedStation(name, path) {
 		['Blocks', () => show(v('rds.blocks_ok')) + ' good, ' + show(v('rds.blocks_bad')) + ' bad, ' + num('rds.errors', '%') + ' errors, ' + show(v('rds.groups')) + ' groups'],
 	]);
 	const player = Players.of(name, path);
+	const tuning = tuner(name, path);
 	const settings = componentPanel(name, path + '/receiver', ['stereo', 'mono', 'soft_mute', 'afc', 'deemphasis', 'blend_stereo', 'blend_mono', 'blend_hf_mono']);
 
 	return {
-		node: el('div', { class: 'panel' }, el('h3', {}, 'Received: ' + path), player.node,
+		node: el('div', { class: 'panel' }, el('h3', {}, 'Received: ' + path), tuning.node, player.node,
 			el('div', { class: 'columns' }, facts.node, rds.node), el('details', {}, el('summary', {}, 'Receiver settings'), settings.node)),
-		update: () => { facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); settings.update(); },
+		update: () => { tuning.update(); facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); settings.update(); },
 	};
 }
 
@@ -248,13 +291,15 @@ function sentStation(name, path) {
 		['Station name sent now', () => show(v('rds.ps_now'))],
 	]);
 	const rds = componentPanel(name, path + '/rds', ['pi', 'ps', 'text', 'ert', 'pty', 'ptyn', 'tp', 'ta', 'music', 'af', 'clock', 'clock_offset', 'ecc', 'language', 'run_text']);
+	const tuning = tuner(name, path);
 	const parts = {};
 	const more = el('div', {});
 
 	return {
-		node: el('div', { class: 'panel' }, el('h3', {}, 'Sent: ' + path), facts.node, el('h3', {}, 'RDS sent'), rds.node, more),
+		node: el('div', { class: 'panel' }, el('h3', {}, 'Sent: ' + path), tuning.node, facts.node, el('h3', {}, 'RDS sent'), rds.node, more),
 		update: () => {
 			const prog = App.programs[name];
+			tuning.update();
 			facts.update();
 			rds.update();
 			for (const p of prog ? componentsOf(prog, new RegExp('^' + path + '/(sca\\d+|keying|modulation|test)$')) : []) {
