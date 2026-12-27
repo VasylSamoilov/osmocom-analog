@@ -226,6 +226,12 @@ int pfb_rx_process(pfb_t *pfb, const float *iq, int n, int nbins, const int *bin
 		if (pfb->fill < d)
 			break;
 		pfb->fill = 0;
+		/* no channel: only the history goes on */
+		if (!nbins) {
+			pfb->frame++;
+			frames++;
+			continue;
+		}
 
 		/* newest x[n] at hist[pos - 1]; branch p, element q = M-1-r:
 		 * hr[pM + q] x = hist[pos - pM - M + q]; 4 sums of I and Q in

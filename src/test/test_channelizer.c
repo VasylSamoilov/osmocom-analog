@@ -411,6 +411,17 @@ static void test_pfb_rx_bank(int fs, int m, double clean)
 			worst2 = fmax(worst2, cabs((pi[c][f] - oi[c][f]) + I * (pq[c][f] - oq[c][f])));
 	check(got == frames && worst2 == 0.0, "random blocks of 1 .. 3 M/2 samples: same frames, difference", worst2, "");
 	pfb_exit(&pfb);
+	/* the channels come after 2.5 M/2 samples past the first half */
+	pfb_rx_init(&pfb, fs, m, clean);
+	pos = n / 2 + 5 * pfb.d / 2;
+	got = pfb_rx_process(&pfb, iq, pos, 0, NULL, NULL, NULL);
+	f = got;
+	got += pfb_rx_process(&pfb, iq + 2 * pos, n - pos, 3, kk, pi, pq);
+	for (s = f, worst2 = 0; s < got && s < frames; s++)
+		for (c = 0; c < 3; c++)
+			worst2 = fmax(worst2, cabs((pi[c][s - f] - oi[c][s]) + I * (pq[c][s - f] - oq[c][s])));
+	check(got == frames && f > 0 && worst2 == 0.0, "no channel at first: same frames from the channels after it, difference", worst2, "");
+	pfb_exit(&pfb);
 	free(iq);
 	for (c = 0; c < 3; c++) {
 		free(oi[c]);
