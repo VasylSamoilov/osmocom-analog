@@ -2,7 +2,7 @@
 'use strict';
 
 App.pages.pager = (() => {
-	let select, form, formFor, queue, sent, received, empty, node;
+	let select, head, form, formFor, queue, sent, received, empty, node;
 	/* The component of a pager system: it has the action page and a queue below it */
 	const systemOf = p => Object.keys(p.components).find(c => metaOf(p, c, 'actions', 'page') && p.components[c + '/queue']);
 	const receiverOf = p => Object.keys(p.components).find(c => !c.includes('/') && metaOf(p, c, 'events', 'received'));
@@ -10,16 +10,18 @@ App.pages.pager = (() => {
 	return {
 		show(main) {
 			select = programSelect(p => !!(systemOf(p) || receiverOf(p)), () => changed());
+			head = programHead(select);
 			empty = el('p', { class: 'help' });
 			formFor = null;
 			node = el('div', {});
 			queue = keyedTable(['Number', 'To', 'Type', 'Text', 'State', 'Sent', 'Repeats left', 'Given', 'May be sent', ''], { Text: 'wrap', Given: 'time', 'May be sent': 'time' });
 			sent = keyedTable(['When', 'Number', 'To', 'Type'], { When: 'time' });
 			received = keyedTable(['When', 'Values'], { When: 'time', Values: 'wrap' });
-			main.append(el('div', { class: 'row' }, labelled('Program', select.node)), empty, node);
+			main.append(head.node, empty, node);
 		},
 		update() {
 			select.update();
+			head.update();
 			const name = select.value();
 			const prog = App.programs[name];
 			const system = prog && (systemOf(prog) || receiverOf(prog));

@@ -270,7 +270,7 @@ function sentStation(name, path) {
 }
 
 App.pages.radio = (() => {
-	let select, stationsNode, stations, shownFor, saveResult, empty;
+	let select, head, stationsNode, stations, shownFor, empty;
 	const isRadio = p => Object.keys(p.components).some(c => /^sdr\/(rx|tx)\/ch\d+\/(receiver|rds|modulation)$/.test(c));
 
 	function reset(name) {
@@ -283,17 +283,15 @@ App.pages.radio = (() => {
 		show(main) {
 			select = programSelect(isRadio, () => changed());
 			stationsNode = el('div', {});
-			saveResult = el('span', { class: 'answer' });
+			head = programHead(select);
 			empty = el('p', { class: 'help' });
 			stations = {};
 			shownFor = null;
-			main.append(
-				el('div', { class: 'row' }, labelled('Program', select.node),
-					el('button', { onclick: () => request(select.value(), { op: 'do', addr: 'config.save' }).then(a => showAnswer(saveResult, a)) }, 'Save the settings to the config file'), saveResult),
-				empty, stationsNode);
+			main.append(head.node, empty, stationsNode);
 		},
 		update() {
 			select.update();
+			head.update();
 			const name = select.value();
 			const prog = App.programs[name];
 

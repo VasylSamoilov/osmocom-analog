@@ -224,6 +224,72 @@ function programSelect(test, onchange) {
 	};
 }
 
+/* What config.save has done, in words */
+function savedText(r) {
+	const wins = r.saved.filter(s => s.command_line_wins).map(s => s.setting);
+
+	return [r.saved.length + ' saved in ' + r.file,
+		wins.length ? 'the command line has another value for the next start: ' + wins.join(', ') : '',
+		r.not_saved.length ? 'not saved: ' + r.not_saved.map(s => s.setting + ' (' + s.why + ')').join(', ') : ''].filter(x => x).join('; ');
+}
+
+/* What config.revert has done, in words */
+function revertedText(r) {
+	return [r.reverted.length + ' undone', r.not_reverted.length ? 'not undone: ' + r.not_reverted.map(s => s.setting + ' (' + s.why + ')').join(', ') : ''].filter(x => x).join('; ');
+}
+
+/* The head of a page for one program: its select, the settings that are changed and not saved, and
+ * the buttons that save them or give them the values again that they had */
+function programHead(select) {
+	const answer = el('span', { class: 'answer' });
+	const saveButton = el('button', { onclick: () => run('save', {}, savedText) }, 'Save the settings');
+	const undoButton = el('button', { onclick: () => run('revert', {}, revertedText) }, 'Undo all');
+	const count = el('summary', {});
+	const table = keyedTable(['Setting', 'Before', 'Now', ''], { Setting: 'mono', Before: 'words', Now: 'words' });
+	const more = el('p', { class: 'help' });
+	const list = el('details', {}, count, table.node, more);
+	const undo = {};
+	let shownFor = null;
+
+	function run(action, args, text) {
+		const name = select.value();
+
+		request(name, { op: 'do', addr: 'config.' + action, args: args }).then(a => {
+			if (name !== select.value()) return;
+			const left = a.ok && (a.result.not_saved || a.result.not_reverted).length;
+			setText(answer, a.ok ? text(a.result) : answerText(a));
+			answer.className = 'answer ' + (!a.ok ? 'bad' : left ? 'warn' : 'good');
+		});
+	}
+
+	return {
+		node: el('div', {}, el('div', { class: 'row' }, labelled('Program', select.node), saveButton, undoButton, answer), list),
+		update: () => {
+			const name = select.value(), prog = App.programs[name];
+			const unsaved = (prog && prog.values['config.unsaved']) || [];
+			const changes = (prog && prog.values['config.changed']) || 0;
+			const noFile = !!prog && !prog.values['config.file'];
+
+			if (shownFor !== name) { shownFor = name; setText(answer, ''); }
+			list.hidden = !prog || !prog.components.config;
+			saveButton.disabled = !changes || noFile;
+			saveButton.title = noFile ? 'The program was started without a config file (--no-config)' : 'Write them into ' + (prog ? prog.values['config.file'] : 'the config file');
+			undoButton.disabled = !changes;
+			setText(count, 'Settings not saved: ' + (changes || 'none'));
+			table.node.hidden = !unsaved.length;
+			setText(more, changes > unsaved.length ? (changes - unsaved.length) + ' more' : '');
+			more.hidden = changes <= unsaved.length;
+			table.update(unsaved.map(u => u.setting), key => {
+				const u = unsaved.find(x => x.setting === key), dot = key.lastIndexOf('.');
+				const meta = metaOf(prog, key.slice(0, dot), 'settings', key.slice(dot + 1));
+
+				if (!undo[key]) undo[key] = el('button', { onclick: () => run('revert', { setting: key }, revertedText) }, 'Undo');
+				return [key, showValue(u.saved, meta), showValue(u.value, meta), undo[key]];
+			});
+		},
+	};
+}
+
 /* The state of a started program as { text, cls }; a negative code is the signal that has ended it */
 function childState(c) {
 	if (c.state !== 'ended') return { text: c.state, cls: c.state === 'running' ? 'good' : 'dim' };

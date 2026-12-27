@@ -23,6 +23,11 @@ without it.
 | Overview | all running programs, their radio, channels and counts; the programs started from the pages with their output. |
 | All values | every component of a program with its settings, status and actions; one request as JSON; the events. |
 
+At the top of the pages FM radio, Pager and All values is the number of settings of the program that
+were changed and not saved. Opened, the line lists them with the value before and the value now.
+"Save the settings" writes them into the config file (`config.save`), "Undo" gives one its value
+again and "Undo all" all of them (`config.revert`). A program that was started with `--no-config` can only undo.
+
 The radios that were picked are kept by `osmo-web` in a file (`--radios-file`), so a restart of
 `osmo-web` or another browser has them. The last entries of a task are kept by the browser (local
 storage).

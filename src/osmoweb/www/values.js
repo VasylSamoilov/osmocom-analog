@@ -2,7 +2,7 @@
 'use strict';
 
 App.pages.values = (() => {
-	let select, node, panels, shownFor, line, answer, events;
+	let select, head, node, panels, shownFor, line, answer, events;
 
 	function ask() {
 		let object;
@@ -13,6 +13,7 @@ App.pages.values = (() => {
 	return {
 		show(main) {
 			select = programSelect(() => true, () => changed());
+			head = programHead(select);
 			node = el('div', {});
 			panels = {};
 			shownFor = null;
@@ -20,12 +21,13 @@ App.pages.values = (() => {
 			line.addEventListener('keydown', e => { if (e.key === 'Enter') ask(); });
 			answer = el('pre', { class: 'log' });
 			events = keyedTable(['When', 'Event', 'Values'], { When: 'time', Values: 'wrap mono' });
-			main.append(el('div', { class: 'row' }, labelled('Program', select.node)),
+			main.append(head.node,
 				card('Request', labelled('One request as JSON, Enter sends it', line, null, 'wide'), answer),
 				card('Components', node), card('Events', events.node));
 		},
 		update() {
 			select.update();
+			head.update();
 			const name = select.value();
 			const prog = App.programs[name];
 
