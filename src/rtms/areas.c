@@ -16,7 +16,7 @@ static struct rtms_areas {
 	{ 5,	33,	"Firenze" },
 	{ 6,	12,	"Ancona" },
 	{ 7,	21,	"Roma" },
-	{ 8,	41,	"Napoli" },
+	{ 8,	42,	"Napoli" },
 	{ 9,	32,	"Catania" },
 	{ 10,	13,	"Cagliari" },
 	{ 0,	0,	NULL },

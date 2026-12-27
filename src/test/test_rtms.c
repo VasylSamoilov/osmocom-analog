@@ -16,6 +16,7 @@
 #include <osmocom/core/select.h>
 #include <osmocom/cc/message.h>
 #include "../rtms/rtms.h"
+#include "../rtms/areas.h"
 
 #define RATE		48000
 #define STEP		48	/* samples of 1 ms */
@@ -527,6 +528,19 @@ static void test_forced_metering(void)
 	conv->metering = 2;
 }
 
+/* a phone finds its area by the booking-in code: the code must lead back to the same area */
+static void test_areas(void)
+{
+	uint8_t area, booking_in, found;
+	const char *name, *found_name;
+
+	for (area = 1; area <= 10; area++) {
+		check(area_info(area, &booking_in, &name) == 0, "the area exists");
+		check(booking_in_info(booking_in, &found, &found_name) == 0 && found == area, "the booking-in code belongs to one area");
+	}
+	check(booking_in_by_name("Napoli") == 42, "booking-in code of Napoli");
+}
+
 static void test_create_fails(void)
 {
 	check(rtms_create("1", "none", 0, 4000, 1.0, 1.0, AREA, 0, false, 0, 0, NULL, NULL, NULL, NULL, 0, 2, false) < 0, "a sample rate that is too low is refused");
@@ -538,6 +552,7 @@ static void test_all(int fast_math)
 {
 	printf("%s sine\n", (fast_math) ? "fast" : "exact");
 	check(mf_init(fast_math) == 0, "tones");
+	test_areas();
 	test_create_fails();
 	check(rtms_create("199", "none", 0, RATE, 1.0, 1.0, AREA, 0, false, 0, 0, NULL, NULL, NULL, NULL, 0, 2, false) == 0
 	   && rtms_create("192", "none", 0, RATE, 1.0, 1.0, AREA, 0, false, 0, 0, NULL, NULL, NULL, NULL, 0, 2, false) == 0, "channels");

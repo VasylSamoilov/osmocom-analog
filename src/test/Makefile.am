@@ -1642,7 +1642,7 @@ test_amps_states_LDFLAGS = -Wl,--wrap=call_up_audio -Wl,--wrap=call_up_setup -Wl
 noinst_PROGRAMS += test_rtms
 CHECK_RUNS += test_rtms
 
-test_rtms_SOURCES = test_rtms.c ../rtms/rtms.c ../rtms/paging.c ../rtms/dsp.c ../rtms/image.c
+test_rtms_SOURCES = test_rtms.c ../rtms/rtms.c ../rtms/paging.c ../rtms/dsp.c ../rtms/image.c ../rtms/areas.c
 
 test_rtms_LDADD = \
 	$(COMMON_LA) \
