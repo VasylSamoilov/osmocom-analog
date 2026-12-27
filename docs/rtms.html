@@ -51,6 +51,7 @@ An idle paging channel sends the interval code, an idle conversation channel sen
 
 <p>
 During a call both sides add a sub tone below the speech: 70, 87 or 104 Hz, given by the interval code.
+The paging channel sends it all the time, a conversation channel only when it is in use: a phone takes a channel with the sub tone for a busy one.
 If the base station does not receive it for 10 seconds, it releases the call.
 The sub tone has two levels.
 The high level from the base station is a metering pulse, the high level from the phone tells that the speech is scrambled.

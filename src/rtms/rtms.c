@@ -412,6 +412,8 @@ static void rtms_go_paging_idle(rtms_t *rtms)
 	rtms_new_state(rtms, RTMS_STATE_PAG_IDLE);
 	dsp_set_mode(&rtms->dsp, DSP_MODE_CODE);
 	dsp_set_code(&rtms->dsp, rtms->idle_code, 0);
+	/* A paging channel always sends the sub tone, so that phones never take it for a free conversation channel. */
+	dsp_set_tone(&rtms->dsp, rtms->sub_tone);
 
 	/* Block some time until this channel becomes available for paging (again). */
 	osmo_timer_schedule(&rtms->timer, INTER_PAGING_DELAY);

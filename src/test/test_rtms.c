@@ -175,6 +175,7 @@ static uint64_t tx_position;
 static double sub_power;		/* of the last 100 ms the base station has sent, below 250 Hz */
 static double sub_i, sub_q;
 static int sub_count;
+static double page_i, page_q, page_sub;	/* the same of the paging channel */
 static double down_i, down_q;		/* tone that the base station sends to the phone */
 static double down_hz, down_level;
 
@@ -196,6 +197,11 @@ static void run(int ms)
 		if (paging) {
 			sender_send(&paging->sender, page, power, STEP);
 			receive(&rx_paging, page, STEP);
+			for (i = 0; i < STEP; i++) {
+				phase = 2.0 * M_PI * fmod(SUB_HZ * (double)(tx_position + i) / RATE, 1.0);
+				page_i += page[i] * cos(phase);
+				page_q += page[i] * sin(phase);
+			}
 			memset(up, 0, sizeof(up));
 			sender_receive(&paging->sender, up, STEP, 0.0);
 		}
@@ -215,7 +221,8 @@ static void run(int ms)
 		if (++sub_count == 100) {
 			sub_power = 2.0 * sqrt(sub_i * sub_i + sub_q * sub_q) / (100 * STEP);
 			down_level = 2.0 * sqrt(down_i * down_i + down_q * down_q) / (100 * STEP);
-			sub_i = sub_q = down_i = down_q = 0;
+			page_sub = 2.0 * sqrt(page_i * page_i + page_q * page_q) / (100 * STEP);
+			sub_i = sub_q = down_i = down_q = page_i = page_q = 0;
 			sub_count = 0;
 		}
 		sender_receive(&conv->sender, up, STEP, 0.0);
@@ -451,13 +458,16 @@ static void test_calls_to_phone(void)
 	alertings = answers = releases = 0;
 	receiver_reset(&rx_paging);
 	run(1100);
+	check(fabs(page_sub - SUB_LOW) < 0.03, "the idle paging channel sends the sub tone");
 	receiver_reset(&rx_paging);
 	check(!call_down_setup(101, "", TYPE_NOTAVAIL, "712345"), "first call to a phone");
 	check(!call_down_setup(102, "", TYPE_NOTAVAIL, "700011"), "second call while the first is paged");
 	check(!call_down_setup(103, "", TYPE_NOTAVAIL, "799999"), "third call");
 	check(call_down_setup(104, "", TYPE_NOTAVAIL, "712345") == -CAUSE_BUSY, "a phone that is paged is busy");
 	check(call_down_setup(105, "", TYPE_NOTAVAIL, "812345") < 0, "no paging channel for the other prefix");
-	run(350);
+	run(200);
+	check(paging->state == RTMS_STATE_PAGING && fabs(page_sub - SUB_LOW) < 0.03, "the sub tone goes on while a phone is paged");
+	run(150);
 	/* the first digit is the network's, equal ones are repeat codes */
 	check(!strncmp(rx_paging.log, "0 1 2 3 4 5 ", 12), "the first is paged");
 	run(1400);

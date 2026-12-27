@@ -709,8 +709,8 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 	int pos;
 	int i;
 
-	/* detect tone only when mobile phone is transmitting (and we send our tone) */
-	if (dsp->sub_tone)
+	/* detect tone only when mobile phone is transmitting (and we send our tone), no phone transmits on a paging channel */
+	if (dsp->sub_tone && (rtms->chan_type == RTMS_CHAN_CONVERSATION || dsp->sender->loopback))
 		sub_receive(dsp, samples, length);
 
 	/* MF tones */
