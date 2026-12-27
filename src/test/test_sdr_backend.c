@@ -216,11 +216,11 @@ static int air_entry(int sock, sdr_air_msg_t *e)
 
 /* the clients send a tone each (on[i]: or silence) for ms, their RX drained;
  * returns the level (dB) of tone[n - 1] (the last client's) received by client 0 over the last half */
-static double pump(sdr_client_t **c, int n, const int *on, const double *tone, int ms)
+static double pump(sdr_client_t **c, int n, const int *on, const double *tone, int dsp, int ms)
 {
 	static sample_t ti[2000], tq[2000], ri[2000], rq[2000];
 	sample_t *tip[1] = { ti }, *tqp[1] = { tq }, *rip[1] = { ri }, *rqp[1] = { rq };
-	int cap = DSP * ms / 1000, got0 = 0, i, s;
+	int cap = dsp * ms / 1000, got0 = 0, i, s;
 	double complex *y = calloc(cap + 2000, sizeof(*y));
 	static long t[8];
 	double start = now(), lv;
@@ -232,7 +232,7 @@ static double pump(sdr_client_t **c, int n, const int *on, const double *tone, i
 			if (k > 2000)
 				k = 2000;
 			for (s = 0; s < k; s++, t[i]++) {
-				double complex z = on[i] ? c[i]->tx_scale * cexp(2 * M_PI * I * tone[i] / DSP * t[i]) : 0;
+				double complex z = on[i] ? c[i]->tx_scale * cexp(2 * M_PI * I * tone[i] / dsp * t[i]) : 0;
 
 				ti[s] = creal(z);
 				tq[s] = cimag(z);
@@ -245,7 +245,7 @@ static double pump(sdr_client_t **c, int n, const int *on, const double *tone, i
 		}
 		usleep(2000);
 	}
-	lv = (got0 > 100) ? level(y + got0 / 2, got0 - got0 / 2, tone[n - 1] / DSP) : -999.0;
+	lv = (got0 > 100) ? level(y + got0 / 2, got0 - got0 / 2, tone[n - 1] / dsp) : -999.0;
 	free(y);
 	return lv;
 }
@@ -308,12 +308,12 @@ static void air_tests(void)
 		ok = expect(ca.sock, SDR_AIR_GRANTED, 1000, NULL);
 		sdr_air_send(cb.sock, SDR_AIR_CLAIM, AIR_F, 0, NULL);
 		ok = ok && expect(cb.sock, SDR_AIR_QUEUED, 1000, NULL);
-		pump(cs, 2, (int [2]){ 1, 0 }, tones, 300);
-		pump(cs, 2, (int [2]){ 0, 0 }, tones, 50);	/* the ring (20 ms) drained, then at once the release */
+		pump(cs, 2, (int [2]){ 1, 0 }, tones, DSP, 300);
+		pump(cs, 2, (int [2]){ 0, 0 }, tones, DSP, 50);	/* the ring (20 ms) drained, then at once the release */
 		sdr_air_send(ca.sock, SDR_AIR_RELEASE, AIR_F, 0, NULL);
 		ok = ok && expect(ca.sock, SDR_AIR_RELEASED, 1000, NULL) && expect(cb.sock, SDR_AIR_GRANTED, 1000, NULL);
-		pump(cs, 2, (int [2]){ 0, 1 }, tones, 300);
-		pump(cs, 2, (int [2]){ 0, 0 }, tones, 200);
+		pump(cs, 2, (int [2]){ 0, 1 }, tones, DSP, 300);
+		pump(cs, 2, (int [2]){ 0, 0 }, tones, DSP, 200);
 		sdr_air_send(cb.sock, SDR_AIR_RELEASE, AIR_F, 0, NULL);
 		ok = ok && expect(cb.sock, SDR_AIR_RELEASED, 1000, NULL);
 		air_entry(ts, &e);
@@ -323,14 +323,14 @@ static void air_tests(void)
 	/* log only: A holds, both send; the mixer sends both */
 	sdr_air_send(ca.sock, SDR_AIR_CLAIM, AIR_F, 0, NULL);
 	expect(ca.sock, SDR_AIR_GRANTED, 1000, NULL);
-	pump(cs, 2, on_b, tones, 300);	/* rings filled */
-	lv = pump(cs, 2, on_both, tones, 600);	/* A listens for B's tone */
+	pump(cs, 2, on_b, tones, DSP, 300);	/* rings filled */
+	lv = pump(cs, 2, on_both, tones, DSP, 600);	/* A listens for B's tone */
 	air_entry(ts, &e);
 	check(e.sending == 2, "both send while A holds: 2 sending", e.sending, "");
 	check(e.unclaimed_s > 0.4 && e.unclaimed_s < 0.95, "sent without the grant (B, s), counted", e.unclaimed_s, "s");
 	check(e.overlap_s > 0.4 && e.overlap_s < 0.95, "sent at once (s), counted", e.overlap_s, "s");
 	check(fabs(lv) < 0.1, "B's tone (no grant) received by A in full: nothing muted (dB)", lv, "dB");
-	pump(cs, 2, (int [2]){ 0, 0 }, tones, 400);
+	pump(cs, 2, (int [2]){ 0, 0 }, tones, DSP, 400);
 	air_entry(ts, &e);
 	check(e.sending == 0, "both silent: 0 sending", e.sending, "");
 
@@ -347,7 +347,7 @@ static void air_tests(void)
 		double before = e.unclaimed_s;
 		int i, watched = 0;
 
-		pump(&cs[1], 1, (int [1]){ 1 }, tones, 300);
+		pump(&cs[1], 1, (int [1]){ 1 }, tones, DSP, 300);
 		air_entry(ts, &e);
 		for (i = 0; i < SDR_ENGINE_MAX_GROUPS; i++)
 			if (engine.groups[i] && engine.groups[i]->n_tx && engine.groups[i]->tx_watch[0])
@@ -418,8 +418,17 @@ static sdr_front_msg_t front_now;
 static volatile int front_run;
 static int front_sets;
 
+static double moved_to;	/* where the device was tuned */
+
+static int fake_move(double centre)
+{
+	moved_to = front_now.centre = centre;
+	return 0;
+}
+
 static void *front_loop(void *arg)
 {
+	char why[200];
 	sdr_backend_t *b = arg;
 	sdr_front_msg_t request;
 	int slot, rc;
@@ -427,6 +436,13 @@ static void *front_loop(void *arg)
 	while (front_run) {
 		sdr_backend_front_state(b, &front_now);
 		while ((slot = sdr_backend_take_front(b, &request)) >= 0) {
+			if (request.what == SDR_FRONT_FREQ) {
+				why[0] = '\0';
+				rc = sdr_backend_tune(b, slot, &request, &front_now, fake_move, why, sizeof(why));
+				sdr_backend_front_state(b, &front_now);
+				sdr_backend_answer_front(b, slot, &request, rc, why);
+				continue;
+			}
 			rc = (request.what == SDR_FRONT_GAIN && request.gain <= 50.0) ? 0 : -ERANGE;
 			if (rc == 0) {
 				front_now.gain = request.gain;
@@ -448,6 +464,8 @@ static void front_start(sdr_backend_t *b, pthread_t *tid)
 	front_now.type = SDR_FRONT_STATE;
 	front_now.gain = 10.0;
 	front_now.live = 1;
+	front_now.usable = 0.8 * FS;
+	front_now.may_tune = 1;
 	front_sets = 0;
 	front_run = 1;
 	pthread_create(tid, NULL, front_loop, b);
@@ -495,6 +513,69 @@ static void front_tests(sdr_backend_t *b)
 	sdr_client_close(&c2);
 }
 
+/* a receive channel gets another frequency: A receives its own carrier, then the one of B */
+static void tune_tests(sdr_backend_t *b, int dsp)
+{
+	const double own = 0.6 * dsp, other = -200000.0, tone[2] = { 1000.0, 3000.0 };
+	const int on[2] = { 1, 1 }, only_a[2] = { 1, 0 };
+	static sample_t ri[4000], rq[4000];
+	sample_t *rip[1] = { ri }, *rqp[1] = { rq };
+	sdr_client_t a, c, *both[2] = { &a, &c };
+	sdr_backend_client_t seen;
+	char err[256], why[200] = "";
+	pthread_t tid;
+	double lv, t0;
+	int rc, n, s, i;
+
+	printf("A receive channel is tuned (DSP %d, %s):\n", dsp, (dsp > DSP) ? "per-channel chain" : "filter bank");
+	if (sdr_client_open(&a, sock_name, "A", dsp, 1, &own, 1, &own, 200, dsp / 20, err, sizeof(err)) < 0
+	 || sdr_client_open(&c, sock_name, "B", dsp, 0, NULL, 1, &other, 200, dsp / 20, err, sizeof(err)) < 0) {
+		printf("  %s\n", err);
+		failures++;
+		return;
+	}
+	front_start(b, &tid);
+	front_now.live = 0;
+	lv = pump(both, 2, on, tone, dsp, 300);
+	check(lv < -80.0, "before: nothing of B", lv, "dB");
+	/* B is silent: what is received then can only be from before */
+	pump(both, 2, only_a, tone, dsp, 200);
+	usleep(20000);
+	t0 = now();
+	rc = sdr_client_tune_rx(&a, 0, other, 1000, why, sizeof(why));
+	check(rc == 0, "tuned to the frequency of B", 1000.0 * (now() - t0), "ms");
+	usleep(10000);
+	n = sdr_port_read(&a.port, rip, rqp, 4000);
+	/* the filters begin with the first 0.5 ms */
+	for (s = dsp / 2000, lv = 0.0; s < n; s++)
+		lv = fmax(lv, hypot(ri[s], rq[s]) / a.tx_scale);
+	lv = 20.0 * log10(lv + 1e-15);
+	check(n > dsp / 200 && lv < -80.0, "the strongest sample that is read then: nothing from before", lv, "dB");
+	lv = pump(both, 2, on, tone, dsp, 300);
+	check(fabs(lv) < 0.05, "B is received", lv, "dB");
+	rc = sdr_client_tune_rx(&a, 0, 5e6, 1000, why, sizeof(why));
+	check(rc == -ERANGE && strstr(why, "outside"), "outside of the band of a device that stays: refused", rc, "");
+	rc = sdr_client_tune_rx(&a, 1, own, 1000, why, sizeof(why));
+	check(rc == -EINVAL, "a channel that it does not have: refused", rc, "");
+	front_now.may_tune = 0;
+	rc = sdr_client_tune_rx(&a, 0, own, 1000, why, sizeof(why));
+	check(rc == -EPERM, "the backend does not let programs tune: refused", rc, "");
+	lv = pump(both, 2, on, tone, dsp, 300);
+	check(fabs(lv) < 0.05, "after the refusals B is still received", lv, "dB");
+	front_now.may_tune = front_now.live = 1;
+	rc = sdr_client_tune_rx(&a, 0, 5e6, 1000, why, sizeof(why));
+	for (i = 0; i < 2; i++)
+		if (sdr_backend_get_client(b, i, &seen) == 0 && seen.n_rx)
+			break;
+	check(rc == 0 && moved_to < 5e6 && moved_to > 5e6 - 0.4 * FS && a.rx_centre == moved_to && seen.rx_freq[0] == 5e6,
+	      "the only process: the device is tuned, beside the channel", moved_to / 1e6, "MHz");
+	rc = sdr_client_tune_rx(&a, 0, own, 1000, why, sizeof(why));
+	check(rc == 0 && fabs(moved_to) < 1.0, "and back", moved_to / 1e6, "MHz");
+	front_stop(tid);
+	sdr_client_close(&a);
+	sdr_client_close(&c);
+}
+
 /* another process has channels, too */
 static void front_shared(sdr_backend_t *b)
 {
@@ -510,8 +591,18 @@ static void front_shared(sdr_backend_t *b)
 		rc = sdr_client_set_front(&c, &m, 1000, why, sizeof(why));
 		sdr_client_close(&c);
 	}
-	front_stop(tid);
 	check(rc == -EBUSY && strstr(why, "G/") && !front_sets, "a front end request while G is there: refused, G is named", rc, "");
+	rc = 0;
+	why[0] = '\0';
+	if (sdr_client_open(&c, sock_name, "A", DSP, 1, &f, 0, NULL, 200, 0, err, sizeof(err)) == 0) {
+		moved_to = 0.0;
+		rc = sdr_client_tune_rx(&c, 0, 5e6, 1000, why, sizeof(why));
+		check(rc == -EBUSY && strstr(why, "G/") && moved_to == 0.0, "beyond the band while G is there: refused, G is named", rc, "");
+		rc = sdr_client_tune_rx(&c, 0, -f, 1000, why, sizeof(why));
+		check(rc == 0, "within the band: granted", rc, "");
+		sdr_client_close(&c);
+	}
+	front_stop(tid);
 }
 
 /* the check is read only: the same samples out with channels watched or not */
@@ -650,6 +741,12 @@ int main(void)
 	air_tests();
 	operator_tests(b);
 	front_tests(b);
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+	tune_tests(b, DSP);
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+	tune_tests(b, 5 * DSP);
 	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
 		usleep(10000);
 

@@ -65,6 +65,9 @@ static void print_help(const char *arg0)
 	printf("    --channels <n>\n");
 	printf("        Most TX channels at once; each gets 1/n of full scale, so the sum\n");
 	printf("        never clips (default = %d)\n", nmax);
+	printf("    --client-tune yes | no\n");
+	printf("        A program gets another frequency when it asks for it. The device itself\n");
+	printf("        moves only for the only program on it. (default = yes)\n");
 	printf("    --buffer <ms>\n");
 	printf("        Device block budget (default = %d)\n", buffer_ms);
 	control_print_help();
@@ -78,6 +81,7 @@ static void print_help(const char *arg0)
 #define OPT_CHANNELS	260
 #define OPT_BUFFER	261
 #define OPT_CONTROL	262
+#define OPT_CLIENT_TUNE	263
 
 static void add_options(void)
 {
@@ -90,6 +94,7 @@ static void add_options(void)
 	option_add(OPT_CHANNELS, "channels", 1);
 	option_add(OPT_BUFFER, "buffer", 1);
 	option_add(OPT_CONTROL, "control", 1);
+	option_add(OPT_CLIENT_TUNE, "client-tune", 1);
 	sdr_config_add_options();
 }
 
@@ -128,6 +133,12 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_CONTROL:
 		control_where_asked = options_strdup(argv[argi]);
 		break;
+	case OPT_CLIENT_TUNE:
+		if (clients_set_tune(argv[argi]) < 0) {
+			fprintf(stderr, "--client-tune: yes or no.\n");
+			return -EINVAL;
+		}
+		break;
 	case OPT_BUFFER:
 		buffer_ms = atoi(argv[argi]);
 		break;
@@ -153,8 +164,26 @@ static void front_state(sdr_backend_t *b, int tx)
 {
 	sdr_front_msg_t state;
 
-	if (sdr_control_get_front(tx, &state) == 0)
-		sdr_backend_front_state(b, &state);
+	if (sdr_control_get_front(tx, &state) < 0)
+		return;
+	state.may_tune = clients_tune();
+	sdr_backend_front_state(b, &state);
+}
+
+static int tune_rx(double centre)
+{
+	return sdr_set_rx_frequency(centre + sdr_config->rx_upconverter);
+}
+
+static int client_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, char *why, size_t len)
+{
+	sdr_front_msg_t state;
+	int rc = sdr_control_get_front(0, &state);
+
+	if (rc < 0)
+		return rc;
+	state.may_tune = clients_tune();
+	return sdr_backend_tune(b, slot, request, &state, tune_rx, why, len);
 }
 
 /* The device is set only here, in the main loop, for the control socket and for the programs */
@@ -168,7 +197,10 @@ static void front_poll(sdr_backend_t *b)
 	front_state(b, 1);
 	while ((slot = sdr_backend_take_front(b, &request)) >= 0) {
 		why[0] = '\0';
-		rc = sdr_control_set_front(&request, why, sizeof(why));
+		if (request.what & SDR_FRONT_FREQ)
+			rc = client_tune(b, slot, &request, why, sizeof(why));
+		else
+			rc = sdr_control_set_front(&request, why, sizeof(why));
 		if (rc < 0 && !why[0])
 			snprintf(why, sizeof(why), "the device cannot be changed");
 		front_state(b, request.tx);

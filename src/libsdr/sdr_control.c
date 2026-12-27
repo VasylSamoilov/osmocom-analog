@@ -355,6 +355,8 @@ int sdr_control_get_front(int tx, sdr_front_msg_t *m)
 {
 	direction_cfg_t cfg;
 	sdr_front_end_t f;
+	sdr_state_t state;
+	const sdr_direction_state_t *d = tx ? &state.tx : &state.rx;
 
 	memset(m, 0, sizeof(*m));
 	memset(&cfg, 0, sizeof(cfg));
@@ -369,6 +371,10 @@ int sdr_control_get_front(int tx, sdr_front_msg_t *m)
 	m->bandwidth = cfg.bandwidth;
 	m->ppm = cfg.ppm;
 	snprintf(m->antenna, sizeof(m->antenna), "%.63s", cfg.antenna);
+	if (sdr_get_state(instance, &state) == 0) {
+		m->centre = d->centre;
+		m->usable = (d->usable > 0.0) ? d->usable : d->rate;
+	}
 	m->gain_used = m->gain_min = m->gain_max = m->bandwidth_used = NAN;
 	if (sdr_get_front_end(tx, &f) == 0) {
 		m->live = 1;

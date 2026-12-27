@@ -107,8 +107,12 @@ int sdr_set_rx_band_filter(void *inst, double pass_hz, double stop_hz);
 void calibrate_bias(void);
 void clear_bias(void);
 int sdr_get_samplerate(void *inst);
+/* With an SDR backend a request to it, for the only channel of the program; it waits for the answer */
 int sdr_set_rx_frequency(double frequency);
-/* The frequencies that it takes, for an IQ file the part of its band; a device is asked when it is tuned: 0 to infinity */
+/* Why the SDR backend has refused the last one, empty: no backend, or it was granted */
+const char *sdr_rx_frequency_refused(void);
+/* The frequencies that it takes, for an IQ file and a backend that keeps its device where it is the part of the band; a
+ * device is asked when it is tuned: 0 to infinity */
 void sdr_rx_frequency_limits(double *lowest, double *highest);
 /* RX after sdr_set_rx_frequency(): drop what the ring holds and receives
  * until settle_sec after the retune returned, then what it holds at that

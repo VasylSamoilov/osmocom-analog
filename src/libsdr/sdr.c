@@ -976,6 +976,8 @@ void sdr_set_rx_uncertainty(void *inst, double ppm)
 	}
 }
 
+static sdr_t *client_sdr;	/* the instance on an SDR backend */
+
 static int sdr_open_backend(sdr_t *sdr, double *tx_frequency, double *rx_frequency, int *am, int channels, double paging_frequency, int samplerate, int buffer_size, double bandwidth, double max_deviation, double max_modulation, double modulation_index)
 {
 	double tx_f[SDR_ENGINE_MAX_CHAN], rx_f[SDR_ENGINE_MAX_CHAN];
@@ -1006,6 +1008,7 @@ static int sdr_open_backend(sdr_t *sdr, double *tx_frequency, double *rx_frequen
 		return rc;
 	}
 	sdr->use_client = 1;
+	client_sdr = sdr;
 	sdr->use_engine = 1;
 	sdr->port = &sdr->client.port;
 	sdr->eng_ring_target = sdr->port->tx_target;
@@ -2198,6 +2201,13 @@ void clear_bias(void)
 
 /* Set RX frequency on the active SDR backend */
 static double rx_retune_done;	/* when the last RX retune returned (get_time()) */
+static char client_refused[200];
+#define CLIENT_TUNE_MS	1000	/* longer than a device needs for another band */
+
+const char *sdr_rx_frequency_refused(void)
+{
+	return client_refused;
+}
 
 void sdr_rx_frequency_limits(double *lowest, double *highest)
 {
@@ -2206,6 +2216,16 @@ void sdr_rx_frequency_limits(double *lowest, double *highest)
 
 	*lowest = 0.0;
 	*highest = INFINITY;
+	if (client_sdr) {
+		sdr_front_msg_t m;
+
+		if (sdr_client_front(&client_sdr->client, 0, &m) < 0 || !m.magic || (m.live && !m.shared))
+			return;
+		half = m.usable / 2.0 - CHANNELIZER_PASS * client_sdr->samplerate;
+		*lowest = m.centre - half;
+		*highest = m.centre + half;
+		return;
+	}
 	if (rx_driver != 8 || !sdr)
 		return;
 	half = sdr_file_rx_rate() / 2.0 - CHANNELIZER_PASS * sdr->samplerate;
@@ -2217,6 +2237,17 @@ int sdr_set_rx_frequency(double freq)
 {
 	int rc = -ENODEV;
 
+	if (client_sdr) {
+		client_refused[0] = '\0';
+		if (client_sdr->client.port.n_rx != 1) {
+			snprintf(client_refused, sizeof(client_refused), "only a program with one receive channel can be tuned");
+			return -ENOTSUP;
+		}
+		rc = sdr_client_tune_rx(&client_sdr->client, 0, freq, CLIENT_TUNE_MS, client_refused, sizeof(client_refused));
+		if (rc < 0)
+			LOGP(DSDR, LOGL_NOTICE, "RX %.6f MHz: %s\n", freq / 1e6, client_refused);
+		return rc;
+	}
 	/* an IQ file: its centre stays, the band moves to its new offset in the file */
 	if (rx_driver == 8) {
 		sdr_t *sdr = file_sdr;
@@ -3708,6 +3739,7 @@ void sdr_close(void *inst)
 	if (tx_driver == 8)
 		sdr_file_tx_close();
 	file_sdr = NULL;
+	client_sdr = NULL;
 
 	tx_driver = 0;
 	rx_driver = 0;

@@ -118,6 +118,11 @@ typedef struct sdr_group {
 	/* adoption by the device threads */
 	volatile int	rx_on, tx_on;		/* adopted by the RX / TX thread */
 	volatile int	leaving;		/* remove requested */
+	/* new receive channels (sdr_engine_group_tune_rx()) for the RX thread, which gives the old ones back in their place */
+	volatile int	rx_tune;		/* 1: they wait, 2: taken */
+	pfb_chan_t	*rx_next;
+	channelizer_t	*crx_next;
+	int		rx_next_row;		/* the first row of the ring that is made by them */
 	/* air time (backend): a TX channel watched (set by the backend) gets
 	 * tx_seen set by the TX thread when a block of it is not silent; the
 	 * backend takes it back to 0. Unwatched: no check at all. */
@@ -191,6 +196,10 @@ sdr_group_t *sdr_engine_group_add_mem(sdr_engine_t *e, int dsp_rate, int n_rx, c
  * if none. */
 sdr_group_t *sdr_engine_group_add_shared(sdr_engine_t *e, int dsp_rate, int n_rx, const double *rx_offset, int ring_ms);
 int sdr_engine_group_shared_rate(const sdr_group_t *g);
+/* Move the receive channels of a group while it runs, each to its new offset (Hz from the SDR centre); the caller's
+ * thread, it takes the filter design time and at most 2 s. row: the first row in the group's ring from the new
+ * offsets. 0, or -errno with the reason in sdr_engine_error(): the channels are where they were */
+int sdr_engine_group_tune_rx(sdr_engine_t *e, sdr_group_t *g, const double *offset, int *row);
 /* ring rows for a ring of ring_ms, bytes of a view */
 int sdr_engine_rows(int dsp_rate, int ring_ms);
 size_t sdr_view_size(int n_rx, int n_tx, int rows);

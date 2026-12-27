@@ -183,9 +183,10 @@ static int front_recv(sdr_client_t *c, sdr_front_msg_t *answer)
 	u.front.antenna_used[sizeof(u.front.antenna_used) - 1] = '\0';
 	u.front.antennas[sizeof(u.front.antennas) - 1] = '\0';
 	u.front.text[sizeof(u.front.text) - 1] = '\0';
-	if (u.front.type == SDR_FRONT_STATE)
+	if (u.front.type == SDR_FRONT_STATE) {
 		c->front[!!u.front.tx] = u.front;
-	else if (u.front.type == SDR_FRONT_ANSWER && answer)
+		*(u.front.tx ? &c->tx_centre : &c->rx_centre) = u.front.centre;
+	} else if (u.front.type == SDR_FRONT_ANSWER && answer)
 		*answer = u.front;
 	return 1;
 }
@@ -200,9 +201,10 @@ int sdr_client_front(sdr_client_t *c, int tx, sdr_front_msg_t *state)
 	return rc;
 }
 
-int sdr_client_set_front(sdr_client_t *c, const sdr_front_msg_t *request, int timeout_ms, char *why, size_t len)
+/* A request and its answer; 0 or -errno with the reason in why */
+static int front_ask(sdr_client_t *c, const sdr_front_msg_t *request, sdr_front_msg_t *answer, int timeout_ms, char *why, size_t len)
 {
-	sdr_front_msg_t m = *request, answer = { 0 };
+	sdr_front_msg_t m = *request;
 	struct pollfd p = { c->sock, POLLIN, 0 };
 	struct timespec t0, t;
 	int rc, left;
@@ -226,10 +228,10 @@ int sdr_client_set_front(sdr_client_t *c, const sdr_front_msg_t *request, int ti
 		}
 		if (poll(&p, 1, left) < 0 && errno != EINTR)
 			return -errno;
-		while ((rc = front_recv(c, &answer)) > 0) {
-			if (answer.type == SDR_FRONT_ANSWER && answer.id == m.id) {
-				snprintf(why, len, "%s", answer.text);
-				return answer.rc;
+		while ((rc = front_recv(c, answer)) > 0) {
+			if (answer->type == SDR_FRONT_ANSWER && answer->id == m.id) {
+				snprintf(why, len, "%s", answer->text);
+				return answer->rc;
 			}
 		}
 		if (rc < 0) {
@@ -237,6 +239,25 @@ int sdr_client_set_front(sdr_client_t *c, const sdr_front_msg_t *request, int ti
 			return rc;
 		}
 	}
+}
+
+int sdr_client_set_front(sdr_client_t *c, const sdr_front_msg_t *request, int timeout_ms, char *why, size_t len)
+{
+	sdr_front_msg_t answer = { 0 };
+
+	return front_ask(c, request, &answer, timeout_ms, why, len);
+}
+
+int sdr_client_tune_rx(sdr_client_t *c, int channel, double freq, int timeout_ms, char *why, size_t len)
+{
+	const sdr_front_msg_t request = { .what = SDR_FRONT_FREQ, .channel = channel, .freq = freq };
+	sdr_front_msg_t answer = { 0 };
+	int rc = front_ask(c, &request, &answer, timeout_ms, why, len);
+
+	/* the rows before are from the old frequency */
+	if (rc == 0 && answer.row >= 0 && answer.row < c->port.rx.rows)
+		__atomic_store_n(&c->port.rx.ctl->out, answer.row, __ATOMIC_RELEASE);
+	return rc;
 }
 
 /*

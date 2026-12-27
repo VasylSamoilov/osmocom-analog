@@ -7,3 +7,6 @@ void clients_control_start(struct sdr_backend *backend, const char *socket);
 /* Follow the programs and frequencies that come and go; from the main loop */
 void clients_control_poll(void);
 void clients_control_stop(void);
+/* Whether a program gets another frequency when it asks for it, also the setting client.tune; from "yes" or "no", 0 or -EINVAL */
+int clients_set_tune(const char *text);
+int clients_tune(void);

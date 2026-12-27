@@ -83,6 +83,55 @@ static void client_get_status(void *obj, void *status)
  * client
  */
 
+typedef struct programs_cfg {
+	int	tune;
+} programs_cfg_t;
+
+static programs_cfg_t programs_cfg = { .tune = 1 };
+
+static const setting_t programs_settings[] = {
+	{ .name = "tune", .type = SETTING_BOOL, .offset = offsetof(programs_cfg_t, tune), .def = 1, .range = SETTING_REFUSE, .apply = SETTING_LIVE,
+	  .help = "a program gets another frequency when it asks for it; the device itself moves only for the only program on it" },
+	{ .name = NULL }
+};
+
+static const char *choose_tune(const void *cfg, char *value, size_t len)
+{
+	const programs_cfg_t *c = cfg;
+
+	snprintf(value, len, "%s", c->tune ? "yes" : "no");
+	return "client-tune";
+}
+
+static const control_option_t programs_options[] = {
+	{ .setting = "tune", .choose = choose_tune },
+	{ .setting = NULL }
+};
+
+static void programs_get_cfg(void __attribute__((unused)) *obj, void *cfg)
+{
+	*(programs_cfg_t *)cfg = programs_cfg;
+}
+
+static int programs_apply(void __attribute__((unused)) *obj, const void *cfg, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	programs_cfg = *(const programs_cfg_t *)cfg;
+	return 0;
+}
+
+int clients_set_tune(const char *text)
+{
+	if (strcmp(text, "yes") && strcmp(text, "no"))
+		return -EINVAL;
+	programs_cfg.tune = !strcmp(text, "yes");
+	return 0;
+}
+
+int clients_tune(void)
+{
+	return programs_cfg.tune;
+}
+
 typedef struct programs_status {
 	int	now;
 	char	socket[108];
@@ -107,6 +156,8 @@ static void programs_get_status(void __attribute__((unused)) *obj, void *status)
 
 static const control_component_t programs = {
 	.path = "client", .help = "the programs on this backend, each below it",
+	.settings = programs_settings, .cfg_size = sizeof(programs_cfg_t), .get_cfg = programs_get_cfg, .apply = programs_apply,
+	.options = programs_options,
 	.status = programs_fields, .status_size = sizeof(programs_status_t), .get_status = programs_get_status,
 };
 

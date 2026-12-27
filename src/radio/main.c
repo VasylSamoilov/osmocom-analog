@@ -414,8 +414,8 @@ static int station_tunable(const radio_t *radio, char *why, size_t len)
 		snprintf(why, len, "the input is a multiplex file");
 		return -ENODEV;
 	}
-	if (sdr_config->backend) {
-		snprintf(why, len, "the SDR backend's channels are where they were registered");
+	if (sdr_config->backend && stations[0].tx) {
+		snprintf(why, len, "on the SDR backend a transmit channel stays where it was registered");
 		return -ENOTSUP;
 	}
 	return 0;
@@ -437,7 +437,7 @@ static int station_tune(radio_t *radio, double freq_hz, char *why, size_t len)
 			station_tune_rx(s, before);
 	}
 	if (rc < 0)
-		snprintf(why, len, "the SDR cannot be tuned there while it runs");
+		snprintf(why, len, "%s", sdr_rx_frequency_refused()[0] ? sdr_rx_frequency_refused() : "the SDR cannot be tuned there while it runs");
 	return rc;
 }
 
@@ -512,6 +512,14 @@ static int station_search_begin(radio_t *radio, const station_search_t *search, 
 	if (!radio->rx_cnr.on) {
 		snprintf(why, len, "the reception is too narrow to measure a broadcast station");
 		return -ENOTSUP;
+	}
+	/* does the SDR backend let this program tune at all */
+	if (sdr_config->backend) {
+		rc = device_tune(0, s->frequency);
+		if (rc < 0) {
+			snprintf(why, len, "%s", sdr_rx_frequency_refused());
+			return rc;
+		}
 	}
 	from = station_search.on ? station_search.from : s->frequency;
 	sdr_rx_frequency_limits(&first, &last);

@@ -442,6 +442,23 @@ Gain, analog bandwidth, antenna and ppm belong to the backend's device (protocol
 - It is granted only if no other process has channels on the backend; several registrations of one process
   count as one program. Otherwise the answer is `EBUSY` with the names of the others.
 
+### Frequency requests
+
+A program may ask for another frequency of one of its receive channels while it runs (protocol 4,
+`sdr_client_tune_rx()`; `sdr_set_rx_frequency()` uses it for a program with one receive channel). The backend
+decides:
+
+- `client.tune` off (`--client-tune no`): every request is refused with `EPERM`. It is on by default.
+- Within the usable part of the band only the channels of this program are made anew; the device and the other
+  programs are not touched. The device thread takes the new filters between two blocks.
+- Beyond it the device is tuned, only if no other process has channels on it (`EBUSY` with their names) and it is not
+  an IQ file (`ERANGE` with the band). A single channel is put beside the middle of the band, where the DC of the
+  receiver is.
+
+The answer has the first row of the program's ring from the new frequency; the rows before are dropped. The filters
+begin with silence, so a strong signal near the new channel is heard for less than 0.5 ms at its start. A transmit
+channel stays where it was registered.
+
 ## Steps
 
 1. TX and RX banks into libchannels (then libchannelizer) with tests in `test_channelizer`
