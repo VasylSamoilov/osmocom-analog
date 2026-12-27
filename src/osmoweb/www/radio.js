@@ -232,8 +232,8 @@ function tuner(name, path) {
 		node: el('div', { class: 'row' }, labelled('Tune to (MHz)', input),
 			el('button', { onclick: () => move(-1), title: 'One step down' }, '\u2212'), el('button', { onclick: () => move(1), title: 'One step up' }, '+'),
 			labelled('Step', step), answer),
-		/* The multiple of the step that is nearest to a frequency */
-		pick: hz => tune(Math.round(hz / Number(step.value)) * Number(step.value)),
+		/* The nearest multiple of the step, of 100 kHz at most: stations are on odd ones of these too */
+		pick: hz => { const grid = Math.min(100000, Number(step.value)); tune(Math.round(hz / grid) * grid); },
 		update: () => {
 			const now = wanted == null ? freq() : wanted;
 			if (!edited && now != null && input.value !== String(now / 1e6)) input.value = now / 1e6;
@@ -274,7 +274,7 @@ function receivedStation(name, path) {
 	const player = Players.of(name, path);
 	const tuning = tuner(name, path);
 	const spectrum = spectrumView(tuning.pick, () => v('receiver.freq'));
-	const band = el('details', { open: true }, el('summary', {}, 'Spectrum, a click tunes to the nearest step'), spectrum.node);
+	const band = el('details', { open: true }, el('summary', {}, 'Spectrum, a click tunes'), spectrum.node);
 	/* the only station, on a receiver of this program that gives a spectrum */
 	const tunable = () => { const p = App.programs[name]; return !!p && !!metaOf(p, 'sdr/rx', 'streams', 'spectrum') && componentsOf(p, /^sdr\/rx\/ch\d+$/).length === 1; };
 	const settings = componentPanel(name, path + '/receiver', ['stereo', 'mono', 'soft_mute', 'afc', 'deemphasis', 'blend_stereo', 'blend_mono', 'blend_hf_mono']);
