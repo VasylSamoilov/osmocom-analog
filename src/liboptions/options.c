@@ -167,7 +167,7 @@ static const char *line_scope(const char *line, const char *end, int *scope)
 static int config_file_path(int argc, char *argv[], const char *_config_file, char *config, int size)
 {
 	static const char *home;
-	int len;
+	int len, i;
 
 	/* select for alternative config file */
 	if (argc > 2 && !strcmp(argv[1], "--config"))
@@ -175,11 +175,12 @@ static int config_file_path(int argc, char *argv[], const char *_config_file, ch
 	else
 		selected_config_file = _config_file;
 
-	/* select for alternative config file */
-	if (argc > 1 && !strcmp(argv[1], "--no-config")) {
-		selected_config_file = NULL;
-		config_path[0] = '\0';
-		return 0;
+	for (i = 1; i < argc; i++) {
+		if (!strcmp(argv[i], "--no-config")) {
+			selected_config_file = NULL;
+			config_path[0] = '\0';
+			return 0;
+		}
 	}
 
 	/* add home directory */

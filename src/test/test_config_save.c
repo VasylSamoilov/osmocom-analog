@@ -559,6 +559,14 @@ int main(void)
 
 		options_config_file(2, argv, "", handle_options);
 		check(strstr(ask(SAVE), "--no-config") != NULL && file_is("keying 1\n"), "refused with --no-config");
+		check(start("--rx-gain", "13") > 0 && radio.keying == 1, "the file is read again");
+		radio.keying = 0;
+		{
+			char *behind[] = { "test", "--rx-gain", "14", "--no-config", NULL };
+
+			options_config_file(4, behind, "", handle_options);
+			check(radio.keying == 0 && !options_file(), "--no-config behind another option");
+		}
 	}
 
 	control_stop();
