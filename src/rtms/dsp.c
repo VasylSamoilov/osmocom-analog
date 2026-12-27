@@ -244,7 +244,7 @@ int dsp_init_sender(rtms_dsp_t *dsp, sender_t *sender, double samplerate, bool p
 	 * RX = remove received supervisory signal
 	 */
 	iir_highpass_init(&dsp->sub_tx_hp, SUB_CUTOFF_H, samplerate, 2);
-	iir_highpass_init(&dsp->sub_rx_hp, SUB_CUTOFF_H, samplerate, 2);
+	iir_butterworth_highpass_init(dsp->sub_rx_hp, SUB_CUTOFF_H, samplerate, SUB_RX_ORDER);
 
 	/* init scrambler for shrinked audio */
 	scrambler_setup(&dsp->scrambler_tx, SCRAMBLER_HZ, samplerate);
@@ -722,7 +722,7 @@ void sender_receive(sender_t *sender, sample_t *samples, int length, double __at
 		int count;
 
 		/* remove sub tone, this also removes DC */
-		iir_process(&dsp->sub_rx_hp, samples, length);
+		iir_butterworth_process(dsp->sub_rx_hp, SUB_RX_ORDER, samples, length);
 		/* do de-emphasis, if we do not unscramble */
 		if (dsp->de_emphasis && !dsp->scrambler)
 			de_emphasis(&dsp->estate, samples, length);

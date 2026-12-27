@@ -17,6 +17,8 @@ struct dsp_mf_codes {
 	bool		is_alias;
 };
 
+#define SUB_RX_ORDER	8	/* of the high-pass that removes the sub tone: 60 dB at 104 Hz */
+
 typedef struct rtms_dsp {
 	sender_t	*sender;
 	double		samplerate;
@@ -65,7 +67,7 @@ typedef struct rtms_dsp {
 	mf_demod_t	*sub_demod;
 	double		sub_ms_interval;	/* milli second counter */
 	iir_filter_t	sub_tx_hp;		/* filters away the sub tone */
-	iir_filter_t	sub_rx_hp;		/* filters away the sub tone */
+	iir_filter_t	sub_rx_hp[SUB_RX_ORDER / 2];	/* filters away the sub tone */
 	double		sub_min_deviation_sq;	/* minimum deviation to detect tone */
 	double		sub_high_th_deviation_sq;/* threshold for high tone */
 	double		sub_twist_ampl_sq;	/* twist between two tones for noise detection */
