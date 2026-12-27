@@ -46,7 +46,7 @@
 #define SUB_TONE_TWIST_DB	6.0	/* dB. If there is a second SUB tone below this twist, ignore it */
 #define SUB_SHAPE_FREQ		50	/* Hz */
 #define MAX_DISPLAY		(MAX_DEVIATION / SPEECH_DEVIATION) /* MAX_DEVIATION */
-#define	CUT_OFF_EMPHASIS_RTMS	300.0	/* Hz, assumed: the time constant of the network is not known */
+#define	CUT_OFF_EMPHASIS_RTMS	90.0	/* Hz, corner of the emphasis in the phones */
 #define SUB_CUTOFF_H		250.0   /* filter to remove spectrum for adding sub tone */
 #define SCRAMBLER_HZ		3719.0	/* carrier frequency of scrambler */
 
@@ -250,7 +250,7 @@ int dsp_init_sender(rtms_dsp_t *dsp, sender_t *sender, double samplerate, bool p
 	scrambler_setup(&dsp->scrambler_tx, SCRAMBLER_HZ, samplerate);
 	scrambler_setup(&dsp->scrambler_rx, SCRAMBLER_HZ, samplerate);
 
-	/* we don't know anything about frequency response, so we use NMT defaults */
+	/* 6 dB per octave within 300 - 3400 Hz */
 	rc = init_emphasis(&dsp->estate, samplerate, CUT_OFF_EMPHASIS_RTMS, CUT_OFF_HIGHPASS_DEFAULT, CUT_OFF_LOWPASS_DEFAULT);
 	if (rc < 0)
 		goto error;

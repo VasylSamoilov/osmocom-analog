@@ -317,7 +317,8 @@ static void test_booking_in(void)
 	phone_hangup();
 }
 
-/* audio of 1 kHz at speech level from the network for this time */
+/* audio at speech level from the network for this time */
+static double network_hz = 1000.0;	/* a multiple of 50 */
 static void network_audio(int callref, int ms)
 {
 	static uint16_t sequence;
@@ -327,7 +328,7 @@ static void network_audio(int callref, int ms)
 
 	for (; ms > 0; ms -= 20) {
 		for (i = 0; i < 160; i++)
-			spl[i] = 3277.0 * sin(2.0 * M_PI * 1000.0 * i / 8000.0);
+			spl[i] = 3277.0 * sin(2.0 * M_PI * network_hz * i / 8000.0);
 		call_down_audio(NULL, NULL, callref, sequence++, 0, timestamp, 1, (uint8_t *)spl, sizeof(spl));
 		timestamp += 160;
 		run(20);
@@ -343,6 +344,44 @@ static void up_reset(void)
 static double up_hz(void)
 {
 	return up_zero * 8000.0 / 2.0 / up_samples;
+}
+
+/* level of a phone with 6 dB per octave above 90 Hz, relative to its level at 1 kHz (dB) */
+static double phone_emphasis(double hz)
+{
+	return 10.0 * log10((hz * hz + 90.0 * 90.0) / (1000.0 * 1000.0 + 90.0 * 90.0));
+}
+
+/* speech keeps its level at 400 Hz when both sides use emphasis; the filter for the sub tone takes a part of it */
+static void test_emphasis(int callref)
+{
+	double level[2], hz[2] = { 1000.0, 400.0 }, filter = -10.0 * log10(1.0 + pow(250.0 / 400.0, 4)), error;
+	int i;
+
+	conv->dsp.pre_emphasis = conv->dsp.de_emphasis = 1;
+	for (i = 0; i < 2; i++) {
+		tx_audio_hz = hz[i];
+		tx_audio_level = 0.5 * pow(10.0, phone_emphasis(hz[i]) / 20.0);
+		run(300);
+		up_reset();
+		run(500);
+		level[i] = 10.0 * log10(up_power / up_samples);
+	}
+	/* the expander doubles each difference of level */
+	error = level[1] - level[0] - 2.0 * filter;
+	printf("emphasis from the phone %.2f dB\n", error);
+	check(fabs(error) < 0.7, "emphasis from the phone");
+	tx_audio_level = 0;
+	for (i = 0; i < 2; i++) {
+		network_hz = down_hz = hz[i];
+		network_audio(callref, 500);
+		level[i] = 20.0 * log10(down_level);
+	}
+	error = level[1] - level[0] - filter - phone_emphasis(400.0);
+	printf("emphasis to the phone %.2f dB\n", error);
+	check(fabs(error) < 0.7, "emphasis to the phone");
+	network_hz = 1000.0;
+	conv->dsp.pre_emphasis = conv->dsp.de_emphasis = 0;
 }
 
 static void test_call_from_phone(void)
@@ -386,6 +425,7 @@ static void test_call_from_phone(void)
 	network_audio(callref, 500);
 	check(down_level > 0.3, "speech to the phone is clear again");
 	check(fabs(sub_power - SUB_LOW) < 0.03, "the sub tone has its low level");
+	test_emphasis(callref);
 
 	/* metering: a pulse each 2 seconds (option) */
 	call_down_answer(callref, &no_metering);
