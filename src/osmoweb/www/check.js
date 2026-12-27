@@ -1,8 +1,9 @@
 /* Page 2, Check: what a radio measures, its spectrum, the calibration */
 'use strict';
 
-/* The spectrum of a receiver on a canvas: levels in dBFS over the band */
-function spectrumView() {
+/* The spectrum of a receiver on a canvas: levels in dBFS over the band. With onpick a click gives it
+ * the frequency (Hz) there; tuned gives the frequency that is marked, or null. */
+function spectrumView(onpick, tuned) {
 	const canvas = el('canvas', { class: 'spectrum' });
 	const note = el('p', { class: 'help' });
 	let handle = null, held = '', last = null, centre = null, rate = null;
@@ -29,6 +30,12 @@ function spectrumView() {
 			c.fillText(mhz(centre - rate / 2), 4, h - 4);
 			c.fillText(mhz(centre), w / 2 - 30, h - 4);
 			c.fillText(mhz(centre + rate / 2), w - 90, h - 4);
+		}
+		const mark = tuned ? tuned() : null;
+		if (mark != null && centre != null && rate) {
+			const x = w * ((mark - centre) / rate + 0.5);
+			c.strokeStyle = style.getPropertyValue('--good');
+			c.beginPath(); c.moveTo(x, 0); c.lineTo(x, h); c.stroke();
 		}
 		if (!last) return;
 		c.strokeStyle = style.getPropertyValue('--accent');
@@ -62,6 +69,11 @@ function spectrumView() {
 		draw();
 	}
 
+	if (onpick) {
+		canvas.classList.add('pick');
+		canvas.title = 'Click a station to tune to it';
+		canvas.addEventListener('click', e => { if (held && centre != null && rate) onpick(centre + (e.offsetX / canvas.clientWidth - 0.5) * rate); });
+	}
 	return { node: el('div', {}, canvas, note), hold: hold, drop: () => hold('') };
 }
 
