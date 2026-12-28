@@ -141,7 +141,7 @@ int main(void)
 		got = ask("{\"op\":\"hello\"}");
 		check(strstr(got, "{\"event\":\"added\",\"addr\":\"net/subscribers/5550004\",") == got
 		   && strstr(got, "\"values\":{\"number\":\"5550004\",\"state\":\"registered\",\"how\":\"attach\",\"ids\":{\"esn\":\"1\"},\"channel\":\"25\",")
-		   && strstr(got, "\"count\":1,\"heard\":true,\"call\":0}}\n{\"ok\":true"), "a new phone: one added with all its values");
+		   && strstr(got, "\"count\":1,\"heard\":true,\"call\":0,\"name\":\"\",\"note\":\"\"}}\n{\"ok\":true"), "a new phone: one added with all its values");
 		subscriber_heard("5550004", SUBSCRIBER_SEEN, "call", NULL, "26");
 		got = ask("{\"op\":\"hello\"}");
 		check(strstr(got, "{\"event\":\"changed\",\"addr\":\"net/subscribers/5550004.how\",") == got && strstr(got, "\"value\":\"call\"}")
@@ -155,10 +155,28 @@ int main(void)
 		ask("{\"op\":\"unsubscribe\",\"addr\":\"net/subscribers\"}");
 	}
 
+	/* a name and the longest note, each character of it takes the most room in the file */
+	{
+		char request[4000], note[4000] = "", expected[4000];
+		int i;
+
+		for (i = 0; i < 511; i++)
+			strcat(note, "\\u0001");
+		snprintf(request, sizeof(request), "{\"op\":\"do\",\"addr\":\"net/subscribers/5550001.describe\",\"args\":{\"name\":\"Car \\\"1\\\"\",\"note\":\"%s\"}}", note);
+		check(strstr(ask(request), "\"ok\":true") && is("/5550001.name", "\"Car \\\"1\\\"\""), "a phone gets a name and a note");
+		snprintf(expected, sizeof(expected), "\"value\":\"%s\"}", note);
+		check(strstr(ask("{\"op\":\"get\",\"addr\":\"net/subscribers/5550001.note\"}"), expected) != NULL, "the whole note");
+		strcat(note, "x");
+		snprintf(request, sizeof(request), "{\"op\":\"do\",\"addr\":\"net/subscribers/5550001.describe\",\"args\":{\"note\":\"%s\"}}", note);
+		check(strstr(ask(request), "\"ok\":false") && is("/5550001.name", "\"Car \\\"1\\\"\""), "one that is too long is refused and changes nothing");
+
 	/* a restart */
 	subscribers_close();
 	check(stat(FILE_NAME, &st) == 0 && (st.st_mode & 0777) == 0600, "the file is only for its owner");
 	check(subscribers_open("net", FILE_NAME) == 0 && is(".known", "3"), "read again");
+		check(is("/5550001.name", "\"Car \\\"1\\\"\"") && strstr(ask("{\"op\":\"get\",\"addr\":\"net/subscribers/5550001.note\"}"), expected), "with its name and note");
+		check(strstr(ask("{\"op\":\"do\",\"addr\":\"net/subscribers/5550001.describe\"}"), "\"ok\":true") && is("/5550001.name", "\"\"") && is("/5550001.note", "\"\""), "both are emptied");
+	}
 	{
 		char text[4000] = "";
 		const char *got;

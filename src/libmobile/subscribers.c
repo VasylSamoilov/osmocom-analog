@@ -33,6 +33,7 @@ typedef struct info {
 	unsigned long	count;		/* how often heard */
 	int		heard;		/* since the program has started */
 	int		call;		/* 0: none */
+	char		name[64], note[512];	/* given with the action describe */
 } info_t;
 
 typedef struct subscriber {
@@ -82,6 +83,8 @@ static const control_field_t subscriber_fields[] = {
 	INFO(count, CONTROL_ULONG, "how often it was heard"),
 	INFO(heard, CONTROL_BOOL, "heard since the program has started; no: known from the file"),
 	INFO(call, CONTROL_INT, "number of its call, 0: none"),
+	INFO(name, CONTROL_STRING, "given with describe"),
+	INFO(note, CONTROL_STRING, "given with describe"),
 	{ .name = NULL }
 };
 
@@ -155,7 +158,32 @@ static int run_forget_all(void __attribute__((unused)) *obj, const void __attrib
 	return 0;
 }
 
+typedef struct describe_args {
+	char	name[sizeof(((info_t *)0)->name)], note[sizeof(((info_t *)0)->note)];
+} describe_args_t;
+
+static const setting_t describe_args[] = {
+	{ .name = "name", .type = SETTING_STRING, .offset = offsetof(describe_args_t, name), .max = sizeof(((describe_args_t *)0)->name), .range = SETTING_REFUSE,
+	  .help = "who or what it is; without it the name is empty" },
+	{ .name = "note", .type = SETTING_STRING, .offset = offsetof(describe_args_t, note), .max = sizeof(((describe_args_t *)0)->note), .range = SETTING_REFUSE,
+	  .help = "any text; without it the note is empty" },
+	{ .name = NULL }
+};
+
+static int run_describe(void *obj, const void *args, json_out_t __attribute__((unused)) *result, char __attribute__((unused)) *why, size_t __attribute__((unused)) len)
+{
+	const describe_args_t *a = args;
+	subscriber_t *s = obj;
+
+	strcpy(s->info.name, a->name);
+	strcpy(s->info.note, a->note);
+	set_changed();
+	control_changed(&s->c);
+	return 0;
+}
+
 static const control_action_t subscriber_actions[] = {
+	{ .name = "describe", .help = "its name and a note, kept with it in the file", .args = describe_args, .args_size = sizeof(describe_args_t), .run = run_describe },
 	{ .name = "forget", .help = "take it from the list and from the file", .run = run_forget },
 	{ .name = NULL }
 };
@@ -351,6 +379,8 @@ static int save(void)
 		json_integer(&out, "first", (long long)s->info.first);
 		json_integer(&out, "last", (long long)s->info.last);
 		json_integer(&out, "count", s->info.count);
+		json_string(&out, "name", s->info.name);
+		json_string(&out, "note", s->info.note);
 		json_close(&out, '}');
 		json_newline(&out);
 	}
@@ -395,7 +425,7 @@ static double get_number(const json_node_t *line, const char *key)
 static int load(void)
 {
 	json_node_t nodes[16];
-	char line[1024];
+	char line[8192];
 	const char *number, *state;
 	subscriber_t *s;
 	int n, i, rc = 0;
@@ -431,6 +461,8 @@ static int load(void)
 		copy_text(nodes, "how", s->info.how, sizeof(s->info.how));
 		copy_text(nodes, "ids", s->info.ids, sizeof(s->info.ids));
 		copy_text(nodes, "channel", s->info.channel, sizeof(s->info.channel));
+		copy_text(nodes, "name", s->info.name, sizeof(s->info.name));
+		copy_text(nodes, "note", s->info.note, sizeof(s->info.note));
 		s->info.first = get_number(nodes, "first");
 		s->info.last = get_number(nodes, "last");
 		s->info.count = (unsigned long)get_number(nodes, "count");
