@@ -251,6 +251,7 @@ function tuner(name, path) {
 		const mhzTyped = Number(input.value.trim().replace(',', '.'));
 		if (mhzTyped > 0) { tune(Math.round(mhzTyped * 1e6)); return; }
 		edited = false;
+		if (freq() != null) input.value = freq() / 1e6;
 		showAnswer(answer, { ok: false, reason: 'Give a frequency in MHz.' });
 	});
 	return {
