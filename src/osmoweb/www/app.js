@@ -58,9 +58,9 @@ function mhz(hz) {
 	return (Number(hz) / 1e6).toFixed(6).replace(/\.?0+$/, '') + ' MHz';
 }
 
-/* Text of a program's output without the colour sequences of a terminal */
+/* Text of a program's output without the control sequences of a terminal: colours, cursor, scroll region */
 function plain(text) {
-	return text.replace(/\x1b\[[0-9;]*m/g, '');
+	return text.replace(/\x1b(?:\[[0-?]*[ -\/]*[@-~]|[0-9=>])/g, '');
 }
 
 function send(name, object) {
@@ -184,7 +184,7 @@ function takeBridge(m) {
 			request(BRIDGE, { op: 'output', child: c.child }).then(a => { if (a.ok) App.outputs[c.child] = plain(a.text); });
 		}
 	} else if (m.event === 'output') {
-		const text = (App.outputs[m.child] || '') + plain(m.text);
+		const text = plain((App.outputs[m.child] || '') + m.text);
 		App.outputs[m.child] = text.length > 60000 ? text.slice(-40000) : text;
 	} else if (m.event === 'disconnected') {
 		delete App.programs[m.program];
