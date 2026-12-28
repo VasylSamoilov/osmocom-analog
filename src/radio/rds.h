@@ -864,9 +864,42 @@ static inline const char *rds_paging_rpc_desc(uint8_t rpc, char *buf, int buflen
  * Subsequent group, block 3: Y14 = second group, Y13-Y12 = group
  *   sequence identifier, Y11-Y0 and block 4 = optional content (7.6.2).
  *
- * The decoder delivers a message of several groups twice: at its first
- * group, and at its end with the optional content applied.
+ * The decoder delivers each new message once, when its last group has
+ * arrived or when it is clear that the rest is lost (complete = 0).
+ * Repetitions are not delivered.
  * ============================================================ */
+
+/* labels of the optional content, 4 bits each (ISO 14819-1 5.5.1) */
+enum rds_tmc_label {
+	RDS_TMC_DURATION = 0,
+	RDS_TMC_CONTROL,
+	RDS_TMC_LENGTH,
+	RDS_TMC_SPEED_LIMIT,
+	RDS_TMC_QUANTIFIER_5,		/* of 5 bits */
+	RDS_TMC_QUANTIFIER_8,		/* of 8 bits */
+	RDS_TMC_SUPPLEMENTARY,
+	RDS_TMC_START_TIME,
+	RDS_TMC_STOP_TIME,
+	RDS_TMC_EVENT,
+	RDS_TMC_DIVERSION,
+	RDS_TMC_DESTINATION,
+	RDS_TMC_PRECISE_LOCATION,
+	RDS_TMC_CROSS_LINKAGE,
+	RDS_TMC_SEPARATOR,
+	RDS_TMC_OTHER,			/* its value is a sub-label: 1 and 2 are telephone services */
+};
+
+typedef struct {
+	uint8_t  label;      /* enum rds_tmc_label */
+	uint16_t value;      /* the data field as received */
+} rds_tmc_item_t;
+
+/* four groups with 28 bits of optional content hold no more labels of 4 bits */
+#define RDS_TMC_ITEMS_MAX	28
+
+/* the event that cancels other messages (ISO 14819-1 6.5.5) */
+#define RDS_TMC_EVENT_NULL	2047
+
 typedef struct {
 	int      t;          /* 0=user message, 1=tuning info */
 	int      f;          /* 0=message of several groups, 1=message of one group */
@@ -876,7 +909,50 @@ typedef struct {
 	uint8_t  extent;     /* steps to adjacent locations also affected (0-7; up to 31 with control codes) */
 	uint16_t event;      /* 11-bit ISO 14819-2 event code */
 	uint16_t location;   /* 16-bit ISO 14819-3 location code */
+	/* received messages only */
+	int      complete;   /* 0=the last groups are missing, items has what arrived whole */
+	int      encrypted;  /* 1=the service encrypts its location codes, also those in items (ISO 14819-6) */
+	int      foreign;    /* 1=the locations are of another table than that of the service (6.7.2) */
+	uint8_t  table;      /* location table number, 0=not known */
+	uint8_t  country;    /* country code of that table, 0=not told: that of the PI code */
+	int      item_count;
+	rds_tmc_item_t items[RDS_TMC_ITEMS_MAX]; /* optional content in the order of transmission */
+	char     telephone[96]; /* the telephone service after RDS_TMC_OTHER, "" without one */
 } rds_tmc_msg_t;
+
+/* What a station tells about its traffic message service; -1: not told */
+typedef struct {
+	int  table;            /* location table number, of an encrypted service the one before encryption */
+	int  country;          /* country code of the location table */
+	int  extended_country; /* extended country code of the location table */
+	int  service;          /* service identifier, 0: a general service */
+	int  scope;            /* bits 3-0: international, national, regional, urban */
+	int  all_frequencies;  /* 1=all frequencies of the programme have the service */
+	int  gap;              /* least number of other groups between two groups 8A */
+	int  encrypted;        /* 1=the location codes are encrypted */
+	int  encryption_id;    /* line of the service key table in use (0-31) */
+	char provider[33];     /* name of the service provider in UTF-8, "" until it is complete */
+} rds_tmc_service_t;
+
+/* A value that the station repeats all the time. One that differs counts when it has come twice,
+ * as a wrongly corrected block looks like a new value. */
+typedef struct {
+	uint32_t value;
+	uint32_t next;       /* received last */
+	int      known;
+} rds_tmc_repeated_t;
+
+/* The groups of one message as received */
+typedef struct {
+	uint8_t  x;          /* X3-X0 of a message of one group, else 0 */
+	uint16_t c, d;       /* blocks 3 and 4 of the first group */
+	uint32_t free_fmt[4]; /* optional content of the subsequent groups, 28 bits each */
+	uint8_t  n_groups;   /* subsequent groups */
+	uint8_t  complete;
+} rds_tmc_raw_t;
+
+/* A receiver stores at least so many messages (ISO 14819-1 6.2.3) */
+#define RDS_TMC_KNOWN_MAX	300
 
 /* Maximum simultaneous ODA configurations */
 #define RDS_ODA_MAX_CONFIGS     8
@@ -3045,13 +3121,18 @@ typedef struct rds_decoder {
 	struct {
 		int      pending;       /* 1 = a first group is received, its message is open */
 		uint8_t  ci;            /* continuity index of the open message */
-		uint8_t  last_gsi;      /* group sequence identifier of the last linked group */
-		uint16_t c_first;       /* block 3 of the first group */
-		uint16_t d_first;       /* block 4 of the first group */
-		uint16_t first_count;   /* low 16 bits of groups_received at the first group */
-		uint32_t free_fmt[4];   /* optional content (28 bits) of the linked subsequent groups, in order */
-		int      n_groups;      /* linked subsequent groups */
+		uint8_t  second_gsi;    /* group sequence identifier of the second group */
+		long     first_time;    /* bit_time at the first group */
+		rds_tmc_raw_t raw;      /* the linked groups */
 	}		tmc_asm;
+
+	/* Messages received lately, to tell a new one from a repetition */
+	struct {
+		rds_tmc_raw_t raw;
+		uint16_t location;
+		long     time;          /* bit_time when it was last received */
+	}		tmc_known[RDS_TMC_KNOWN_MAX];
+	int		tmc_known_count;
 
 	/* Group 15A: Long PS name (IEC 62106-2 6.8, figure 15)
 	 * 8 segments x 4 bytes = 32 bytes, UTF-8 encoded.
@@ -3060,9 +3141,11 @@ typedef struct rds_decoder {
 	uint8_t		long_ps_status[RDS_LONG_PS_LEN];     /* RDS_STATUS_* per char */
 	uint8_t		long_ps_segments;                    /* bitmask: bit N set when segment N received */
 
-	/* TMC service configuration (from 3A ODA system-info variant 0) */
-	uint8_t		tmc_ltn;             /* Location Table Number (0=encrypted, 1-63=national) */
-	uint8_t		tmc_sysinfo;         /* 1 = variant 0 was received: tmc_ltn is valid */
+	/* TMC service (rds_dec_get_tmc_service) */
+	rds_tmc_repeated_t tmc_system[3];    /* system information of group 3A: block 3 by variant */
+	rds_tmc_repeated_t tmc_admin;        /* encryption administration group: blocks 3 and 4 */
+	uint8_t		tmc_provider[8];     /* name of the service provider, RDS characters */
+	uint8_t		tmc_provider_segments; /* bit N set when half N of the name was received */
 
 } rds_decoder_t;
 
@@ -3090,7 +3173,7 @@ typedef struct rds_rx_app {
 	/* Group 6: In-House application: b_payload (5 bits), is_6b, c_data, d_data */
 	void		(*ih_callback)(uint8_t b_payload, int is_6b, uint16_t c_data, uint16_t d_data, void *arg);
 	void		*ih_callback_arg;
-	/* Group 8A: TMC, a single-group or complete multi-group user message */
+	/* Group 8A: TMC, a new message, once */
 	void		(*tmc_callback)(const rds_tmc_msg_t *msg, void *arg);
 	void		*tmc_callback_arg;
 	/* Group 7A: a complete paging message, after its log line */
@@ -3337,8 +3420,11 @@ void rds_rx_app_set_ih_callback(rds_rx_app_t *app,
 /* Group 8A: TMC (Traffic Message Channel) TX/RX API
  * EN 50067 S.3.1.5.12; ISO 14819-1 clause 7.
  * TX emits single-group user messages.  Announce via 3A (AID=0xCD46)
- * and 1A variant-1 (TMC ID) in the scheduler before enabling. */
-void rds_enc_tmc_set_msg(rds_encoder_t *rds, const rds_tmc_msg_t *msg);
+ * and 1A variant-1 (TMC ID) in the scheduler before enabling.
+ * rds_enc_tmc_set_msg() returns 0, or -EINVAL for what one group cannot
+ * carry (more than 7 steps, optional content, a foreign location table):
+ * the message before stays. */
+int  rds_enc_tmc_set_msg(rds_encoder_t *rds, const rds_tmc_msg_t *msg);
 void rds_enc_tmc_clear(rds_encoder_t *rds);
 int  rds_enc_tmc_get_active(const rds_encoder_t *rds);
 void rds_enc_tmc_get_msg(const rds_encoder_t *rds, rds_tmc_msg_t *msg_out);
@@ -3355,6 +3441,12 @@ void rds_rx_app_set_paging_callback(rds_rx_app_t *app,
 				    void *arg);
 /* Get the TMC Location Table Number announced via 3A system-info (0 = encrypted) */
 uint8_t rds_dec_get_tmc_ltn(const rds_decoder_t *rds);
+/* All that the station tells about its TMC service */
+void rds_dec_get_tmc_service(const rds_decoder_t *rds, rds_tmc_service_t *service);
+/* An item of the optional content: its kind in one word, and what its value means where the standard
+ * gives that without a table (0: text is empty) */
+const char *rds_tmc_item_name(const rds_tmc_item_t *item);
+int rds_tmc_item_text(const rds_tmc_msg_t *msg, const rds_tmc_item_t *item, char *text, size_t size);
 
 /* TMC event code text lookup (optional runtime table).
  * Call rds_tmc_load_events(csv_path) once to load docs/rds/tmc_events.csv.

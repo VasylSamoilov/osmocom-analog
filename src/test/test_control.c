@@ -395,6 +395,9 @@ static void test_operations(int fd)
 	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx\"}",
 	       "{\"ok\":true,\"values\":{\"sdr/rx.gain\":20,\"sdr/rx.on\":true,\"sdr/rx.mode\":\"off\",\"sdr/rx.code\":\"023\",\"sdr/rx.name\":\"one\","
 	       "\"sdr/rx.level\":null,\"sdr/rx.open\":false,\"sdr/rx.state\":\"off\",\"sdr/rx.count\":0,\"sdr/rx.text\":\"\",\"sdr/rx.reason\":null}}");
+	status.open = -1;
+	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.open\"}", "{\"ok\":true,\"value\":null}");
+	status.open = 0;
 	check(count(ask(fd, "{\"op\":\"get\",\"addr\":\"sdr\"}"), "sdr/rx2.") == 5, "get of all below a path");
 	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/r\"}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"nothing at 'sdr/r'\"}");
 	expect(fd, "{\"op\":\"get\",\"addr\":\"sdr/rx.x\"}", "{\"ok\":false,\"error\":\"ENOENT\",\"reason\":\"nothing at 'sdr/rx.x'\"}");

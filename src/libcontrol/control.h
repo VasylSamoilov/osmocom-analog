@@ -27,7 +27,7 @@
 #define CONTROL_SECRET_LEN	64	/* hexadecimal digits */
 
 enum control_type {
-	CONTROL_BOOL,		/* int: 0 / 1 */
+	CONTROL_BOOL,		/* int: 0 / 1, negative: not known */
 	CONTROL_INT,		/* int */
 	CONTROL_LONG,		/* long */
 	CONTROL_ULONG,		/* unsigned long */

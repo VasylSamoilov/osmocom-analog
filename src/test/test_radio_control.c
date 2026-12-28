@@ -451,6 +451,65 @@ static void broadcast_stream(void)
 	check(!strcmp(get("tx/ch0/modulation.multiplex_clipped"), "5"), "samples that were cut");
 }
 
+/* a group of which all blocks are received */
+static void received_group(uint16_t b, uint16_t c, uint16_t d)
+{
+	uint16_t blocks[4] = { rx.rds_dec.station_pi, b, c, d };
+	uint8_t status[4] = { RDS_STATUS_VALID, RDS_STATUS_VALID, RDS_STATUS_VALID, RDS_STATUS_VALID };
+
+	rds_decoder_feed_group(&rx.rds_dec, blocks, status);
+}
+
+static void test_traffic(void)
+{
+	const rds_tmc_msg_t msg = { .dp = 2, .diversion = 1, .direction = 1, .extent = 3, .event = 1234, .location = 4321 };
+	const char *events, *first;
+
+	check(!strcmp(get("rx/ch0/rds.traffic_table"), "null") && !strcmp(get("rx/ch0/rds.traffic_encrypted"), "null") && !strcmp(get("rx/ch0/rds.traffic_service"), "null")
+	   && !strcmp(get("rx/ch0/rds.traffic_all_frequencies"), "null") && !strcmp(get("rx/ch0/rds.traffic_scope"), "[]"), "no traffic messages: nothing is known of them");
+	ask("{\"op\":\"subscribe\",\"addr\":\"sdr/rx/ch0/rds\",\"every\":1000}");
+	rds_enc_oda_add(&tx.rds_enc, RDS_GROUP_8A, RDS_ODA_AID_TMC_ALERT, (5 << 6) | 0x20 | 0x6);
+	check(rds_enc_tmc_set_msg(&tx.rds_enc, &msg) == 0, "a traffic message is sent");
+	rds_enc_scheduler_update(&tx.rds_enc);
+	on_air(15.0, 0.0);
+	rds_enc_tmc_clear(&tx.rds_enc);
+	rds_enc_oda_remove(&tx.rds_enc, RDS_ODA_AID_TMC_ALERT);
+	on_air(5.0, 0.0);
+	events = ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx/ch0/rds\"}");
+	first = strstr(events, "rds.traffic_received\"");
+	check(first && !strstr(first + 1, "rds.traffic_received\"") && strstr(first, "\"values\":{\"event\":1234,\"location\":4321,\"table\":5,\"country\":null,\"direction\":\"negative\","
+	      "\"extent\":3,\"diversion\":true,\"duration\":2,\"contents\":[],\"encrypted\":false,\"complete\":true}"), "it arrives as one event");
+	check(!strcmp(get("rx/ch0/rds.traffic_table"), "5") && !strcmp(get("rx/ch0/rds.traffic_encrypted"), "false") && !strcmp(get("rx/ch0/rds.traffic_all_frequencies"), "true")
+	   && !strcmp(get("rx/ch0/rds.traffic_scope"), "[\"national\",\"regional\"]"), "table and scope of the service");
+
+	received_group(0x3010, 0x4000 | (1 << 12) | (9 << 6) | 0xD, 0xCD46);
+	received_group(0x3010, 0x8000 | 0xE2, 0xCD46);
+	ask("{\"op\":\"subscribe\",\"addr\":\"sdr/rx/ch0/rds\",\"every\":1000}");
+	/* label 1 code 5 (diversion), label 9 event 1541, label 8 stop time 153: 34 bits */
+	received_group(0x8001, 0x8000 | 701, 5555);
+	received_group(0x8001, 0x5000 | 0x1B3, 0x8162);
+	received_group(0x8001, 0x0640, 0x0000);
+	received_group(0x8002, 0x8000 | 702, 5556);
+	received_group(0x8003, 0x8000 | 703, 5557);
+	events = ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx/ch0/rds\"}");
+	check(strstr(events, "\"values\":{\"event\":701,\"location\":5555,\"table\":5,\"country\":13,\"direction\":\"positive\",\"extent\":0,\"diversion\":true,\"duration\":null,"
+	      "\"contents\":[{\"type\":\"control\",\"code\":5,\"text\":\"diversion\"},{\"type\":\"event\",\"code\":1541,\"text\":null},{\"type\":\"stop_time\",\"code\":153,\"text\":null}],"
+	      "\"encrypted\":false,\"complete\":true}") != NULL, "a message of several groups with its contents");
+	check(strstr(events, "\"event\":702,") && strstr(events, "\"contents\":[],\"encrypted\":false,\"complete\":false}"), "one without its last groups");
+	check(!strcmp(get("rx/ch0/rds.traffic_service"), "9") && !strcmp(get("rx/ch0/rds.traffic_gap"), "5") && !strcmp(get("rx/ch0/rds.traffic_country"), "13")
+	   && !strcmp(get("rx/ch0/rds.traffic_extended_country"), "226"), "service, gap and countries");
+
+	received_group(0x3010, 0, 0xCD46);
+	received_group(0x3010, 0, 0xCD46);
+	received_group(0x8000, (3 << 11) | (12 << 5) | 19, 33 << 10);
+	received_group(0x8000, (3 << 11) | (12 << 5) | 19, 33 << 10);
+	check(!strcmp(get("rx/ch0/rds.traffic_encrypted"), "true") && !strcmp(get("rx/ch0/rds.traffic_table"), "33") && !strcmp(get("rx/ch0/rds.traffic_encryption_identifier"), "19"), "an encrypted service");
+	ask("{\"op\":\"subscribe\",\"addr\":\"sdr/rx/ch0/rds\",\"every\":1000}");
+	received_group(0x8008, 704, 5558);
+	events = ask("{\"op\":\"unsubscribe\",\"addr\":\"sdr/rx/ch0/rds\"}");
+	check(strstr(events, "\"event\":704,\"location\":5558,\"table\":33,") && strstr(events, "\"duration\":0,\"contents\":[],\"encrypted\":true,\"complete\":true}"), "its messages are marked");
+}
+
 static void test_broadcast(void)
 {
 	int flag;
@@ -738,6 +797,7 @@ static void test_broadcast(void)
 	check(ok(set("tx/ch0/rds.run_text", "\"\"")) && !strcmp(get("tx/ch0/rds.dynamic_ps"), "false") && !strncmp(get("tx/ch0/rds.ps_now"), "\"R\303\244dio 7", 9), "ended, the name is back");
 	check(ok(ask("{\"op\":\"set\",\"addr\":\"sdr/tx/ch0/rds\",\"values\":{\"run_text\":\"NOW PLAYING\",\"run_mode\":\"scroll\"}}")) && ok(set("tx/ch0/rds.ps", "\"RADIO 8\""))
 	   && !strcmp(get("tx/ch0/rds.dynamic_ps"), "false") && !strcmp(get("tx/ch0/rds.run_text"), "\"\""), "another name ends it too");
+	test_traffic();
 	stop();
 }
 

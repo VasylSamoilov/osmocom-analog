@@ -82,6 +82,7 @@ noinst_PROGRAMS = \
 	test_sim_pin \
 	test_rds_server \
 	test_rds_groups \
+	test_rds_tmc \
 	test_rigctl_server \
 	test_dcf77_weather \
 	test_msg_fifo \
@@ -117,6 +118,7 @@ CHECK_RUNS = \
 	test_sim_pin \
 	test_rds_server \
 	test_rds_groups \
+	test_rds_tmc \
 	test_rigctl_server \
 	test_dcf77_weather \
 	test_msg_fifo \
@@ -188,6 +190,21 @@ test_sim_pin_LDADD = \
 test_rds_server_SOURCES = test_rds_server.c
 
 test_rds_server_LDADD = \
+	$(top_builddir)/src/radio/librds.a \
+	$(top_builddir)/src/libtime/libtime.a \
+	$(top_builddir)/src/libfft/libfft.a \
+	$(top_builddir)/src/libfm/libfm.a \
+	$(top_builddir)/src/libfilter/libfilter.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_rds_tmc_SOURCES = test_rds_tmc.c
+
+test_rds_tmc_LDADD = \
 	$(top_builddir)/src/radio/librds.a \
 	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/libfft/libfft.a \

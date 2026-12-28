@@ -659,6 +659,9 @@ typedef struct rds_status {
 	int	groups;
 	long	blocks_ok, blocks_bad;
 	char	networks[NETWORKS_TEXT];
+	double	traffic_table, traffic_country, traffic_extended_country, traffic_service, traffic_gap, traffic_encryption_identifier;
+	int	traffic_encrypted, traffic_all_frequencies;
+	char	traffic_provider[33], traffic_scope[64];
 } rds_status_t;
 
 static const control_field_t rds_fields[] = {
@@ -688,6 +691,16 @@ static const control_field_t rds_fields[] = {
 	FIELD(rds_status_t, blocks_ok, CONTROL_LONG, NULL, NULL),
 	FIELD(rds_status_t, blocks_bad, CONTROL_LONG, NULL, NULL),
 	FIELD(rds_status_t, networks, CONTROL_LIST, NULL, "other networks the station tells of (EON): pi, name, pty, tp, ta, af; null: has not arrived"),
+	FIELD(rds_status_t, traffic_table, CONTROL_DOUBLE, NULL, "traffic messages (RDS-TMC): number of the location table, of an encrypted service that before encryption"),
+	FIELD(rds_status_t, traffic_country, CONTROL_DOUBLE, NULL, "traffic messages: country code of the location table, null: not told, then it is that of the PI"),
+	FIELD(rds_status_t, traffic_extended_country, CONTROL_DOUBLE, NULL, "traffic messages: extended country code of the location table"),
+	FIELD(rds_status_t, traffic_service, CONTROL_DOUBLE, NULL, "traffic messages: service identifier, 0: a general service"),
+	FIELD(rds_status_t, traffic_provider, CONTROL_STRING, NULL, "traffic messages: name of the service provider"),
+	FIELD(rds_status_t, traffic_scope, CONTROL_LIST, NULL, "traffic messages: international, national, regional, urban"),
+	FIELD(rds_status_t, traffic_all_frequencies, CONTROL_BOOL, NULL, "traffic messages: all frequencies of the programme have the service"),
+	FIELD(rds_status_t, traffic_gap, CONTROL_DOUBLE, NULL, "traffic messages: least number of other groups between two of the service"),
+	FIELD(rds_status_t, traffic_encrypted, CONTROL_BOOL, NULL, "traffic messages: the location codes are encrypted; null: there is no service, or not known yet"),
+	FIELD(rds_status_t, traffic_encryption_identifier, CONTROL_DOUBLE, NULL, "traffic messages: which parameters of the service's key the encryption uses now, 0 to 31"),
 	{ .name = NULL }
 };
 
@@ -752,6 +765,38 @@ static void rds_get_received_ert(const rds_decoder_t *rds, char *out, size_t siz
 	out[len] = '\0';
 }
 
+static double known(int value)
+{
+	return (value < 0) ? NAN : value;
+}
+
+static void rds_get_traffic_service(const rds_decoder_t *rds, rds_status_t *s)
+{
+	static const char *const scopes[4] = { "international", "national", "regional", "urban" };
+	rds_tmc_service_t service;
+	json_out_t word = { 0 };
+	int i;
+
+	rds_dec_get_tmc_service(rds, &service);
+	s->traffic_table = known(service.table);
+	s->traffic_country = known(service.country);
+	s->traffic_extended_country = known(service.extended_country);
+	s->traffic_service = known(service.service);
+	s->traffic_gap = known(service.gap);
+	s->traffic_encryption_identifier = known(service.encryption_id);
+	s->traffic_encrypted = service.encrypted;
+	s->traffic_all_frequencies = service.all_frequencies;
+	snprintf(s->traffic_provider, sizeof(s->traffic_provider), "%s", service.provider);
+	s->traffic_scope[0] = '\0';
+	for (i = 0; i < 4 && service.scope >= 0; i++) {
+		if (!(service.scope & (8 >> i)))
+			continue;
+		json_reset(&word);
+		json_string(&word, NULL, scopes[i]);
+		json_list_add(s->traffic_scope, sizeof(s->traffic_scope), &word);
+	}
+	json_free(&word);
+}
 
 static void rds_get_status(void *obj, void *status)
 {
@@ -794,6 +839,7 @@ static void rds_get_status(void *obj, void *status)
 	s->blocks_ok = rds->blocks_ok;
 	s->blocks_bad = rds->blocks_bad;
 	rds_get_networks(rds->eon, rds->eon_count, 1, rds->force_rbds || RDS_IS_ITU_REGION2(rds->ecc), s->networks, sizeof(s->networks));
+	rds_get_traffic_service(rds, s);
 }
 
 typedef struct received_page {
@@ -814,8 +860,33 @@ static const control_field_t rds_page_fields[] = {
 	{ .name = NULL }
 };
 
+typedef struct received_traffic {
+	int		event, location, direction, extent, diversion, encrypted, complete;
+	double		table, country, duration;
+	char		contents[RDS_TMC_ITEMS_MAX * 100 + 200];
+} received_traffic_t;
+
+static const char *const traffic_directions[] = { "positive", "negative", NULL };
+
+static const control_field_t rds_traffic_fields[] = {
+	FIELD(received_traffic_t, event, CONTROL_INT, NULL, "event code (ISO 14819-2); 2047 cancels the messages for the location"),
+	FIELD(received_traffic_t, location, CONTROL_INT, NULL, "location code (ISO 14819-3), not usable when encrypted; 65535: all locations"),
+	FIELD(received_traffic_t, table, CONTROL_DOUBLE, NULL, "number of the location table of all location codes in the message, it may be a foreign one"),
+	FIELD(received_traffic_t, country, CONTROL_DOUBLE, NULL, "country code of that table, null: not told, then it is that of the PI"),
+	{ .name = "direction", .type = CONTROL_ENUM, .offset = offsetof(received_traffic_t, direction), .choices = traffic_directions,
+	  .help = "along the road from the location: where the queue grows to, against the traffic concerned" },
+	FIELD(received_traffic_t, extent, CONTROL_INT, NULL, "steps in this direction to other locations that are concerned too, 0 to 31"),
+	FIELD(received_traffic_t, diversion, CONTROL_BOOL, NULL, "a diversion is recommended"),
+	FIELD(received_traffic_t, duration, CONTROL_DOUBLE, NULL, "duration code, 0 to 7 (ISO 14819-1 5.3.5); null: none was sent"),
+	FIELD(received_traffic_t, contents, CONTROL_LIST, NULL, "optional contents in the order sent: type, code, text (null: the code has no meaning without a table)"),
+	FIELD(received_traffic_t, encrypted, CONTROL_BOOL, NULL, "all location codes of the message are encrypted"),
+	FIELD(received_traffic_t, complete, CONTROL_BOOL, NULL, "false: the last groups of the message are missing"),
+	{ .name = NULL }
+};
+
 static const control_event_t rds_events[] = {
 	{ .name = "received", .help = "a paging message (see --rds-rx-paging)", .fields = rds_page_fields },
+	{ .name = "traffic_received", .help = "a new traffic message (RDS-TMC); repetitions are not told", .fields = rds_traffic_fields },
 	{ .name = NULL }
 };
 
@@ -834,6 +905,32 @@ static void rds_page_received(const rds_paging_rx_msg_t *msg, void *arg)
 		page.text = text;
 	}
 	control_event(&item->c, "received", &page);
+}
+
+static void rds_traffic_received(const rds_tmc_msg_t *msg, void *arg)
+{
+	const item_t *item = arg;
+	received_traffic_t traffic = {
+		.event = msg->event, .location = msg->location, .extent = msg->extent, .diversion = msg->diversion,
+		.encrypted = msg->encrypted, .complete = msg->complete, .direction = msg->direction,
+		.table = msg->table ? msg->table : NAN, .country = msg->country ? msg->country : NAN,
+		.duration = (msg->f || msg->dp) ? msg->dp : NAN,
+	};
+	json_out_t part = { 0 };
+	char text[160];
+	int i;
+
+	for (i = 0; i < msg->item_count; i++) {
+		json_reset(&part);
+		json_open(&part, NULL, '{');
+		json_string(&part, "type", rds_tmc_item_name(&msg->items[i]));
+		json_integer(&part, "code", msg->items[i].value);
+		json_string(&part, "text", rds_tmc_item_text(msg, &msg->items[i], text, sizeof(text)) ? text : NULL);
+		json_close(&part, '}');
+		json_list_add(traffic.contents, sizeof(traffic.contents), &part);
+	}
+	json_free(&part);
+	control_event(&item->c, "traffic_received", &traffic);
 }
 
 /*
@@ -2279,8 +2376,10 @@ int radio_control_add(int n, radio_t *radio, const signal_meter_t *meter, int rx
 			rc = add(n, radio, meter, "rx", "record", -1, &record);
 		if (rc == 0 && fm && (radio->rds || radio->rds2))
 			rc = add(n, radio, meter, "rx", "rds", -1, &rds_rx);
-		if (rc == 0 && fm && (radio->rds || radio->rds2))
+		if (rc == 0 && fm && (radio->rds || radio->rds2)) {
 			rds_rx_app_set_paging_callback(&radio->rds_app, rds_page_received, &items[items_n - 1]);
+			rds_rx_app_set_tmc_callback(&radio->rds_app, rds_traffic_received, &items[items_n - 1]);
+		}
 		for (i = 0; i < radio->sca_n && rc == 0; i++) {
 			if (radio->sca[i].rx_on)
 				rc = add(n, radio, meter, "rx", "sca", i, &sca_rx);
@@ -2324,8 +2423,10 @@ void radio_control_remove(void)
 	while (items_n) {
 		item_t *item = &items[--items_n];
 
-		if (item->c.events == rds_events)
+		if (item->c.events == rds_events) {
 			rds_rx_app_set_paging_callback(&item->radio->rds_app, NULL, NULL);
+			rds_rx_app_set_tmc_callback(&item->radio->rds_app, NULL, NULL);
+		}
 		if (item->radio->iq_tap_arg == item)
 			item->radio->iq_tap = NULL;
 		if (item->radio->rx_tap_arg == item)

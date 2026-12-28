@@ -385,7 +385,10 @@ static void write_field(json_out_t *out, const char *key, const control_field_t 
 
 	switch (f->type) {
 	case CONTROL_BOOL:
-		json_bool(out, key, *(const int *)p);
+		if (*(const int *)p < 0)
+			json_text(out, key, "null");
+		else
+			json_bool(out, key, *(const int *)p);
 		break;
 	case CONTROL_INT:
 		json_integer(out, key, *(const int *)p);
