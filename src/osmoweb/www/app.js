@@ -187,8 +187,10 @@ function takeBridge(m) {
 		const text = plain((App.outputs[m.child] || '') + m.text);
 		App.outputs[m.child] = text.length > 60000 ? text.slice(-40000) : text;
 	} else if (m.event === 'disconnected') {
+		/* told once for each request that is not answered; a program that runs again under its name is asked anew */
+		if (!App.programs[m.program]) return;
 		delete App.programs[m.program];
-		if (App.names.includes(m.program)) addProgram(m.program);
+		setTimeout(() => { if (App.names.includes(m.program) && !App.programs[m.program]) addProgram(m.program); }, 500);
 	} else if (App.bridgeEvents[m.event]) {
 		App.bridgeEvents[m.event](m);
 	} else if (m.event === 'stream') {
