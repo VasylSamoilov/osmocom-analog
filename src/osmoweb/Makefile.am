@@ -69,6 +69,7 @@ dist_www_DATA = \
 	www/use.js \
 	www/radio.js \
 	www/pager.js \
+	www/phones.js \
 	www/overview.js \
 	www/values.js \
 	www/start.js

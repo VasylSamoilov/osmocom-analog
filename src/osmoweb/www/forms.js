@@ -69,8 +69,9 @@ function showAnswer(cell, a) {
 }
 
 /* The table of one component: settings that can be changed, status, actions. names limits it to
- * these items in this order; update() brings in new items and values. */
-function componentPanel(name, path, names) {
+ * these items in this order; update() brings in new items and values. given: arguments of the actions
+ * by name that are sent with these values and not asked for. */
+function componentPanel(name, path, names, given) {
 	const table = el('table', { class: 'values' }, el('colgroup', {}, ['name', 'value', 'about', 'answer'].map(c => el('col', { class: c }))));
 	const rows = {};
 	const wanted = n => !names || names.includes(n);
@@ -96,7 +97,7 @@ function componentPanel(name, path, names) {
 	}
 
 	function actionRow(meta) {
-		const inputs = (meta.args || []).map(a => ({ meta: a, input: inputFor(a) }));
+		const inputs = (meta.args || []).filter(a => !given || given[a.name] === undefined).map(a => ({ meta: a, input: inputFor(a) }));
 		const result = el('td', { class: 'answer' });
 		const run = () => {
 			const args = {}, wrong = inputs.find(i => i.input.checkValidity && !i.input.checkValidity());
@@ -104,6 +105,9 @@ function componentPanel(name, path, names) {
 			for (const i of inputs) {
 				const v = inputGet(i.input, i.meta);
 				if (v !== null && v !== '' && v !== i.meta.default) args[i.meta.name] = v;
+			}
+			for (const a of meta.args || []) {
+				if (given && given[a.name] !== undefined) args[a.name] = given[a.name];
 			}
 			request(name, { op: 'do', addr: path + '.' + meta.name, args: args }).then(a => showAnswer(result, a));
 		};
