@@ -155,7 +155,7 @@ App.pages.check = (() => {
 		const r = calRadio.value();
 		const args = ['-j'];
 
-		const refused = radiosRefuse(['rx'], r) || radioBusy(r);
+		const refused = (r && radioBusy(r)) || radiosRefuse(['rx'], r);
 		setText(calMessage, refused);
 		if (refused) return;
 		const bands = calBand.value.trim() || calKind.value;

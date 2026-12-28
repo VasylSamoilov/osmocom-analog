@@ -142,9 +142,10 @@ function runningName(name) {
 /* The settings of a radio that a running program takes over at once: its direction and its name there */
 const LIVE_SETTINGS = { rxgain: ['rx', 'gain'], txgain: ['tx', 'gain'], rxant: ['rx', 'antenna'], txant: ['tx', 'antenna'], ppm: ['', 'ppm'], correction: ['', 'ppm'] };
 
-/* Gives a changed setting of a radio to the program that runs on it; what it answers is noted for the card */
-function applyLive(r, key) {
-	const [only, setting] = LIVE_SETTINGS[key] || [];
+/* Gives a changed setting of a radio to the program that runs on it; what it answers is noted for the card.
+ * A value that it refuses gives way to the one before, old. */
+function applyLive(r, key, old) {
+	const [only, setting] = LIVE_SETTINGS[key] || [], tried = r[key];
 
 	if (!setting) return;
 	for (const side of only ? [only] : ['rx', 'tx']) {
@@ -155,6 +156,11 @@ function applyLive(r, key) {
 		if (text === '' && setting !== 'antenna') { Radios.live[r.id] = { ok: true, text: words + ' from the next start' }; continue; }
 		request(name, { op: 'set', addr: 'sdr/' + side + '.' + setting, value: setting === 'antenna' ? text : Number(text) }).then(a => {
 			Radios.live[r.id] = { ok: a.ok, text: words + ': ' + answerText(a) };
+			if (!a.ok && r[key] === tried) {
+				r[key] = old;
+				Radios.version++;
+				saveRadios();
+			}
 			changed();
 		});
 	}
@@ -534,7 +540,7 @@ App.pages.radios = (() => {
 
 	/* A text input that keeps its value in the member key of a radio */
 	function textInput(r, key, attrs) {
-		const input = el('input', Object.assign({ type: 'text', 'data-key': key, onchange: () => { r[key] = input.value.trim(); saveRadios(); applyLive(r, key); } }, attrs));
+		const input = el('input', Object.assign({ type: 'text', 'data-key': key, onchange: () => { const old = r[key]; r[key] = input.value.trim(); saveRadios(); applyLive(r, key, old); } }, attrs));
 
 		input.value = r[key] || '';
 		return input;
@@ -542,7 +548,7 @@ App.pages.radios = (() => {
 
 	/* A select that keeps its value in the member key of a radio; choices are [value, text] */
 	function choiceInput(r, key, choices) {
-		const select = el('select', { 'data-key': key, onchange: () => { r[key] = select.value; saveRadios(); applyLive(r, key); } },
+		const select = el('select', { 'data-key': key, onchange: () => { const old = r[key]; r[key] = select.value; saveRadios(); applyLive(r, key, old); } },
 			choices.map(([value, text]) => el('option', { value: value }, text)));
 
 		select.value = r[key] || '';
@@ -572,9 +578,10 @@ App.pages.radios = (() => {
 		if (!l || l.gain_min == null) return textInput(r, key, { placeholder: 'default' });
 		const input = el('input', { type: 'number', 'data-key': key, min: l.gain_min, max: l.gain_max, step: l.gain_step || 'any', placeholder: 'default', onchange: () => {
 			if (input.value !== '') input.value = String(Math.min(l.gain_max, Math.max(l.gain_min, Number(input.value))));
+			const old = r[key];
 			r[key] = input.value;
 			saveRadios();
-			applyLive(r, key);
+			applyLive(r, key, old);
 		} });
 
 		input.value = r[key] || '';
