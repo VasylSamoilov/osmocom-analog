@@ -59,7 +59,7 @@ function spectrumView(onpick, tuned) {
 		handle = null;
 		last = null;
 		held = want;
-		setText(note, name && !has ? 'This program gives no spectrum: it has no receiver, or takes the samples from a backend.' : '');
+		setText(note, name && !has ? 'This program gives no spectrum: it has no receiver, or uses a running radio, which gives it.' : '');
 		if (want) {
 			handle = holdStream(name, 'sdr/rx.spectrum', (values, channels) => {
 				last = values.slice(values.length - channels);
@@ -137,20 +137,7 @@ function calibrationView() {
 }
 
 App.pages.check = (() => {
-	let select, rxRadio, txRadio, centre, tx, message, calMessage, spectrum, panels, panelsNode, children, calRadio, calClock, calClocks, calKind, calBand, calView, calButton, shownFor;
-
-	function measure() {
-		const rx = rxRadio.value(), send = txRadio.value();
-		const args = [];
-
-		if (centre.value.trim()) args.push('--rx', centre.value.trim());
-		if (tx.value.trim()) args.push('--tx', tx.value.trim());
-		if (!args.length) { setText(message, 'Give a centre frequency in MHz.'); return; }
-		const needs = (centre.value.trim() ? ['rx'] : []).concat(tx.value.trim() ? ['tx'] : []);
-		const refused = radiosRefuse(needs, rx, send);
-		if (refused) { setText(message, refused); return; }
-		startProgram('osmo-sdr-backend', args.concat(radiosArgs(needs, rx, send))).then(a => setText(message, a.ok ? '' : (a.reason || a.error)));
-	}
+	let select, calMessage, spectrum, panels, panelsNode, children, calRadio, calClock, calClocks, calKind, calBand, calView, calButton, shownFor;
 
 	/* The clock sources of the radio to calibrate; the first choice is the one set on its card */
 	function updateCalClock() {
@@ -168,7 +155,7 @@ App.pages.check = (() => {
 		const r = calRadio.value();
 		const args = ['-j'];
 
-		const refused = radiosRefuse(['rx'], r);
+		const refused = radiosRefuse(['rx'], r) || radioBusy(r);
 		setText(calMessage, refused);
 		if (refused) return;
 		const bands = calBand.value.trim() || calKind.value;
@@ -216,30 +203,20 @@ App.pages.check = (() => {
 			panels = {};
 			shownFor = null;
 			select = programSelect(p => !!p.components.sdr, () => changed());
-			rxRadio = radioSelect('rx');
-			txRadio = radioSelect('tx');
 			calRadio = radioSelect('rx');
 			calClock = el('select', { 'data-key': 'calclock' });
 			calClocks = '';
-			centre = el('input', { type: 'text', class: 'narrow' });
-			tx = el('input', { type: 'text', class: 'narrow' });
 			calBand = el('input', { type: 'text', class: 'narrow', placeholder: 'as chosen' });
 			calKind = el('select', { 'data-key': 'calkind' }, el('option', { value: '' }, 'first 3 that agree (quick, GSM first)'),
 				el('option', { value: 'all' }, 'GSM and LTE'), el('option', { value: 'lte' }, 'LTE only'));
 			calView = calibrationView();
 			calButton = el('button', { onclick: calibrate }, 'Measure against mobile network towers');
-			message = el('span', { class: 'state bad' });
 			calMessage = el('span', { class: 'state bad' });
 			spectrum = spectrumView();
 			panelsNode = el('div', {});
 			children = childrenPanel();
 			main.append(
-				el('p', { class: 'steps' }, 'Look at what a radio receives before a program uses it: levels, counters, the clock, the spectrum.'),
-				card('Start a receiver that only measures',
-					el('div', { class: 'row' }, labelled('Receive centre (MHz)', centre), labelled('Receive with', rxRadio.node),
-						labelled('Transmit centre (MHz), empty: none', tx), labelled('Send with', txRadio.node),
-						el('button', { class: 'primary', onclick: measure }, 'Start'), message),
-					el('p', { class: 'help' }, 'This starts the shared receiver (osmo-sdr-backend) on the radio, or on two radios, one for each direction. Stop it below before a program takes the radio for itself.')),
+				el('p', { class: 'steps' }, 'Look at what a radio receives: levels, counters, the clock, the spectrum. A radio is started on page 1.'),
 				card('Measured',
 					el('div', { class: 'row' }, labelled('Program', select.node)),
 					spectrum.node, panelsNode),
@@ -251,8 +228,6 @@ App.pages.check = (() => {
 				card('Started from here', children.node));
 		},
 		update() {
-			rxRadio.update(true);
-			txRadio.update(true);
 			calRadio.update();
 			updateCalClock();
 			select.update();

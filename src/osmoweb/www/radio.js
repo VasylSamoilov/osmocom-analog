@@ -302,14 +302,20 @@ function receivedStation(name, path) {
 	const tuning = tuner(name, path);
 	const spectrum = spectrumView(tuning.pick, () => v('receiver.freq'));
 	const band = el('details', { open: true }, el('summary', {}, 'Spectrum, a click tunes'), spectrum.node);
-	/* the only station, on a receiver of this program that gives a spectrum */
-	const tunable = () => { const p = App.programs[name]; return !!p && !!metaOf(p, 'sdr/rx', 'streams', 'spectrum') && componentsOf(p, /^sdr\/rx\/ch\d+$/).length === 1; };
+	/* the program with the spectrum around the only station: this one, or the running radio that it uses; empty: none */
+	const spectrumFrom = () => {
+		const p = App.programs[name], gives = n => !!App.programs[n] && !!metaOf(App.programs[n], 'sdr/rx', 'streams', 'spectrum');
+		if (!p || componentsOf(p, /^sdr\/rx\/ch\d+$/).length !== 1) return '';
+		if (gives(name)) return name;
+		const socket = valueOf(p, 'sdr', 'backend');
+		return (socket && runningRadios().find(n => backendSocket(App.programs[n]) === socket && gives(n))) || '';
+	};
 	const settings = componentPanel(name, path + '/receiver', ['stereo', 'mono', 'soft_mute', 'afc', 'deemphasis', 'blend_stereo', 'blend_mono', 'blend_hf_mono']);
 
 	return {
 		node: el('div', { class: 'panel' }, el('h3', {}, 'Received: ' + path), tuning.node, player.node, band,
 			el('div', { class: 'columns' }, facts.node, rds.node), el('details', {}, el('summary', {}, 'Receiver settings'), settings.node)),
-		update: () => { tuning.update(); band.hidden = !tunable(); spectrum.hold(!band.hidden && band.open ? name : ''); facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); settings.update(); },
+		update: () => { tuning.update(); const from = spectrumFrom(); band.hidden = !from; spectrum.hold(band.open ? from : ''); facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); settings.update(); },
 		stop: () => spectrum.drop(),
 	};
 }

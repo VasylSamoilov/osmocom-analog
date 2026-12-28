@@ -70,17 +70,23 @@ const Started = {
 	lines: '',
 };
 
-/* The last lines of an output, from the first one that names an error if there is one among them */
-function lastErrors(text) {
-	const last = plain(text || '').split('\n').map(l => l.trimEnd()).filter(l => l).slice(-12);
-	const first = last.findIndex(l => /\b(ERROR|FATAL)\b/.test(l));
-
-	return (first < 0 ? last.slice(-6) : last.slice(first)).join('\n');
-}
-
 App.pages.use = (() => {
-	let task, rxRadio, txRadio, rxField, txField, shared, fieldsNode, extra, command, message, children, startButton, backendNote, failBox, failTitle, failText;
+	let task, rxRadio, txRadio, rxField, txField, source, fieldsNode, extra, command, message, children, startButton, failed;
 	let inputs = {}, values = load('use', {});
+
+	const DIRECT = 'direct';	/* the choice of a program that opens a picked radio by itself */
+
+	/* The running radios to choose from, and the direct way. The first running one is taken until the user chooses. */
+	function updateSource() {
+		const names = runningRadios();
+		const choices = (names.length ? names.map(n => [n, runningName(n)]) : [['', 'none runs, start one on page 1']]).concat([[DIRECT, 'none: the program opens a radio itself']]);
+		const key = JSON.stringify(choices), keep = source.value;
+
+		if (source.dataset.shown === key) return;
+		source.dataset.shown = key;
+		source.replaceChildren(...choices.map(([value, text]) => el('option', { value: value }, text)));
+		if (choices.some(c => c[0] === keep)) source.value = keep;
+	}
 
 	const current = () => TASKS.find(t => t.id === task.value);
 
@@ -101,11 +107,14 @@ App.pages.use = (() => {
 		const rx = rxRadio.value(), tx = txRadio.value();
 		const prog = typeof t.program === 'function' ? t.program(f) : t.program;
 
-		const backend = App.programs[App.names.find(n => n.startsWith('osmo-sdr-backend'))];
-		const rate = backend ? valueOf(backend, 'sdr/rx', 'stream_rate') || valueOf(backend, 'sdr/tx', 'stream_rate') : null;
-		const device = shared.checked ? ['--sdr-backend', backend ? backendSocket(backend) : '@osmocom-sdr-backend'].concat(rate ? ['--sdr-samplerate', String(rate)] : [])
-			: radiosArgs(t.needs, rx, tx, t.rxClock);
-		const refused = shared.checked ? (backend ? '' : 'No shared receiver runs: start it on page 2.') : radiosRefuse(t.needs, rx, tx);
+		const backend = App.programs[source.value];
+		const rates = backend ? t.needs.map(side => valueOf(backend, 'sdr/' + side, 'stream_rate')) : [];
+		const lacks = t.needs.find((side, i) => !rates[i]);
+		const direct = source.value === DIRECT;
+		const device = direct ? radiosArgs(t.needs, rx, tx, t.rxClock)
+			: ['--sdr-backend', backend ? backendSocket(backend) : BACKEND_SOCKET].concat(rates[0] ? ['--sdr-samplerate', String(rates[0])] : []);
+		const refused = direct ? radiosRefuse(t.needs, rx, tx) : !backend ? 'No radio runs: start one on page 1.'
+			: lacks ? 'This radio runs without ' + (lacks === 'rx' ? 'a receiver: start it on page 1 with a receive centre.' : 'a transmitter: start it on page 1 with a transmit centre.') : '';
 
 		return { program: prog, args: t.args(f).concat(device, words(extra.value)), refused: refused, missing: t.ready(f) ? '' : t.missing };
 	}
@@ -153,11 +162,7 @@ App.pages.use = (() => {
 			Started.child = 0;
 			Started.follow = false;
 			if (c.code === 0) return '';
-			request(BRIDGE, { op: 'output', child: c.child }).then(a => {
-				Started.title = c.program + ' has ' + childState(c).text;
-				Started.lines = lastErrors(a.text) || 'It has written nothing.';
-				changed();
-			});
+			takeFailure(Started, c);
 			return '';
 		}
 		if (!Started.follow) return '';
@@ -175,37 +180,34 @@ App.pages.use = (() => {
 			txRadio = radioSelect('tx');
 			rxField = labelled('Receive with', rxRadio.node);
 			txField = labelled('Send with', txRadio.node);
-			shared = el('input', { type: 'checkbox', onchange: changed });
+			source = el('select', { onchange: changed });
+			updateSource();
 			fieldsNode = el('div', { class: 'row' });
 			extra = el('input', { type: 'text', placeholder: 'as on the command line of the program' });
 			extra.addEventListener('input', changed);
 			command = el('code', { class: 'command' });
 			message = el('span', { 'data-state': 'start' });
 			startButton = el('button', { class: 'primary', onclick: start }, 'Start');
-			backendNote = el('p', { class: 'help' });
-			failTitle = el('strong', {});
-			failText = el('pre', {});
-			failBox = el('div', { class: 'error-box', role: 'alert', hidden: true }, failTitle, failText);
+			failed = errorBox();
 			children = childrenPanel();
 			main.append(
-				el('p', { class: 'steps' }, 'Choose what to do. Each task starts one program; several run at once. A task that receives and sends can use one full-duplex radio or two radios.'),
+				el('p', { class: 'steps' }, 'Choose what to do and the running radio it uses. Each task starts one program; several can use one radio. Gain, antenna and clock of a radio are set on page 1.'),
 				card('Task',
-					el('div', { class: 'row' }, labelled('What to do', task, null, 'task'), rxField, txField, labelled('From the shared receiver instead', shared)),
+					el('div', { class: 'row' }, labelled('What to do', task, null, 'task'), labelled('Radio', source, null, 'task'), rxField, txField),
 					fieldsNode,
 					labelled('More options', extra, null, 'wide'),
 					el('div', { class: 'field wide' }, el('span', { class: 'caption' }, 'Command'), command),
 					el('div', { class: 'row start' }, startButton, message),
-					failBox,
-					backendNote),
+					failed.node),
 				card('Started from here', children.node));
 			showFields();
 		},
 		update() {
 			const needs = current().needs;
+			updateSource();
 			for (const [side, field, select] of [['rx', rxField, rxRadio], ['tx', txField, txRadio]]) {
-				field.hidden = !needs.includes(side);
+				field.hidden = !needs.includes(side) || source.value !== DIRECT;
 				select.update(needs.length > 1);
-				select.node.disabled = shared.checked;
 			}
 			const c = compose();
 			const doing = follow();
@@ -213,14 +215,7 @@ App.pages.use = (() => {
 			startButton.disabled = !!(c.refused || c.missing || doing) || !App.connected;
 			setText(message, doing || c.refused || c.missing);
 			message.className = 'state' + (!doing && c.refused ? ' warn' : '');
-			failBox.hidden = !Started.title;
-			setText(failTitle, Started.title);
-			setText(failText, Started.lines);
-			failText.hidden = !Started.lines;
-			const backends = App.names.filter(n => n.startsWith('osmo-sdr-backend'));
-			setText(backendNote, backends.length
-				? 'A shared receiver runs (' + backends.join(', ') + '). With "From the shared receiver instead" a program takes its samples there; its channels must lie in the band of that receiver.'
-				: 'Two programs on one radio need the shared receiver (osmo-sdr-backend, page 2); otherwise each program takes a radio for itself.');
+			failed.update(Started);
 			children.update();
 		},
 		hide() {

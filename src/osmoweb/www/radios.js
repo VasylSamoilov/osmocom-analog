@@ -1,4 +1,4 @@
-/* Page 1, Radios: the devices that are found, the radios picked, their parameters and settings */
+/* Page 1, Radios: the devices that are found, the radios picked, their parameters and settings, started and stopped */
 'use strict';
 
 const DRIVERS = {
@@ -37,6 +37,8 @@ const Radios = {
 	probing: {},		/* child number -> id of the radio whose parameters it reads */
 	notes: {},		/* id of a radio -> what the last reading of its parameters said */
 	message: '',
+	live: {},		/* id of a radio -> { ok, text }, what the running program said to its last changed setting */
+	run: { child: 0, title: '', lines: '' },	/* the radio started last, and how it has failed */
 };
 
 /* The list of the bridge, at the start and when another browser has changed it */
@@ -97,22 +99,72 @@ function radioOpens(r, needs) {
 	return radioDuplex(r) === 'half' && needs.length === 1 ? needs[0] : '';
 }
 
-/* A running program that the pages have started on this radio, for both directions or for one, or undefined */
-function radioUser(r) {
-	const args = (r.args || '').trim();
-	const uses = (list, side) => {
-		const at = list.indexOf('--sdr-' + side + 'device-args');
-		return list.includes('--sdr-' + side + r.driver) && (at < 0 ? '' : list[at + 1]) === args;
-	};
+/* Whether the options of a program name this radio for a side: '' for both directions, 'rx-' or 'tx-' for one */
+function namesRadio(list, r, side) {
+	if (r.driver === 'file') {
+		const at = side ? list.indexOf('--sdr-' + side + 'file') : -1;
+		return at >= 0 && list[at + 1] === r[side.slice(0, 2) + 'file'];
+	}
+	const at = list.indexOf('--sdr-' + side + 'device-args');
+	return list.includes('--sdr-' + side + r.driver) && (at < 0 ? '' : list[at + 1]) === (r.args || '').trim();
+}
 
-	return App.children.find(c => c.state !== 'ended' && ['', 'rx-', 'tx-'].some(side => uses(c.args, side)));
+/* A running program that the pages have started on this radio, for both directions or for one, or undefined */
+function radioUser(r, sides) {
+	return App.children.find(c => c.state !== 'ended' && (sides || ['', 'rx-', 'tx-']).some(side => namesRadio(c.args, r, side)));
+}
+
+/* The name under which a started program answers, or undefined */
+function nameOfChild(c) {
+	return c && App.names.find(n => App.programs[n] && App.programs[n].hello && App.programs[n].hello.pid === c.pid);
+}
+
+/* Why a program cannot have a radio for itself, or an empty text. An IQ file is read by several at once. */
+function radioBusy(r) {
+	const user = r.driver !== 'file' && radioUser(r);
+
+	return user ? '"' + r.name + '" is in use by ' + user.program + ': stop it first.' : '';
+}
+
+/* The radios that run for several programs: the names of their osmo-sdr-backend */
+function runningRadios() {
+	return App.names.filter(n => n.startsWith('osmo-sdr-backend') && App.programs[n] && App.programs[n].components.client);
+}
+
+/* What to call one of them: the names of the picked radios that it was started on, else its own */
+function runningName(name) {
+	const c = App.children.find(x => x.pid === App.programs[name].hello.pid);
+	const names = c ? Radios.list.filter(r => ['', 'rx-', 'tx-'].some(side => namesRadio(c.args, r, side))).map(r => r.name) : [];
+
+	return names.join(' and ') || name;
+}
+
+/* The settings of a radio that a running program takes over at once: its direction and its name there */
+const LIVE_SETTINGS = { rxgain: ['rx', 'gain'], txgain: ['tx', 'gain'], rxant: ['rx', 'antenna'], txant: ['tx', 'antenna'], ppm: ['', 'ppm'], correction: ['', 'ppm'] };
+
+/* Gives a changed setting of a radio to the program that runs on it; what it answers is noted for the card */
+function applyLive(r, key) {
+	const [only, setting] = LIVE_SETTINGS[key] || [];
+
+	if (!setting) return;
+	for (const side of only ? [only] : ['rx', 'tx']) {
+		const name = nameOfChild(radioUser(r, ['', side + '-']));
+		if (!name || !App.programs[name].components['sdr/' + side]) continue;
+		const text = setting === 'ppm' && correctionOf(r) !== 'ppm' ? '' : r[key === 'correction' ? 'ppm' : key];
+		const words = (side === 'rx' ? 'receive ' : 'transmit ') + setting;
+		if (text === '' && setting !== 'antenna') { Radios.live[r.id] = { ok: true, text: words + ' from the next start' }; continue; }
+		request(name, { op: 'set', addr: 'sdr/' + side + '.' + setting, value: setting === 'antenna' ? text : Number(text) }).then(a => {
+			Radios.live[r.id] = { ok: a.ok, text: words + ': ' + answerText(a) };
+			changed();
+		});
+	}
 }
 
 /* The clock of a radio: { source, reference, gps, temperature, now }, from the program that runs on it
  * alone (now is its name) or from the last reading of its parameters, or null */
 function radioClock(r) {
 	const user = radioUser(r);
-	const name = user && user.args.includes('--sdr-' + r.driver) && App.names.find(n => App.programs[n] && App.programs[n].hello && App.programs[n].hello.pid === user.pid);
+	const name = user && user.args.includes('--sdr-' + r.driver) && nameOfChild(user);
 	const v = n => App.programs[name].values['sdr/clock.' + n];
 
 	if (name && v('clock_source')) return { source: v('clock_source'), reference: v('reference'), gps: v('gps'), temperature: v('temperature'), now: name };
@@ -139,7 +191,9 @@ function radiosRefuse(needs, rx, tx) {
 
 	if (used.length > 1 && rx === tx && radioDuplex(rx) === 'half') return '"' + rx.name + '" is half duplex: pick a second radio for the other direction.';
 	for (const r of used) {
-		const user = radioDuplex(r) === 'half' && radioUser(r);
+		const running = radioUser(r);
+		if (running && running.program === 'osmo-sdr-backend' && r.driver !== 'file') return '"' + r.name + '" runs for several programs: choose it under "Radio".';
+		const user = radioDuplex(r) === 'half' && running;
 		if (user) return '"' + r.name + '" is half duplex and in use by ' + user.program + ': one program at a time.';
 	}
 	return '';
@@ -270,9 +324,20 @@ function addRadio(driver, args, name, connection) {
 	saveRadios();
 }
 
-/* The socket that a program names with --sdr-backend to take its samples from this shared receiver */
+const BACKEND_SOCKET = '@osmocom-sdr-backend';
+
+/* The socket that a program names with --sdr-backend to use this running radio */
 function backendSocket(prog) {
-	return valueOf(prog, 'client', 'socket') || '@osmocom-sdr-backend';
+	return valueOf(prog, 'client', 'socket') || BACKEND_SOCKET;
+}
+
+/* The option for the socket of another running radio: none for the first one, which has the default */
+function socketArgs() {
+	const used = runningRadios().map(n => backendSocket(App.programs[n]));
+	let n = 1;
+
+	while (used.includes(BACKEND_SOCKET + (n > 1 ? '-' + n : ''))) n++;
+	return n > 1 ? ['--socket', BACKEND_SOCKET + '-' + n] : [];
 }
 
 /* The line of JSON that osmo-sdr-list has written last, parsed, or null */
@@ -361,8 +426,89 @@ function rateFits(r, rate) {
 	return usedRates(r).every(([, rates]) => rates.some(([low, high]) => rate >= low && rate <= high));
 }
 
+/* The card that starts a radio for several programs, and the radios that run */
+function runCard() {
+	const rxRadio = radioSelect('rx'), txRadio = radioSelect('tx');
+	const kept = load('run', {});
+	const centre = el('input', { type: 'text', class: 'narrow', 'data-key': 'rxcentre' });
+	const tx = el('input', { type: 'text', class: 'narrow', 'data-key': 'txcentre' });
+	const message = el('span', { class: 'state bad', 'data-state': 'run' });
+	const button = el('button', { class: 'primary', onclick: start }, 'Start');
+	const failed = errorBox();
+	const table = keyedTable(['Radio', 'Receive centre', 'Transmit centre', 'Used by', 'Programs may tune it', ''], { 'Used by': 'words' });
+	const none = el('p', { class: 'help' }, 'No radio runs.');
+	const parts = {};
+
+	centre.value = kept.rx || '';
+	tx.value = kept.tx || '';
+
+	function start() {
+		const rx = rxRadio.value(), send = txRadio.value();
+		const fields = [['rx', centre.value.trim().replace(',', '.')], ['tx', tx.value.trim().replace(',', '.')]].filter(f => f[1]);
+		const needs = fields.map(f => f[0]);
+
+		if (!needs.length || fields.some(f => !(Number(f[1]) > 0))) { setText(message, 'Give a centre frequency in MHz.'); return; }
+		const refused = needs.map(side => side === 'rx' ? rx : send).map(r => r ? radioBusy(r) : '').find(x => x) || radiosRefuse(needs, rx, send);
+		setText(message, refused);
+		if (refused) return;
+		save('run', { rx: centre.value.trim(), tx: tx.value.trim() });
+		Object.assign(Radios.run, { child: 0, title: '', lines: '' });
+		startProgram('osmo-sdr-backend', [].concat(...fields.map(f => ['--' + f[0], f[1]]), socketArgs(), radiosArgs(needs, rx, send))).then(a => {
+			if (a.ok) Radios.run.child = a.started.child;
+			setText(message, a.ok ? '' : (a.reason || a.error));
+			changed();
+		});
+	}
+
+	function rowParts(name) {
+		const answer = el('span', { class: 'answer' });
+		const tune = el('input', { type: 'checkbox', 'aria-label': 'Programs may tune it',
+			onchange: () => request(name, { op: 'set', addr: 'client.tune', value: tune.checked }).then(a => { if (a.ok) setText(answer, ''); else showAnswer(answer, a); }) });
+		const child = () => App.children.find(c => c.pid === App.programs[name].hello.pid);
+		const stop = el('button', { class: 'danger', onclick: () => { const c = child(); if (c) request(BRIDGE, { op: 'stop', child: c.child }); } }, 'Stop');
+
+		return { tune: tune, cell: el('span', {}, tune, answer), stop: stop, child: child };
+	}
+
+	function update() {
+		const names = runningRadios();
+		const c = Radios.run.child && App.children.find(x => x.child === Radios.run.child);
+
+		rxRadio.update(true);
+		txRadio.update(true);
+		button.disabled = !App.connected || !!(c && c.state !== 'ended' && !nameOfChild(c));
+		if (Radios.run.child && (!c || c.state === 'ended')) {
+			Radios.run.child = 0;
+			if (c && c.code !== 0) takeFailure(Radios.run, c);
+		}
+		failed.update(Radios.run);
+		none.hidden = names.length > 0;
+		table.node.hidden = !names.length;
+		table.update(names, name => {
+			const p = App.programs[name], row = parts[name] || (parts[name] = rowParts(name));
+			const users = componentsOf(p, /^client\/./).map(x => x.slice(x.indexOf('/') + 1).split('/')[0]);
+
+			if (document.activeElement !== row.tune) row.tune.checked = valueOf(p, 'client', 'tune') === true;
+			row.stop.disabled = !row.child() || row.child().state === 'stopping';
+			row.stop.title = row.child() ? '' : 'It was not started from these pages';
+			return [runningName(name), mhz(valueOf(p, 'sdr/rx', 'centre')), mhz(valueOf(p, 'sdr/tx', 'centre')), users.join(', ') || 'nothing yet', row.cell, row.stop];
+		});
+		for (const name of Object.keys(parts)) if (!names.includes(name)) delete parts[name];
+	}
+
+	return {
+		node: card('Run a radio',
+			el('p', { class: 'help' }, 'A running radio serves several programs at once: check it on page 2, choose on page 3 what uses it. The centre is where it begins. A program that asks for a frequency outside of its band tunes it, if it is the only one on it and "Programs may tune it" is on.'),
+			el('div', { class: 'row' }, labelled('Receive with', rxRadio.node), labelled('Receive centre (MHz)', centre),
+				labelled('Send with', txRadio.node), labelled('Transmit centre (MHz)', tx, null), button, message),
+			el('p', { class: 'help' }, 'An empty centre leaves that direction off.'),
+			failed.node, none, table.node),
+		update: update,
+	};
+}
+
 App.pages.radios = (() => {
-	let found, picked, none, filter, only, message, findButton, version;
+	let found, picked, none, filter, only, message, findButton, version, run;
 	let adds = {}, cards = {};
 
 	function find() {
@@ -376,7 +522,9 @@ App.pages.radios = (() => {
 	}
 
 	function probe(r) {
-		Radios.notes[r.id] = 'Reading ...';
+		const busy = radioBusy(r);
+		Radios.notes[r.id] = busy ? 'Not read: ' + busy : 'Reading ...';
+		if (busy) { changed(); return; }
 		startProgram('osmo-sdr-list', (r.clock ? ['--clock-source', r.clock] : []).concat(['--probe', r.driver, r.args || ''])).then(a => {
 			if (a.ok) Radios.probing[a.started.child] = r.id;
 			else Radios.notes[r.id] = 'Not read: ' + (a.reason || a.error);
@@ -386,7 +534,7 @@ App.pages.radios = (() => {
 
 	/* A text input that keeps its value in the member key of a radio */
 	function textInput(r, key, attrs) {
-		const input = el('input', Object.assign({ type: 'text', 'data-key': key, onchange: () => { r[key] = input.value.trim(); saveRadios(); } }, attrs));
+		const input = el('input', Object.assign({ type: 'text', 'data-key': key, onchange: () => { r[key] = input.value.trim(); saveRadios(); applyLive(r, key); } }, attrs));
 
 		input.value = r[key] || '';
 		return input;
@@ -394,7 +542,7 @@ App.pages.radios = (() => {
 
 	/* A select that keeps its value in the member key of a radio; choices are [value, text] */
 	function choiceInput(r, key, choices) {
-		const select = el('select', { 'data-key': key, onchange: () => { r[key] = select.value; saveRadios(); } },
+		const select = el('select', { 'data-key': key, onchange: () => { r[key] = select.value; saveRadios(); applyLive(r, key); } },
 			choices.map(([value, text]) => el('option', { value: value }, text)));
 
 		select.value = r[key] || '';
@@ -426,6 +574,7 @@ App.pages.radios = (() => {
 			if (input.value !== '') input.value = String(Math.min(l.gain_max, Math.max(l.gain_min, Number(input.value))));
 			r[key] = input.value;
 			saveRadios();
+			applyLive(r, key);
 		} });
 
 		input.value = r[key] || '';
@@ -486,6 +635,7 @@ App.pages.radios = (() => {
 		const failed = el('p', { class: 'bad', 'data-state': 'failed', hidden: true });
 		const clock = isLive(r) ? el('p', { class: 'duplex', 'data-state': 'clock' }) : null;
 		const rx = sideGroup(r, 'rx'), tx = sideGroup(r, 'tx');
+		const live = file ? null : el('p', { class: 'duplex', 'data-state': 'live' });
 
 		correction.value = correctionOf(r);
 		if (!file) both.push(el('div', { class: 'field' }, el('span', { class: 'caption' }, 'Clock correction'), el('div', { class: 'pair' }, correction, ppm), correctionHint));
@@ -501,7 +651,7 @@ App.pages.radios = (() => {
 					el('span', { class: 'fixed' }, DRIVERS[r.driver] + (CONNECTIONS[r.connection] ? ', ' + CONNECTIONS[r.connection] : ''))),
 				!probed ? null : [labelled('Device arguments', textInput(r, 'args', { placeholder: 'the first device' }), null, 'args'), button, state],
 				el('button', { class: 'danger last', onclick: () => { Radios.list = Radios.list.filter(x => x !== r); saveRadios(); } }, 'Remove'),
-				file ? null : el('p', { class: 'duplex', 'data-state': 'duplex' }, (told ? DUPLEX_WORDS[duplex] : '') + (r.driver === 'rpitx' ? '; the program corrects the carrier by the NTP time of the computer' : '')), clock),
+				file ? null : el('p', { class: 'duplex', 'data-state': 'duplex' }, (told ? DUPLEX_WORDS[duplex] : '') + (r.driver === 'rpitx' ? '; the program corrects the carrier by the NTP time of the computer' : '')), clock, live),
 			failed,
 			el('div', { class: 'groups' },
 				el('div', { class: 'group both', 'data-group': 'both' }, el('h3', {}, file || duplex === 'full' || duplex === 'half' ? 'Both directions' : 'Radio'), el('div', { class: 'fields' }, both)),
@@ -521,6 +671,12 @@ App.pages.radios = (() => {
 				const c = radioClock(r);
 				setText(clock, radioClockText(r));
 				clock.classList.toggle('bad', !!c && c.reference === 'unlocked');
+			}
+			if (live) {
+				const user = radioUser(r), said = Radios.live[r.id];
+				if (!user) delete Radios.live[r.id];
+				setText(live, user ? 'In use by ' + user.program + '; gain, antenna and typed ppm are changed at once' + (said ? '. ' + said.text : '') : 'Not in use');
+				live.classList.toggle('bad', !!user && !!said && !said.ok);
 			}
 			failed.hidden = !note.startsWith('Not read');
 			setText(failed, note.startsWith('Not read') ? note : '');
@@ -561,9 +717,10 @@ App.pages.radios = (() => {
 			message = el('span', { class: 'state' });
 			found = keyedTable(['Device', 'Driver', 'Connection', 'Arguments', ''], { Arguments: 'wrap mono' });
 			picked = el('div', { class: 'cards' });
+			run = runCard();
 			none = el('p', { class: 'help' }, 'No radio is picked yet. Find devices above, or add one by hand.');
 			main.append(
-				el('p', { class: 'steps' }, 'Pick the radios here, check them on page 2, then choose on page 3 what runs on them.'),
+				el('p', { class: 'steps' }, 'Pick the radios here, set them up and start them. Page 2 checks a running radio, page 3 chooses what uses it.'),
 				el('div', { class: 'split' },
 					card('Find devices',
 						el('div', { class: 'row' }, labelled('Search with', only), labelled('Only', filter, null, 'grow'), findButton),
@@ -575,7 +732,7 @@ App.pages.radios = (() => {
 						argsHelp)),
 				el('h2', {}, 'Radios picked'),
 				el('p', { class: 'help' }, 'An empty field leaves the choice to the device and the program. "Read parameters" opens the radio for a moment, no program may use it meanwhile; then its gain range, antennas and sample rates are shown here.'),
-				none, picked);
+				none, picked, run.node);
 		},
 		update() {
 			const child = Radios.finding && App.children.find(c => c.child === Radios.finding);
@@ -606,6 +763,7 @@ App.pages.radios = (() => {
 				return [d.label, DRIVERS[d.driver] || d.driver, CONNECTIONS[d.connection] || '', d.args, adds[k]];
 			});
 			none.hidden = Radios.list.length > 0;
+			run.update();
 			for (const r of Radios.list) {
 				if (!cards[r.id]) {
 					cards[r.id] = radioCard(r);

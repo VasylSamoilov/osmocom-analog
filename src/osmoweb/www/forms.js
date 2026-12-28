@@ -298,6 +298,31 @@ function childState(c) {
 	return { text: 'failed (' + (c.code < 0 ? 'signal ' + -c.code : 'exit code ' + c.code) + ')', cls: 'bad' };
 }
 
+/* The last lines of an output, from the first one that names an error if there is one among them */
+function lastErrors(text) {
+	const last = plain(text || '').split('\n').map(l => l.trimEnd()).filter(l => l).slice(-12);
+	const first = last.findIndex(l => /\b(ERROR|FATAL)\b/.test(l));
+
+	return (first < 0 ? last.slice(-6) : last.slice(first)).join('\n');
+}
+
+/* Puts into state = { title, lines } how a started program that has ended with an error did so */
+function takeFailure(state, child) {
+	request(BRIDGE, { op: 'output', child: child.child }).then(a => {
+		state.title = child.program + ' has ' + childState(child).text;
+		state.lines = lastErrors(a.text) || 'It has written nothing.';
+		changed();
+	});
+}
+
+/* The box with such a state; it is hidden while the title is empty */
+function errorBox() {
+	const title = el('strong', {}), text = el('pre', {});
+	const node = el('div', { class: 'error-box', role: 'alert', hidden: true }, title, text);
+
+	return { node: node, update: state => { node.hidden = !state.title; setText(title, state.title); setText(text, state.lines); text.hidden = !state.lines; } };
+}
+
 /* The programs the bridge has started, with their state, stop and forget, and the output of one */
 function childrenPanel() {
 	const table = keyedTable(['Program', 'State', 'Started', 'Command', 'Output', ''], { State: 'state-cell', Started: 'time', Command: 'wrap mono' });
