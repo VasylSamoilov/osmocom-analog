@@ -143,14 +143,20 @@ function runningName(name) {
 const LIVE_SETTINGS = { rxgain: ['rx', 'gain'], txgain: ['tx', 'gain'], rxant: ['rx', 'antenna'], txant: ['tx', 'antenna'], ppm: ['', 'ppm'], correction: ['', 'ppm'] };
 
 /* Gives a changed setting of a radio to the program that runs on it; what it answers is noted for the card.
- * A value that it refuses gives way to the one before, old. */
-function applyLive(r, key, old) {
+ * A value that it refuses gives way to the one before, old. oneSide: only for 'rx' or 'tx'. */
+function applyLive(r, key, old, oneSide) {
 	const [only, setting] = LIVE_SETTINGS[key] || [], tried = r[key];
 
 	if (!setting) return;
-	for (const side of only ? [only] : ['rx', 'tx']) {
-		const name = nameOfChild(radioUser(r, ['', side + '-']));
-		if (!name || !App.programs[name].components['sdr/' + side]) continue;
+	for (const side of oneSide ? [oneSide] : only ? [only] : ['rx', 'tx']) {
+		const user = radioUser(r, ['', side + '-']), name = nameOfChild(user);
+		if (!user) continue;
+		if (!name || !App.programs[name].synced) {
+			/* the program has started and does not answer yet */
+			setTimeout(() => { if (r[key] === tried) applyLive(r, key, old, side); }, 300);
+			continue;
+		}
+		if (!App.programs[name].components['sdr/' + side]) continue;
 		const text = setting === 'ppm' && correctionOf(r) !== 'ppm' ? '' : r[key === 'correction' ? 'ppm' : key];
 		const words = (side === 'rx' ? 'receive ' : 'transmit ') + setting;
 		if (text === '' && setting !== 'antenna') { Radios.live[r.id] = { ok: true, text: words + ' from the next start' }; continue; }
