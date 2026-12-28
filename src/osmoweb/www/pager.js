@@ -44,13 +44,13 @@ App.pages.pager = (() => {
 					cancel ? el('button', { onclick: () => request(name, { op: 'do', addr: path + '.cancel' }) }, 'Cancel') : ''];
 			});
 			const happened = prog.events.filter(e => e.addr === system + '/queue.sent');
-			sent.update(happened.map(e => String(e.seq)), key => {
-				const e = happened.find(x => String(x.seq) === key);
+			sent.update(happened.map(e => String(e.number)), key => {
+				const e = happened.find(x => String(x.number) === key);
 				return [when(e.t), show(e.values.msg), show(e.values.to), show(e.values.type)];
 			});
 			const got = prog.events.filter(e => e.addr === system + '.received');
-			received.update(got.map(e => String(e.seq)), key => {
-				const e = got.find(x => String(x.seq) === key);
+			received.update(got.map(e => String(e.number)), key => {
+				const e = got.find(x => String(x.number) === key);
 				return [when(e.t), Object.entries(e.values).map(([k, v]) => k + ': ' + show(v)).join(', ')];
 			});
 		},

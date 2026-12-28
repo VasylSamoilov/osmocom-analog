@@ -128,6 +128,16 @@ function addProgram(name) {
 	request(name, { op: 'hello' }).then(a => { prog.hello = a; });
 	request(name, { op: 'list' }).then(a => takeList(prog, a));
 	request(name, { op: 'subscribe', addr: '', every: 0.5 });
+	/* asked behind the subscription: an event may come twice, but none is missed */
+	request(name, { op: 'history' }).then(a => { for (const e of a.events || []) takeHappened(prog, Object.assign({ past: true }, e)); changed(); });
+}
+
+/* Keep an event of a program in the order of the numbers, once */
+function takeHappened(prog, e) {
+	if (prog.events.some(x => x.number === e.number)) return;
+	prog.events.push(e);
+	prog.events.sort((a, b) => a.number - b.number);
+	if (prog.events.length > 1000) prog.events.shift();
 }
 
 /* The running programs as the bridge has listed them */
@@ -168,8 +178,7 @@ function takeEvent(prog, m) {
 	} else if (m.event === 'synced') {
 		prog.synced = true;
 	} else if (m.event === 'happened') {
-		prog.events.push(m);
-		if (prog.events.length > 200) prog.events.shift();
+		takeHappened(prog, m);
 	}
 }
 

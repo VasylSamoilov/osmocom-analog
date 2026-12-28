@@ -21,7 +21,7 @@ without it.
 | FM radio | each station of `osmoradio`: tuning while it runs (a frequency in MHz, steps, a click into the spectrum, or a search for the next station; not with several stations; a running radio may refuse it), the spectrum of this program or of the running radio that it uses, frequency, level, signal to noise, pilot, stereo; RDS as received (name, text, PI, type, clock, traffic flags, errors); the received audio in the browser with a level meter; receiver settings; for a sent station the RDS that is sent, changeable while it runs. The sound goes on while another page is shown, "Mute" in the header stops it. |
 | Pager | send a message, the queue, what was sent and received. |
 | Overview | all running programs, their radio, channels and counts; the programs started from the pages with their output. |
-| All values | every component of a program with its settings, status and actions; one request as JSON; the events. |
+| All values | every component of a program with its settings, status and actions; one request as JSON; the events, with those from before the page was opened (the program keeps the last 100 of each kind). |
 
 At the top of the pages FM radio, Pager and All values is the number of settings of the program that
 were changed and not saved. Opened, the line lists them with the value before and the value now.

@@ -6,6 +6,7 @@ libcontrol_a_SOURCES = \
 	json.c \
 	control.c \
 	config.c \
+	history.c \
 	pages.c \
 	private.c \
 	stream.c
@@ -13,6 +14,7 @@ libcontrol_a_SOURCES = \
 noinst_HEADERS = \
 	json.h \
 	control.h \
+	history.h \
 	pages.h \
 	private.h \
 	stream.h

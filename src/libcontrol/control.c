@@ -23,6 +23,7 @@
 #include <arpa/inet.h>
 #include "../liblogging/logging.h"
 #include "control.h"
+#include "history.h"
 #include "private.h"
 
 #define MAX_CLIENTS	16
@@ -1245,18 +1246,25 @@ static json_out_t *event_out(client_t *client)
 	return (client == asking) ? &client->later : &client->out;
 }
 
-static void event_open(client_t *client, const char *event, const char *addr)
+/* The time now in seconds since 1970, to the ms */
+static double moment(void)
 {
-	json_out_t *out = event_out(client);
 	struct timespec t;
 
 	clock_gettime(CLOCK_REALTIME, &t);
+	return (double)t.tv_sec + (double)(t.tv_nsec / 1000000) / 1000.0;
+}
+
+static void event_open(client_t *client, const char *event, const char *addr)
+{
+	json_out_t *out = event_out(client);
+
 	json_open(out, NULL, '{');
 	json_string(out, "event", event);
 	if (addr)
 		json_string(out, "addr", addr);
 	json_integer(out, "seq", ++client->events);
-	json_number(out, "t", (double)t.tv_sec + (double)(t.tv_nsec / 1000000) / 1000.0);	/* seconds since 1970, to the ms */
+	json_number(out, "t", moment());
 }
 
 static void event_end(client_t *client)
@@ -1554,10 +1562,13 @@ void control_event(const control_component_t *component, const char *name, const
 	const control_field_t *f;
 	const subscription_t *sub;
 	const entry_t *e;
-	json_out_t *out;
+	json_out_t values = { 0 };
+	unsigned long number;
 	char addr[256];
 	int i;
 
+	if (listen_fd < 0)
+		return;
 	for (event = component->events; event && event->name && strcmp(event->name, name); event++)
 		;
 	for (e = entries; e && e->c != component; e = e->next)
@@ -1565,19 +1576,47 @@ void control_event(const control_component_t *component, const char *name, const
 	if (!event || !event->name || !e)
 		return;
 	snprintf(addr, sizeof(addr), "%s.%s", component->path, name);
+	json_open(&values, NULL, '{');
+	for (f = event->fields; f && f->name; f++)
+		write_field(&values, f->name, f, data);
+	json_close(&values, '}');
+	if (values.nomem) {
+		json_free(&values);
+		return;
+	}
+	number = history_add(addr, moment(), values.text);
 	for (i = 0; i < MAX_CLIENTS; i++) {
 		for (sub = clients[i].subscriptions; sub && (sub->field || !covers(sub, component->path)); sub = sub->next)
 			;
 		if (!sub || clients[i].closing)
 			continue;
-		out = event_out(&clients[i]);
 		event_open(&clients[i], "happened", addr);
-		json_open(out, "values", '{');
-		for (f = event->fields; f && f->name; f++)
-			write_field(out, f->name, f, data);
-		json_close(out, '}');
+		json_integer(event_out(&clients[i]), "number", number);
+		json_text(event_out(&clients[i]), "values", values.text);
 		event_end(&clients[i]);
 	}
+	json_free(&values);
+}
+
+/* Whether the address of an event, "<path>.<name>", is this address or belongs to a component at or below it */
+static int event_covered(const char *event, const char *addr)
+{
+	size_t len = strlen(addr);
+
+	return !len || (!strncmp(event, addr, len) && (!event[len] || event[len] == '/' || (event[len] == '.' && !strchr(addr, '.'))));
+}
+
+static void do_history(json_out_t *out, const json_node_t *request, const char *addr)
+{
+	const json_node_t *after = json_get(request, "after");
+
+	if (after && (after->type != JSON_NUMBER || atof(after->text) < 0.0)) {
+		answer_error(out, request, EINVAL, "\"after\" is the number of an event");
+		return;
+	}
+	answer(out, request, 1);
+	history_write(out, addr, after ? strtoul(after->text, NULL, 10) : 0, event_covered);
+	answer_end(out);
 }
 
 static void do_subscribe(client_t *client, const json_node_t *request, const char *addr, double now)
@@ -1908,6 +1947,8 @@ static int serve_request(client_t *client, char *line, double now)
 		do_subscribe(client, request, addr, now);
 	else if (!strcmp(op, "unsubscribe"))
 		do_unsubscribe(client, request, addr);
+	else if (!strcmp(op, "history"))
+		do_history(&client->out, request, addr);
 	else if (!strcmp(op, "stream"))
 		do_stream(client, request, addr);
 	else if (!strcmp(op, "unstream"))
@@ -2560,6 +2601,7 @@ void control_stop(void)
 	close(listen_fd);
 	listen_fd = -1;
 	control_remove(&program_component);
+	history_clear();
 	if (unlink_path)
 		unlink(unlink_path);
 	free(unlink_path);

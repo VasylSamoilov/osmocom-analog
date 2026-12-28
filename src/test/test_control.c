@@ -15,6 +15,7 @@
 #include <sys/wait.h>
 #include "../liblogging/logging.h"
 #include "../libcontrol/control.h"
+#include "../libcontrol/history.h"
 
 void osmo_cc_set_log_cat(int cc_log_cat);
 void osmo_cc_set_log_cat(int __attribute__((unused)) cc_log_cat) {}
@@ -493,7 +494,7 @@ static void test_subscription(int fd)
 	control_event(&fixed, "heard", &(heard_t){ 1, "" });
 	poll_control(1);
 	got = take(fd);
-	check(count(got, "\n") == 2 && strstr(got, "{\"event\":\"happened\",\"addr\":\"sdr/rx.heard\",\"seq\":") == got
+	check(count(got, "\n") == 2 && strstr(got, "{\"event\":\"happened\",\"addr\":\"sdr/rx.heard\",\"seq\":") == got && count(got, "\"number\":") == 2
 	      && strstr(got, "\"values\":{\"ric\":1234,\"text\":\"a \\\"b\\\"\"}}") && strstr(got, "\"sdr/rx.full\"") && strstr(got, "\"values\":{}}"), "what happens is told once");
 	stamp = strstr(got, "\"t\":");
 	at = stamp ? strtod(stamp + 4, &end) : 0.0;
@@ -519,6 +520,72 @@ static void test_subscription(int fd)
 }
 
 /* A subscription to one value, and to addresses where nothing is */
+/* The events that a client has missed */
+static void test_history(int fd)
+{
+	char request[100], first[40], second[40];
+	unsigned long number;
+	const char *got;
+	int i;
+
+	history_clear();
+	expect(fd, "{\"id\":1,\"op\":\"history\"}", "{\"id\":1,\"ok\":true,\"events\":[]}");
+	control_event(&rx, "heard", &(heard_t){ 1234, "a \"b\"" });
+	control_event(&rx, "full", NULL);
+	got = ask(fd, "{\"id\":2,\"op\":\"history\"}");
+	number = strstr(got, "\"number\":") ? strtoul(strstr(got, "\"number\":") + 9, NULL, 10) : 0;
+	snprintf(first, sizeof(first), "\"number\":%lu,", number);
+	snprintf(second, sizeof(second), "\"number\":%lu,", number + 1);
+	check(number > 0 && strstr(got, "{\"id\":2,\"ok\":true,\"events\":[{\"addr\":\"sdr/rx.heard\",") == got && strstr(got, second)
+	      && strstr(got, "\"values\":{\"ric\":1234,\"text\":\"a \\\"b\\\"\"}},{\"addr\":\"sdr/rx.full\",") && count(got, "\"addr\"") == 2, "history: the events so far");
+	snprintf(request, sizeof(request), "{\"op\":\"history\",\"addr\":\"sdr/rx\",\"after\":%lu}", number);
+	got = ask(fd, request);
+	check(count(got, "\"addr\"") == 1 && strstr(got, second), "those after a number, below a path");
+	got = ask(fd, "{\"op\":\"history\",\"addr\":\"sdr/rx.heard\"}");
+	check(count(got, "\"addr\"") == 1 && strstr(got, first), "those of one address");
+	check(!strstr(ask(fd, "{\"op\":\"history\",\"addr\":\"sdr/r\"}"), "\"addr\""), "a part of a name is no path");
+	check(!!strstr(ask(fd, "{\"op\":\"history\",\"after\":-1}"), "EINVAL"), "a negative number is refused");
+	/* a frequent event does not push out another one */
+	for (i = 0; i < 150; i++)
+		control_event(&rx, "heard", &(heard_t){ i, "x" });
+	got = ask(fd, "{\"op\":\"history\"}");
+	check(count(got, "\"sdr/rx.heard\"") == 100 && count(got, "\"sdr/rx.full\"") == 1 && strstr(got, "\"ric\":50,") && !strstr(got, "\"ric\":49,")
+	      && strstr(got, "\"ric\":149,"), "the last 100 of each event are kept");
+	snprintf(request, sizeof(request), "{\"op\":\"history\",\"after\":%lu}", number + 151);
+	check(!strstr(ask(fd, request), "\"addr\""), "nothing after the last one");
+}
+
+static int any_event(const char __attribute__((unused)) *event, const char __attribute__((unused)) *addr)
+{
+	return 1;
+}
+
+/* The history has at most 1 MB */
+static void test_history_size(void)
+{
+	static char values[30010];
+	json_out_t out = { 0 };
+	unsigned long number = 0;
+	int i, n;
+
+	history_clear();
+	memset(values, '1', sizeof(values) - 1);
+	for (i = 0; i < 60; i++)
+		number = history_add("a.b", 1.5, values);
+	json_open(&out, NULL, '{');
+	history_write(&out, "", 0, any_event);
+	json_close(&out, '}');
+	n = count(out.text, "\"number\"");
+	check(!out.nomem && n == (1 << 20) / 30100 && strstr(out.text, "\"addr\":\"a.b\"") != NULL, "above 1 MB the oldest events go");
+	json_reset(&out);
+	json_open(&out, NULL, '{');
+	history_write(&out, "", number - 1, any_event);
+	json_close(&out, '}');
+	check(count(out.text, "\"number\"") == 1, "the last one is there");
+	json_free(&out);
+	history_clear();
+}
+
 static void test_field_subscription(int fd)
 {
 	const char *got;
@@ -1146,6 +1213,7 @@ static void test_tool(const char *path)
 	check(last_page.ric == 99 && !strcmp(last_page.text, "a \"b\""), "the arguments arrive");
 	run_tool(path, "list sdr/rx", 0, "  sdr/rx.gain  (double, dB, 0 .. 60, default = 20)\n");
 	run_tool(path, "list sdr/rx", 0, " events\n  sdr/rx.heard\n      a page\n      ric  (int)\n");
+	run_tool(path, "history sdr/rx.full", 0, "  sdr/rx.full  \n");
 	run_tool(path, "-j get sdr/rx.gain", 2, "");
 	run_tool(path, "get x", 1, "ENOENT");
 	run_tool(path, "set x", 2, "Wrong command");
@@ -1192,6 +1260,7 @@ int main(void)
 	fd = client(path);
 	test_operations(fd);
 	test_subscription(fd);
+	test_history(fd);
 	test_field_subscription(fd);
 	test_overlap(fd);
 	test_answer_first(fd);
@@ -1206,6 +1275,7 @@ int main(void)
 	test_program(path);
 	test_tcp_tool(full);
 	test_names(full);
+	test_history_size();
 	control_remove(&rx);
 	control_remove(&fixed);
 	rmdir(full);

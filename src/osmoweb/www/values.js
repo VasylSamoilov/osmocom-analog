@@ -47,8 +47,8 @@ App.pages.values = (() => {
 			for (const path of Object.keys(panels)) {
 				if (!prog.components[path]) { panels[path].details.remove(); delete panels[path]; }
 			}
-			events.update(prog.events.map(e => String(e.seq)), key => {
-				const e = prog.events.find(x => String(x.seq) === key);
+			events.update(prog.events.map(e => String(e.number)), key => {
+				const e = prog.events.find(x => String(x.number) === key);
 				return [when(e.t), e.addr, JSON.stringify(e.values)];
 			});
 		},

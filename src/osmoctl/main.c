@@ -43,6 +43,7 @@ static void print_help(const char *name)
 	printf(" do <component>.<action> [<argument>=<value> ...]\n");
 	printf(" watch [<address> [<seconds>]]          the values, then every change; at most\n");
 	printf("                                        this often (default = 0.1)\n");
+	printf(" history [<address>]                    the last events, 100 of each kind at most\n");
 	printf(" stream <component>.<stream> [<seconds>]\n");
 	printf("                                        the samples to standard output, float; the\n");
 	printf("                                        channels of a frame follow each other\n");
@@ -385,6 +386,14 @@ static void print_list(const json_node_t *answer)
 	}
 }
 
+/* What has happened: the time, the address and the values */
+static void print_happened(const json_node_t *event)
+{
+	printf("%s  %s  ", moment_text(text_of(event, "t")), text_of(event, "addr"));
+	print_value(json_get(event, "values"));
+	printf("\n");
+}
+
 static int print_answer(const json_node_t *answer)
 {
 	const json_node_t *n, *v;
@@ -411,6 +420,8 @@ static int print_answer(const json_node_t *answer)
 	} else if (json_get(answer, "components")) {
 		print_list(answer);
 	}
+	for (n = json_get(answer, "events") ? json_get(answer, "events")->child : NULL; n; n = n->next)
+		print_happened(n);
 	if ((v = json_get(answer, "value"))) {
 		print_value(v);
 		printf("\n");
@@ -448,13 +459,15 @@ static int watch(void)
 				return 2;
 			if (!strcmp(text_of(n, "event"), "synced")) {
 				printf("--\n");
+			} else if (!strcmp(text_of(n, "event"), "happened")) {
+				print_happened(n);
 			} else {
 				printf("%s  %s", moment_text(text_of(n, "t")), text_of(n, "addr"));
 				if (json_get(n, "value")) {
 					printf(" = ");
 					print_value(json_get(n, "value"));
 				} else if (json_get(n, "values")) {
-					printf(!strcmp(text_of(n, "event"), "added") ? "  added  " : "  ");
+					printf("  added  ");
 					print_value(json_get(n, "values"));
 				} else {
 					printf("  %s", text_of(n, "event"));
@@ -734,7 +747,7 @@ int main(int argc, char *argv[])
 	if (!strcmp(command, "hello") || !strcmp(command, "raw")) {
 		if (argc != 2)
 			rc = -EINVAL;
-	} else if (!strcmp(command, "list") || !strcmp(command, "get")) {
+	} else if (!strcmp(command, "list") || !strcmp(command, "get") || !strcmp(command, "history")) {
 		if (argc > 3)
 			rc = -EINVAL;
 	} else if (!strcmp(command, "set") && argc == 4 && strchr(addr, '.')) {

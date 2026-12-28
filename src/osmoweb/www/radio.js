@@ -237,11 +237,11 @@ function tuner(name, path) {
 		down.hidden = up.hidden = !can;
 		stop.hidden = !can;
 		stop.disabled = !on;
-		const seq = last ? last.seq : null, old = searchSeen === undefined;
+		const seq = last ? last.number : null, old = searchSeen === undefined;
 
 		if (seq === searchSeen) return;
 		searchSeen = seq;
-		if (!last || old) return;
+		if (!last || old || last.past) return;
 		if (last.values.found) setText(answer, ''); else showAnswer(answer, { ok: false, reason: 'No station found.' });
 	};
 

@@ -18,6 +18,7 @@ the networks' own settings, follow. `osmoconvert` measures the levels only with
     osmo-ctl nmt get sdr/rx/level          values below a path
     osmo-ctl nmt get sdr/rx/ch0.offset     one value
     osmo-ctl nmt watch sdr/rx 1            the values, then changes, at most once a second
+    osmo-ctl nmt history nmt/sms           what has happened there, the last 100 of each kind
     osmo-ctl nmt do sdr/bias.calibrate     an action
     osmo-ctl nmt stream nmt/ch0.wave 10 >f the samples of 10 s, float
 
@@ -308,6 +309,7 @@ if given, comes back in the answer.
 | `do` | `addr`, `args` by name | `result`, if the action has one |
 | `subscribe` | `addr` of a path or of one value, `every` (seconds, 0.05 or more, default 0.1) | `every`, `covers`: the components that it covers now; then events, see below |
 | `unsubscribe` | `addr` as subscribed | |
+| `history` | `addr` (optional) of a path or of one event, `after` (optional): the number of an event | `events`: what has happened, see below |
 | `stream` | `addr` of a stream | `stream`: format, channels, rate, unit, frames of the ring; with a descriptor, see below |
 | `unstream` | `addr` of a stream | |
 
@@ -379,7 +381,15 @@ A component that goes right after it came still has both lines. A subscription t
 What happens at one moment, a message received, is told once, at once, as `happened`; `list` shows the
 `events` of a component:
 
-    {"event":"happened","addr":"nmt/sms.received","seq":81,"t":1798078204.31,"values":{"from":"5123456","to":"555","text":"Hello"}}
+    {"event":"happened","addr":"nmt/sms.received","seq":81,"t":1798078204.31,"number":12,"values":{"from":"5123456","to":"555","text":"Hello"}}
+
+`number` counts the events of the program from 1, the same for every client. The program keeps the last
+100 events of each address, 1 MB of all, for clients that come later. `history` gives them, the oldest first,
+with `after` only those with a higher number. A client that wants all subscribes first and asks then: an
+event that comes both ways has the same number.
+
+    {"id":4,"op":"history","addr":"nmt/sms","after":10}
+    {"id":4,"ok":true,"events":[{"addr":"nmt/sms.received","number":12,"t":1798078204.31,"values":{"from":"5123456","to":"555","text":"Hello"}}]}
 
 ### Streams
 
