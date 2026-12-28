@@ -186,6 +186,24 @@ static int client_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, cha
 	return sdr_backend_tune(b, slot, request, &state, tune_device, why, len);
 }
 
+/* The programs that wait for the device to register */
+static void register_poll(sdr_backend_t *b)
+{
+	sdr_front_msg_t state[2] = { 0 };
+	int tx;
+
+	for (tx = 0; tx < 2; tx++) {
+		if (sdr_control_get_front(tx, &state[tx]) < 0)
+			state[tx].magic = 0;
+		state[tx].tx = tx;
+		state[tx].may_tune = clients_tune();
+	}
+	if (sdr_backend_register(b, state, tune_device)) {
+		front_state(b, 0);
+		front_state(b, 1);
+	}
+}
+
 /* The device is set only here, in the main loop, for the control socket and for the programs */
 static void front_poll(sdr_backend_t *b)
 {
@@ -195,6 +213,7 @@ static void front_poll(sdr_backend_t *b)
 
 	front_state(b, 0);
 	front_state(b, 1);
+	register_poll(b);
 	while ((slot = sdr_backend_take_front(b, &request)) >= 0) {
 		why[0] = '\0';
 		if (request.what & SDR_FRONT_FREQ)

@@ -123,7 +123,7 @@ only its stations. `osmo-sdr-backend` also has:
 
 | component | what |
 |---|---|
-| `client` | `tune` (default on, `--client-tune yes` or `no`): a program gets another receive or transmit frequency when it asks for it. Within the band of the device only its own channel moves; beyond it the device is tuned, but only for the only program on it. `now`: the number of programs on it; `socket`: what a program names with `--sdr-backend` to come to it |
+| `client` | `tune` (default on, `--client-tune yes` or `no`): a program gets another receive or transmit frequency when it asks for it, also when it starts. Within the band of the device only its own channel moves; beyond it the device is tuned, but only for the only program on it. `now`: the number of programs on it; `socket`: what a program names with `--sdr-backend` to come to it |
 | `client/<name>/<n>` | a program on it: rate, channels and the lists of their frequencies in Hz (`rx_freq`, `tx_freq`), samples lost between the two |
 | `airtime/<Hz>` | a frequency that programs share: who has the air time, who waits and sends, seconds without a grant; `force_release` takes the air time from its holder |
 

@@ -105,7 +105,7 @@ typedef struct sdr_air_msg {
  * process has channels on it, and sends an ANSWER, after the new STATE.
  * SDR_FRONT_FREQ asks for another frequency of one channel of the program. Whether that is granted is a
  * setting of the backend. Within the band of the device only this channel moves. Beyond it the device is tuned, if
- * it can be and no other process has channels on it.
+ * it can be and no other process has channels on it. A registration with channels beyond the band is such a request, too.
  */
 #define SDR_FRONT_MAGIC		0x54524653	/* "SFRT" */
 
@@ -179,6 +179,10 @@ void sdr_backend_answer_front(sdr_backend_t *b, int slot, const sdr_front_msg_t 
 /* A request with SDR_FRONT_FREQ that sdr_backend_take_front() has given: done with the state of the direction and move(),
  * which tunes a direction of the device to a centre (Hz), 0 or -errno. 0, or -errno with the reason in why. The answer has to follow. */
 int sdr_backend_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, const sdr_front_msg_t *state, int (*move)(int tx, double centre), char *why, size_t len);
+/* The programs that register with channels outside of the band wait for this, for the thread that may set the device: it
+ * is tuned to them as for a request with SDR_FRONT_FREQ, or they are refused. state: of RX and TX, move() as there.
+ * The number of programs answered */
+int sdr_backend_register(sdr_backend_t *b, const sdr_front_msg_t state[2], int (*move)(int tx, double centre));
 /* the state of a direction as it is now, sent to the programs that do not have it yet */
 void sdr_backend_front_state(sdr_backend_t *b, const sdr_front_msg_t *state);
 

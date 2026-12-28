@@ -452,8 +452,10 @@ direction is asked for on its own. The backend decides:
 - Within the usable part of the band only the channels of this program in that direction are made anew; the device and the other
   programs are not touched. The device thread takes the new filters between two blocks.
 - Beyond it the device is tuned, only if no other process has channels on it (`EBUSY` with their names) and it is not
-  an IQ file (`ERANGE` with the band). A single channel is put beside the middle of the band, where the DC of the
-  receiver or the carrier leakage of the transmitter is.
+  an IQ file (`ERANGE` with the band). No channel is put on the middle of the band, where the DC of the
+  receiver or the carrier leakage of the transmitter is, as far as the band has room.
+- A program that registers with channels beyond the band is treated the same way before it gets its answer, so it
+  starts wherever the device was. Its channels have to fit into the band together.
 
 For a receive channel the answer has the first row of the program's ring from the new frequency; the rows before are dropped. The filters
 begin with silence, so a strong signal near the new channel is heard for less than 0.5 ms at its start.

@@ -436,7 +436,13 @@ static void *front_loop(void *arg)
 	int slot, rc;
 
 	while (front_run) {
+		sdr_front_msg_t state[2] = { front_now, front_now };
+
 		sdr_backend_front_state(b, &front_now);
+		state[1].tx = 1;
+		state[1].centre = 0.0;
+		sdr_backend_front_state(b, &state[1]);
+		sdr_backend_register(b, state, fake_move);
 		while ((slot = sdr_backend_take_front(b, &request)) >= 0) {
 			if (request.what == SDR_FRONT_FREQ) {
 				why[0] = '\0';
@@ -662,6 +668,56 @@ static void tune_tx_tests(sdr_backend_t *b, int dsp)
 	sdr_client_close(&c);
 }
 
+/* a program comes with channels beyond the band of the device */
+static void register_tests(sdr_backend_t *b)
+{
+	const double near = 100000.0, far = 5e6, wide[2] = { 5e6, 7e6 }, three[3] = { 9e6, 9.1e6, 9.2e6 };
+	sdr_backend_client_t seen;
+	sdr_client_t a, c;
+	char err[256] = "";
+	pthread_t tid;
+	int rc, i;
+
+	printf("A program registers beyond the band:\n");
+	front_start(b, &tid);
+	usleep(50000);
+	front_now.may_tune = 0;
+	rc = sdr_client_open(&a, sock_name, "A", DSP, 1, &far, 0, NULL, 200, 0, err, sizeof(err));
+	check(rc < 0 && strstr(err, "client.tune"), "the backend does not let programs tune: refused, the reason comes back", rc, "");
+	front_now.may_tune = 1;
+	front_now.live = 0;
+	rc = sdr_client_open(&a, sock_name, "A", DSP, 1, &far, 0, NULL, 200, 0, err, sizeof(err));
+	check(rc < 0 && strstr(err, "outside"), "a device that stays: refused", rc, "");
+	front_now.live = 1;
+	rc = sdr_client_open(&a, sock_name, "A", DSP, 2, wide, 0, NULL, 200, 0, err, sizeof(err));
+	check(rc < 0 && strstr(err, "apart") && moved_to != 6e6, "two channels wider than the band: refused", rc, "");
+	moved_to = 0.0;
+	rc = sdr_client_open(&a, sock_name, "A", DSP, 1, &near, 0, NULL, 200, 0, err, sizeof(err));
+	check(rc == 0 && moved_to == 0.0, "within the band: the device stays", rc, "");
+	moved_tx = 0;
+	rc = sdr_client_open(&c, sock_name, "A", DSP, 0, NULL, 1, &far, 200, DSP / 50, err, sizeof(err));
+	check(rc == 0 && moved_tx && c.tx_centre == moved_to && fabs(far - moved_to) < 0.4 * FS, "a transmit channel beyond it: the transmitter is tuned", moved_to / 1e6, "MHz");
+	sdr_client_close(&c);
+	sdr_client_close(&a);
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+	rc = sdr_client_open(&a, sock_name, "A", DSP, 1, &far, 0, NULL, 200, 0, err, sizeof(err));
+	for (i = 0; i < SDR_ENGINE_MAX_GROUPS; i++)
+		if (sdr_backend_get_client(b, i, &seen) == 0)
+			break;
+	check(rc == 0 && !moved_tx && a.rx_centre == moved_to && i < SDR_ENGINE_MAX_GROUPS && seen.rx_freq[0] == far, "a receive channel beyond it: the receiver is tuned",
+	      moved_to / 1e6, "MHz");
+	sdr_client_close(&a);
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+	rc = sdr_client_open(&a, sock_name, "A", DSP, 3, three, 0, NULL, 200, 0, err, sizeof(err));
+	/* a channel uses 0.4 of its rate on each side */
+	check(rc == 0 && fabs(moved_to - three[1]) >= 1.49 * 0.4 * DSP && fabs(moved_to - three[1]) < 0.4 * FS, "three channels: the middle of the band is not on the second one",
+	      (moved_to - three[1]) / 1e3, "kHz");
+	sdr_client_close(&a);
+	front_stop(tid);
+}
+
 /* another process has channels, too */
 static void front_shared(sdr_backend_t *b)
 {
@@ -688,6 +744,9 @@ static void front_shared(sdr_backend_t *b)
 		check(rc == 0, "within the band: granted", rc, "");
 		sdr_client_close(&c);
 	}
+	f = 5e6;
+	rc = sdr_client_open(&c, sock_name, "A", DSP, 1, &f, 0, NULL, 200, 0, err, sizeof(err));
+	check(rc < 0 && strstr(err, "G/") && moved_to == 0.0, "a program registers beyond the band while G is there: refused, G is named", rc, "");
 	front_stop(tid);
 }
 
@@ -839,6 +898,10 @@ int main(void)
 	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
 		usleep(10000);
 	tune_tx_tests(b, 5 * DSP);
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+
+	register_tests(b);
 	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
 		usleep(10000);
 
