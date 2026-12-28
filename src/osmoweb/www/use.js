@@ -11,10 +11,23 @@ function hzOf(text) {
 	return String(Math.round(Number(text) * 1e6));
 }
 
+/* The option of each channel typed */
+function channelArgs(f) {
+	return [].concat(...words(f.channels).map(c => ['-k', c]));
+}
+
+/* The paging channel of an RTMS area for phones whose numbers begin with 7 or 8: 193 to 196 for 8 and
+ * 197 to 200 for 7, by the first digit of the booking-in code of the area */
+function rtmsPaging(area, phones) {
+	const digit = { Torino: 1, Ancona: 1, Cagliari: 1, Roma: 2, Milano: 2, Venezia: 3, Catania: 3, Firenze: 3, Bologna: 4, Napoli: 4 }[area];
+
+	return (phones === '7' ? 196 : 192) + digit;
+}
+
 /* The tasks: what to do, the program that does it, the fields asked for, and the options made of
  * them. needs names the directions that the task uses at once; rxClock: the program keeps the
  * receive stream open as the clock while it sends. A field is [key, label, default, kind]; kind
- * 'check' is a checkbox, 'narrow' a short input. missing says what ready() still waits for. */
+ * 'check' is a checkbox, 'narrow' a short input, a list the choices of a select (values, or [value, text]). missing says what ready() still waits for. */
 const TASKS = [
 	{
 		id: 'fm-listen', group: 'Listen', label: 'FM broadcast radio with RDS', program: 'osmoradio', page: 'radio', needs: ['rx'],
@@ -36,27 +49,91 @@ const TASKS = [
 		id: 'pager-listen', group: 'Listen', label: 'Pager messages on air', page: 'pager', needs: ['rx'],
 		fields: [['system', 'System', 'pocsag', ['pocsag', 'flexpager', 'golay', 'ermes']], ['channels', 'Channels (MHz or numbers, blanks between)', '', '']],
 		program: f => f.system,
-		args: f => ['-R', '--headless'].concat(...words(f.channels).map(c => ['-k', c])),
+		args: f => ['-R', '--headless'].concat(channelArgs(f)),
 		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
 	},
 	{
 		id: 'pager-run', group: 'Run', label: 'Pager network', page: 'pager', needs: ['tx'], rxClock: true,
 		fields: [['system', 'System', 'pocsag', ['pocsag', 'flexpager', 'golay', 'ermes']], ['channels', 'Channels (MHz or numbers, blanks between)', '', '']],
 		program: f => f.system,
-		args: f => ['-T', '--headless'].concat(...words(f.channels).map(c => ['-k', c])),
+		args: f => ['-T', '--headless'].concat(channelArgs(f)),
 		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
 	},
 	{
 		id: 'nmt', group: 'Run', label: 'NMT telephone network', program: 'nmt', page: 'overview', needs: ['rx', 'tx'],
 		fields: [['system', 'System', '450', ['450', '900']], ['channels', 'Channel numbers (first one calling, blanks between)', '', ''],
 			['area', 'Country and traffic area (such as SE,1)', '', 'narrow']],
-		args: f => ['-N', f.system, '--headless'].concat(...words(f.channels).map(c => ['-k', c]), f.area ? ['-Y', f.area] : []),
+		args: f => ['-N', f.system, '--headless'].concat(channelArgs(f), f.area ? ['-Y', f.area] : []),
 		ready: f => words(f.channels).length > 0 && /^\w+,\w+$/.test(f.area), missing: 'Give a channel and the country with its traffic area.',
 	},
 	{
 		id: 'amps', group: 'Run', label: 'AMPS telephone network', program: 'amps', page: 'overview', needs: ['rx', 'tx'],
 		fields: [['channels', 'Channel numbers (first one control, blanks between)', '', ''], ['sid', 'System ID (empty: by the channel)', '', 'narrow']],
-		args: f => ['--headless'].concat(...words(f.channels).map(c => ['-k', c]), f.sid ? ['-S', 'sid=' + f.sid] : []),
+		args: f => ['--headless'].concat(channelArgs(f), f.sid ? ['-S', 'sid=' + f.sid] : []),
+		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
+	},
+	{
+		id: 'tacs', group: 'Run', label: 'TACS telephone network', program: 'tacs', page: 'overview', needs: ['rx', 'tx'],
+		fields: [['channels', 'Channel numbers (first one control, such as 23)', '', ''], ['aid', 'Area ID (empty: default)', '', 'narrow']],
+		args: f => ['--headless'].concat(channelArgs(f), f.aid ? ['-S', 'aid=' + f.aid] : []),
+		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
+	},
+	{
+		id: 'jtacs', group: 'Run', label: 'JTACS telephone network', program: 'jtacs', page: 'overview', needs: ['rx', 'tx'],
+		fields: [['channels', 'Channel numbers (first one control, such as 418)', '', ''], ['aid', 'Area ID (empty: default)', '', 'narrow']],
+		args: f => ['--headless'].concat(channelArgs(f), f.aid ? ['-S', 'aid=' + f.aid] : []),
+		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
+	},
+	{
+		id: 'cnetz', group: 'Run', label: 'C-Netz telephone network', program: 'cnetz', page: 'overview', needs: ['rx', 'tx'],
+		fields: [['channels', 'Channel numbers (131 is the control channel, then speech)', '131', ''], ['name', 'Base station name (empty: default)', '', 'narrow']],
+		args: f => ['--headless'].concat(channelArgs(f), f.name ? ['-S', 'fuz-name=' + f.name] : []),
+		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
+	},
+	{
+		id: 'bnetz', group: 'Run', label: 'B-Netz telephone network', program: 'bnetz', page: 'overview', needs: ['rx', 'tx'],
+		fields: [['channels', 'Channel numbers (such as 17)', '', ''], ['gfs', 'Group signal, 1 to 19 (empty: default)', '', 'narrow'], ['squelch', 'End a call when its signal is lost', true, 'check']],
+		args: f => ['--headless'].concat(channelArgs(f), f.gfs ? ['-G', f.gfs] : [], f.squelch ? ['-S', 'auto'] : []),
+		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
+	},
+	{
+		id: 'anetz', group: 'Run', label: 'A-Netz telephone network', program: 'anetz', page: 'overview', needs: ['rx', 'tx'],
+		fields: [['channels', 'Channel numbers (such as 30)', '', ''], ['operator', 'Number of the operator (empty: default)', '', 'narrow'], ['squelch', 'End a call when its signal is lost', true, 'check']],
+		args: f => ['--headless'].concat(channelArgs(f), f.operator ? ['-O', f.operator] : [], f.squelch ? ['-S', 'auto'] : []),
+		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
+	},
+	{
+		id: 'radiocom2000', group: 'Run', label: 'Radiocom 2000 telephone network', program: 'radiocom2000', page: 'overview', needs: ['rx', 'tx'],
+		fields: [['band', 'Band number (1: UHF, 3 to 12: VHF)', '1', ['1', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12']], ['channels', 'Channel numbers (first one control)', '', ''],
+			['relais', 'Relay number, 1 to 511 (empty: default)', '', 'narrow']],
+		args: f => ['--headless', '-B', f.band].concat(channelArgs(f), f.relais ? ['-R', f.relais] : []),
+		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
+	},
+	{
+		id: 'imts', group: 'Run', label: 'IMTS telephone network', program: 'imts', page: 'overview', needs: ['rx', 'tx'],
+		fields: [['channels', 'Channels (such as JL or QC)', '', ''], ['squelch', 'End a call when its signal is lost', true, 'check']],
+		/* the program must answer the seizure of a phone within 350 ms: short buffers */
+		args: f => ['--headless', '-b', '5', '-i', '0.1'].concat(channelArgs(f), f.squelch ? ['-S', 'auto'] : []),
+		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
+	},
+	{
+		id: 'rtms', group: 'Run', label: 'RTMS telephone network (Italy)', program: 'rtms', page: 'overview', needs: ['rx', 'tx'],
+		fields: [['area', 'Area', 'Firenze', ['Torino', 'Ancona', 'Cagliari', 'Roma', 'Milano', 'Venezia', 'Catania', 'Firenze', 'Bologna', 'Napoli']],
+			['phones', 'Phones with numbers', '7', [['7', '7xxxxx'], ['8', '8xxxxx']]], ['channels', 'Conversation channels, 1 to 192', '192', '']],
+		args: f => ['--headless', '-B', f.area].concat(channelArgs(f), ['-k', String(rtmsPaging(f.area, f.phones))]),
+		ready: f => words(f.channels).length > 0, missing: 'Give a conversation channel.',
+	},
+	{
+		id: 'mpt1327', group: 'Run', label: 'MPT 1327 trunked radio', program: 'mpt1327', page: 'overview', needs: ['rx', 'tx'],
+		fields: [['band', 'Band (a name or tx=<MHz>,rx=<MHz>)', 'Regionet43/1', ''], ['channels', 'Channel numbers (first one control)', '', ''],
+			['kind', 'Network', '-O', [['-O', 'regional: OPID NDD LAB'], ['-N', 'national: NET NDD LAB']]], ['code', 'System identity code (three numbers)', '', 'narrow']],
+		args: f => ['--headless', '-B', f.band].concat(channelArgs(f), [f.kind], words(f.code)),
+		ready: f => f.band !== '' && words(f.channels).length > 0 && words(f.code).length === 3, missing: 'Give a band, a channel and the three numbers of the system identity code of the radios.',
+	},
+	{
+		id: 'eurosignal', group: 'Run', label: 'Eurosignal pager network', program: 'eurosignal', page: 'overview', needs: ['tx'],
+		fields: [['channels', 'Channels (A, B, C, D)', 'A', '']],
+		args: f => ['-T', '--headless'].concat(channelArgs(f)),
 		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
 	},
 ];
@@ -128,7 +205,7 @@ App.pages.use = (() => {
 			const stored = kept[key] !== undefined ? kept[key] : def;
 			let input;
 			if (kind === 'check') { input = el('input', { type: 'checkbox' }); input.checked = !!stored; }
-			else if (Array.isArray(kind)) { input = el('select', {}, kind.map(k => el('option', { value: k }, k))); input.value = stored; }
+			else if (Array.isArray(kind)) { input = el('select', {}, kind.map(k => Array.isArray(k) ? el('option', { value: k[0] }, k[1]) : el('option', { value: k }, k))); input.value = stored; }
 			else { input = el('input', { type: 'text' }); input.value = stored; }
 			input.addEventListener('input', changed);
 			input.addEventListener('change', changed);
