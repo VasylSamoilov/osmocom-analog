@@ -821,6 +821,7 @@ int sdr_backend_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, const
 {
 	program_t *p = &b->prog[slot];
 	const int tx = request->tx;
+	const char wake = WAKE_AIR;
 	double off[SDR_ENGINE_MAX_CHAN], room, centre, left;
 	char names[120];
 	int rc = -EINVAL, n;
@@ -852,8 +853,11 @@ int sdr_backend_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, const
 			rc = -EBUSY;
 		} else
 			rc = tune_device(b, p, request, state->usable, move, why, len);
-		if (tx && rc == 0)
+		if (tx && rc == 0) {
 			air_left(b, slot, request->channel, left);
+			if (write(b->wake[1], &wake, 1) != 1)
+				LOGP(DSDR, LOGL_ERROR, "SDR backend: control thread not woken\n");
+		}
 	}
 	pthread_mutex_unlock(&b->lock);
 	return rc;

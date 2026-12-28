@@ -578,6 +578,18 @@ static void tune_tests(sdr_backend_t *b, int dsp)
 	sdr_client_close(&c);
 }
 
+/* seconds in which two programs were seen sending at once on freq */
+static double overlap_on(sdr_backend_t *b, double freq)
+{
+	sdr_air_msg_t m;
+	int i;
+
+	for (i = 0; i < SDR_BACKEND_MAX_AIR; i++)
+		if (sdr_backend_get_air(b, i, &m) == 0 && fabs(m.freq - freq) < 1.0)
+			return m.overlap_s;
+	return 0.0;
+}
+
 /* a transmit channel gets another frequency: B sends beside A, then where A receives */
 static void tune_tx_tests(sdr_backend_t *b, int dsp)
 {
@@ -587,8 +599,8 @@ static void tune_tx_tests(sdr_backend_t *b, int dsp)
 	sdr_backend_client_t seen;
 	char err[256], why[200] = "";
 	pthread_t tid;
-	double lv, t0;
-	int rc, i;
+	double lv, t0, counted;
+	int rc, i, tool;
 
 	printf("A transmit channel is tuned (DSP %d, %s):\n", dsp, (dsp > DSP) ? "per-channel chain" : "filter bank");
 	if (sdr_client_open(&a, sock_name, "A", dsp, 1, &own, 1, &own, 200, dsp / 20, err, sizeof(err)) < 0
@@ -599,6 +611,9 @@ static void tune_tx_tests(sdr_backend_t *b, int dsp)
 	}
 	sdr_air_send(c.sock, SDR_AIR_CLAIM, other, 0, NULL);
 	check(expect(c.sock, SDR_AIR_GRANTED, 1000, NULL), "B has the air time of its frequency", 0, "");
+	tool = sdr_air_connect(sock_name, err, sizeof(err));
+	sdr_air_send(tool, SDR_AIR_CLAIM, other, 100, "T");
+	check(expect(tool, SDR_AIR_QUEUED, 1000, NULL), "a tool waits for 100 ms of it", 0, "");
 	front_start(b, &tid);
 	front_now.live = 0;
 	lv = pump(both, 2, on, tone, dsp, 300);
@@ -616,18 +631,20 @@ static void tune_tx_tests(sdr_backend_t *b, int dsp)
 	t0 = now();
 	rc = sdr_client_tune(&c, 1, 0, own, 1000, why, sizeof(why));
 	check(rc == 0, "B tuned to the frequency of A", 1000.0 * (now() - t0), "ms");
-	for (i = 0; i < SDR_BACKEND_MAX_AIR; i++) {
-		sdr_air_msg_t m;
-
-		if (sdr_backend_get_air(b, i, &m) == 0 && fabs(m.freq - other) < 1.0)
-			break;
-	}
-	check(i == SDR_BACKEND_MAX_AIR, "its air time on the frequency before has ended", 0, "");
 	lv = pump(both, 2, on, tone, dsp, 300);
 	check(fabs(lv) < 0.05, "A receives B", lv, "dB");
+	check(expect(tool, SDR_AIR_GRANTED, 100, NULL) && expect(tool, SDR_AIR_ENDED, 100, NULL), "the tool got its 100 ms when B left, and they ran out", 0, "");
+	close(tool);
 	rc = sdr_client_tune(&c, 1, 0, other, 1000, why, sizeof(why));
 	lv = pump(both, 2, on, tone, dsp, 300);
 	check(rc == 0 && lv < -80.0, "B tuned back: nothing of B again", lv, "dB");
+	/* no frequency has air time now, the control thread waits without a time limit */
+	counted = overlap_on(b, own);
+	rc = sdr_client_tune(&c, 1, 0, own, 1000, why, sizeof(why));
+	pump(both, 2, on, tone, dsp, 300);
+	lv = overlap_on(b, own) - counted;
+	check(rc == 0 && lv > 0.2 && lv < 0.35, "both send on one frequency for 0.3 s, counted", lv, "s");
+	sdr_client_tune(&c, 1, 0, other, 1000, why, sizeof(why));
 	sdr_client_close(&a);
 	for (i = 0; i < 300 && sdr_backend_groups(b) > 1; i++)
 		usleep(10000);
