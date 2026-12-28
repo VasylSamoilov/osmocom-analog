@@ -738,10 +738,32 @@ void sdr_backend_answer_front(sdr_backend_t *b, int slot, const sdr_front_msg_t 
 
 #define TUNE_SETTLE_US	5000	/* until the samples of a device that was tuned are from the new frequency */
 
-/* The device to a new centre, and the receive channels of this process with it, where channel of p gets freq */
-static int tune_device(sdr_backend_t *b, program_t *p, sdr_front_msg_t *request, double usable, int (*move)(double centre), char *why, size_t len)
+/* A transmit channel of a program has left a frequency: its grant and its claim there end */
+static void air_left(sdr_backend_t *b, int slot, int channel, double freq)
 {
-	const double before = b->rx_centre;
+	program_t *p = &b->prog[slot];
+	air_freq_t *a = air_find(b, freq, 0);
+	int c, q;
+
+	if (p->air[channel].unclaimed)
+		LOGP(DSDR, LOGL_NOTICE, "SDR backend: '%s' on %.4f MHz: %.3f s without air time, left\n", p->label, freq / 1e6, p->air[channel].unclaimed_s);
+	memset(&p->air[channel], 0, sizeof(p->air[channel]));
+	for (c = 0; c < p->group->n_tx; c++)
+		if (fabs(b->tx_centre + p->group->tx_offset[c] - freq) <= SDR_AIR_TOL_HZ)
+			a = NULL;
+	if (a && (q = air_queued(a, slot)) >= 0)
+		air_unqueue(a, q);
+	if (a && a->holder == slot)
+		air_end_hold(b, a, SDR_AIR_RELEASED, NULL);
+	air_update(b);
+}
+
+/* The device to a new centre, and the channels of this process in that direction with it, where channel of p gets freq */
+static int tune_device(sdr_backend_t *b, program_t *p, sdr_front_msg_t *request, double usable, int (*move)(int tx, double centre), char *why, size_t len)
+{
+	const int tx = request->tx;
+	double *now = tx ? &b->tx_centre : &b->rx_centre;
+	const double before = *now;
 	double low = request->freq, high = request->freq, pass = 0.0, centre;
 	double off[SDR_ENGINE_MAX_CHAN];
 	int i, c, n = 0, row, rc;
@@ -749,8 +771,8 @@ static int tune_device(sdr_backend_t *b, program_t *p, sdr_front_msg_t *request,
 	for (i = 0; i < MAX_PROGRAMS; i++) {
 		sdr_group_t *g = b->prog[i].group;
 
-		for (c = 0; g && c < g->n_rx; c++, n++) {
-			double f = (&b->prog[i] == p && c == request->channel) ? request->freq : before + g->rx_offset[c];
+		for (c = 0; g && c < (tx ? g->n_tx : g->n_rx); c++, n++) {
+			double f = (&b->prog[i] == p && c == request->channel) ? request->freq : before + (tx ? g->tx_offset : g->rx_offset)[c];
 
 			low = fmin(low, f);
 			high = fmax(high, f);
@@ -762,73 +784,76 @@ static int tune_device(sdr_backend_t *b, program_t *p, sdr_front_msg_t *request,
 		return -ERANGE;
 	}
 	centre = (low + high) / 2.0;
-	/* a single channel beside the middle, where the DC of the receiver is */
+	/* a single channel beside the middle, where the DC of the receiver or the carrier leakage of the transmitter is */
 	if (n == 1)
 		centre -= fmin(1.5 * pass, usable / 2.0 - pass);
-	rc = move(centre);
+	rc = move(tx, centre);
 	if (rc < 0) {
 		snprintf(why, len, "%.6f MHz: the SDR cannot be tuned there", request->freq / 1e6);
 		return rc;
 	}
-	usleep(TUNE_SETTLE_US);
-	b->rx_centre = centre;
+	if (!tx)
+		usleep(TUNE_SETTLE_US);
+	*now = centre;
 	for (i = 0; i < MAX_PROGRAMS; i++) {
 		sdr_group_t *g = b->prog[i].group;
 
-		if (!g || !g->n_rx)
+		if (!g || !(tx ? g->n_tx : g->n_rx))
 			continue;
-		for (c = 0; c < g->n_rx; c++)
-			off[c] = ((&b->prog[i] == p && c == request->channel) ? request->freq : before + g->rx_offset[c]) - centre;
-		rc = sdr_engine_group_tune_rx(b->e, g, off, &row);
+		for (c = 0; c < (tx ? g->n_tx : g->n_rx); c++)
+			off[c] = ((&b->prog[i] == p && c == request->channel) ? request->freq : before + (tx ? g->tx_offset : g->rx_offset)[c]) - centre;
+		rc = sdr_engine_group_tune(b->e, g, tx, off, &row);
 		if (rc < 0) {
 			snprintf(why, len, "%s", sdr_engine_error());
 			/* one group is the usual case: it is still where it was */
-			if (move(before) == 0)
-				b->rx_centre = before;
+			if (move(tx, before) == 0)
+				*now = before;
 			return rc;
 		}
-		if (&b->prog[i] == p)
+		if (!tx && &b->prog[i] == p)
 			request->row = row;
 	}
-	LOGP(DSDR, LOGL_INFO, "SDR backend: the receiver is tuned to %.6f MHz for '%s'\n", centre / 1e6, p->label);
+	LOGP(DSDR, LOGL_INFO, "SDR backend: the %s is tuned to %.6f MHz for '%s'\n", tx ? "transmitter" : "receiver", centre / 1e6, p->label);
 	return 0;
 }
 
-int sdr_backend_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, const sdr_front_msg_t *state, int (*move)(double centre), char *why, size_t len)
+int sdr_backend_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, const sdr_front_msg_t *state, int (*move)(int tx, double centre), char *why, size_t len)
 {
 	program_t *p = &b->prog[slot];
-	double off[SDR_ENGINE_MAX_CHAN], room;
+	const int tx = request->tx;
+	double off[SDR_ENGINE_MAX_CHAN], room, centre, left;
 	char names[120];
-	int rc = -EINVAL, c;
+	int rc = -EINVAL, n;
 
 	pthread_mutex_lock(&b->lock);
+	n = p->group ? (tx ? p->group->n_tx : p->group->n_rx) : 0;
 	if (!p->front_taken || !p->group)
 		snprintf(why, len, "the program is gone");
-	else if (request->tx) {
-		snprintf(why, len, "a transmit channel stays where it was registered");
-		rc = -ENOTSUP;
-	} else if (request->what != SDR_FRONT_FREQ || request->channel < 0 || request->channel >= p->group->n_rx || !isfinite(request->freq))
+	else if (request->what != SDR_FRONT_FREQ || request->channel < 0 || request->channel >= n || !isfinite(request->freq))
 		snprintf(why, len, "no such channel or frequency");
 	else if (!state->may_tune) {
 		snprintf(why, len, "the SDR backend does not let programs tune (its setting client.tune)");
 		rc = -EPERM;
 	} else {
+		centre = tx ? b->tx_centre : b->rx_centre;
+		memcpy(off, tx ? p->group->tx_offset : p->group->rx_offset, n * sizeof(*off));
+		left = centre + off[request->channel];
 		room = state->usable / 2.0 - CHANNELIZER_PASS * p->group->dsp_rate;
-		if (fabs(request->freq - b->rx_centre) <= room) {
-			for (c = 0; c < p->group->n_rx; c++)
-				off[c] = p->group->rx_offset[c];
-			off[request->channel] = request->freq - b->rx_centre;
-			rc = sdr_engine_group_tune_rx(b->e, p->group, off, &request->row);
+		if (fabs(request->freq - centre) <= room) {
+			off[request->channel] = request->freq - centre;
+			rc = sdr_engine_group_tune(b->e, p->group, tx, off, &request->row);
 			if (rc < 0)
 				snprintf(why, len, "%s", sdr_engine_error());
 		} else if (!state->live) {
-			snprintf(why, len, "%.6f MHz: outside of the band of the SDR, %.6f to %.6f MHz", request->freq / 1e6, (b->rx_centre - room) / 1e6, (b->rx_centre + room) / 1e6);
+			snprintf(why, len, "%.6f MHz: outside of the band of the SDR, %.6f to %.6f MHz", request->freq / 1e6, (centre - room) / 1e6, (centre + room) / 1e6);
 			rc = -ERANGE;
 		} else if (others(b, p, names, sizeof(names))) {
 			snprintf(why, len, "%.6f MHz: outside of the band of the SDR, which stays for %s", request->freq / 1e6, names);
 			rc = -EBUSY;
 		} else
 			rc = tune_device(b, p, request, state->usable, move, why, len);
+		if (tx && rc == 0)
+			air_left(b, slot, request->channel, left);
 	}
 	pthread_mutex_unlock(&b->lock);
 	return rc;

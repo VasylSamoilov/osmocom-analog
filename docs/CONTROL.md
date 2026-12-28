@@ -123,7 +123,7 @@ only its stations. `osmo-sdr-backend` also has:
 
 | component | what |
 |---|---|
-| `client` | `tune` (default on, `--client-tune yes` or `no`): a program gets another receive frequency when it asks for it. Within the band of the device only its own channel moves; beyond it the device is tuned, but only for the only program on it. `now`: the number of programs on it; `socket`: what a program names with `--sdr-backend` to come to it |
+| `client` | `tune` (default on, `--client-tune yes` or `no`): a program gets another receive or transmit frequency when it asks for it. Within the band of the device only its own channel moves; beyond it the device is tuned, but only for the only program on it. `now`: the number of programs on it; `socket`: what a program names with `--sdr-backend` to come to it |
 | `client/<name>/<n>` | a program on it: rate, channels and the lists of their frequencies in Hz (`rx_freq`, `tx_freq`), samples lost between the two |
 | `airtime/<Hz>` | a frequency that programs share: who has the air time, who waits and sends, seconds without a grant; `force_release` takes the air time from its holder |
 
@@ -131,7 +131,7 @@ only its stations. `osmo-sdr-backend` also has:
 
 | component | what |
 |---|---|
-| `sdr/rx/ch<n>`, `sdr/tx/ch<n>` | `freq`, the station's frequency on the air: `set` tunes the SDR while it runs; a station with both directions moves with both. Not with several stations, on an SDR backend or on rpitx |
+| `sdr/rx/ch<n>`, `sdr/tx/ch<n>` | `freq`, the station's frequency on the air: `set` tunes the SDR while it runs; a station with both directions moves with both. Not with several stations or on rpitx; an SDR backend may refuse it (its `client.tune`) |
 | `sdr/rx/ch<n>` | with FM also `search`: tune to the next station `up` or `down` (`direction`), muted meanwhile, after the end of the band from its other end. A station has a carrier to noise of `min_cnr` (default 20 dB) or more and its carrier within half a `step` (default 100 kHz, 50 kHz at most) of the channel, so the channels beside a strong station are passed over. `low` and `high` are the band (default 87.5 to 108 MHz), channels are counted from `low`. `searching` is true meanwhile, the event `search_done` tells `found`, `freq` and `cnr`. Without a station, or after `search_stop`, the receiver is where the search began; setting `freq` ends it too. An empty channel takes about 0.16 s. Refused where `freq` cannot be set, and for a station that also transmits |
 | `sdr/rx/ch<n>/receiver` | stereo mode and blend, soft mute, AFC, de-emphasis (50 or 75 us in stereo; what is sent keeps the pre-emphasis of the start); level, carrier to noise, pilot |
 | `sdr/rx/ch<n>/squelch` | the noise squelch (mono FM) or carrier squelch (AM) |

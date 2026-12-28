@@ -110,7 +110,7 @@ int sdr_get_samplerate(void *inst);
 /* With an SDR backend a request to it, for the only channel of the program; it waits for the answer */
 int sdr_set_rx_frequency(double frequency);
 /* Why the SDR backend has refused the last one, empty: no backend, or it was granted */
-const char *sdr_rx_frequency_refused(void);
+const char *sdr_frequency_refused(void);
 /* The frequencies that it takes, for an IQ file and a backend that keeps its device where it is the part of the band; a
  * device is asked when it is tuned: 0 to infinity */
 void sdr_rx_frequency_limits(double *lowest, double *highest);
@@ -132,6 +132,7 @@ long sdr_rx_settle(void *inst, double settle_sec);
  * -ENOTSUP for a configuration it does not cover (with the reason logged),
  * <0 when the device refused (the reception goes on at the old rate). */
 int sdr_set_rx_rate(void *inst, int rate);
+/* As sdr_set_rx_frequency() */
 int sdr_set_tx_frequency(double frequency);
 /* What the device of one direction has set. NAN or empty: not known, or the device has none; a gain
  * of NAN also while it is automatic. */

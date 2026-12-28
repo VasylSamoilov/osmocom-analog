@@ -103,7 +103,7 @@ typedef struct sdr_air_msg {
  * program. The backend sends the STATE of each direction after the registration and whenever it
  * has changed. A program may ask for a change (SET); the backend grants it only if no other
  * process has channels on it, and sends an ANSWER, after the new STATE.
- * SDR_FRONT_FREQ asks for another frequency of one receive channel of the program. Whether that is granted is a
+ * SDR_FRONT_FREQ asks for another frequency of one channel of the program. Whether that is granted is a
  * setting of the backend. Within the band of the device only this channel moves. Beyond it the device is tuned, if
  * it can be and no other process has channels on it.
  */
@@ -133,8 +133,8 @@ typedef struct sdr_front_msg {
 	double		gain, bandwidth, ppm;	/* as set: dB, Hz, ppm */
 	double		gain_used, gain_min, gain_max, bandwidth_used;	/* not finite: not known */
 	char		antenna[64], antenna_used[64], antennas[256];
-	/* SET with SDR_FRONT_FREQ: the channel and its new frequency (Hz); ANSWER: the first row of the program's
-	 * ring from there */
+	/* SET with SDR_FRONT_FREQ: the channel and its new frequency (Hz); ANSWER for RX: the first row of the
+	 * program's ring from there */
 	int32_t		channel, row;
 	double		freq;
 	/* STATE: middle of the band and the part of it for channels (Hz), whether the backend lets the programs tune,
@@ -177,8 +177,8 @@ int sdr_backend_force_release(sdr_backend_t *b, double freq, const char *by);
 int sdr_backend_take_front(sdr_backend_t *b, sdr_front_msg_t *request);
 void sdr_backend_answer_front(sdr_backend_t *b, int slot, const sdr_front_msg_t *request, int rc, const char *text);
 /* A request with SDR_FRONT_FREQ that sdr_backend_take_front() has given: done with the state of the direction and move(),
- * which tunes the device to a centre (Hz), 0 or -errno. 0, or -errno with the reason in why. The answer has to follow. */
-int sdr_backend_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, const sdr_front_msg_t *state, int (*move)(double centre), char *why, size_t len);
+ * which tunes a direction of the device to a centre (Hz), 0 or -errno. 0, or -errno with the reason in why. The answer has to follow. */
+int sdr_backend_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, const sdr_front_msg_t *state, int (*move)(int tx, double centre), char *why, size_t len);
 /* the state of a direction as it is now, sent to the programs that do not have it yet */
 void sdr_backend_front_state(sdr_backend_t *b, const sdr_front_msg_t *state);
 
@@ -205,8 +205,8 @@ int sdr_client_front(sdr_client_t *c, int tx, sdr_front_msg_t *state);
 /* ask the backend for a change (tx, what, values) and wait for its answer, at most timeout_ms;
  * 0 or -errno with the reason in why */
 int sdr_client_set_front(sdr_client_t *c, const sdr_front_msg_t *request, int timeout_ms, char *why, size_t len);
-/* ask for another frequency (Hz) of a receive channel, as sdr_client_set_front(); then what is read is from there */
-int sdr_client_tune_rx(sdr_client_t *c, int channel, double freq, int timeout_ms, char *why, size_t len);
+/* ask for another frequency (Hz) of a channel, as sdr_client_set_front(); then what is read is from there */
+int sdr_client_tune(sdr_client_t *c, int tx, int channel, double freq, int timeout_ms, char *why, size_t len);
 /* 0 if the backend is gone (the connection closed) */
 int sdr_client_alive(sdr_client_t *c);
 

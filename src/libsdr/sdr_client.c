@@ -248,14 +248,14 @@ int sdr_client_set_front(sdr_client_t *c, const sdr_front_msg_t *request, int ti
 	return front_ask(c, request, &answer, timeout_ms, why, len);
 }
 
-int sdr_client_tune_rx(sdr_client_t *c, int channel, double freq, int timeout_ms, char *why, size_t len)
+int sdr_client_tune(sdr_client_t *c, int tx, int channel, double freq, int timeout_ms, char *why, size_t len)
 {
-	const sdr_front_msg_t request = { .what = SDR_FRONT_FREQ, .channel = channel, .freq = freq };
+	const sdr_front_msg_t request = { .tx = tx, .what = SDR_FRONT_FREQ, .channel = channel, .freq = freq };
 	sdr_front_msg_t answer = { 0 };
 	int rc = front_ask(c, &request, &answer, timeout_ms, why, len);
 
 	/* the rows before are from the old frequency */
-	if (rc == 0 && answer.row >= 0 && answer.row < c->port.rx.rows)
+	if (rc == 0 && !tx && answer.row >= 0 && answer.row < c->port.rx.rows)
 		__atomic_store_n(&c->port.rx.ctl->out, answer.row, __ATOMIC_RELEASE);
 	return rc;
 }

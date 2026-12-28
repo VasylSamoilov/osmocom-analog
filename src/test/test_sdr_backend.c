@@ -419,9 +419,11 @@ static volatile int front_run;
 static int front_sets;
 
 static double moved_to;	/* where the device was tuned */
+static int moved_tx;	/* and which direction */
 
-static int fake_move(double centre)
+static int fake_move(int tx, double centre)
 {
+	moved_tx = tx;
 	moved_to = front_now.centre = centre;
 	return 0;
 }
@@ -542,7 +544,7 @@ static void tune_tests(sdr_backend_t *b, int dsp)
 	pump(both, 2, only_a, tone, dsp, 200);
 	usleep(20000);
 	t0 = now();
-	rc = sdr_client_tune_rx(&a, 0, other, 1000, why, sizeof(why));
+	rc = sdr_client_tune(&a, 0, 0, other, 1000, why, sizeof(why));
 	check(rc == 0, "tuned to the frequency of B", 1000.0 * (now() - t0), "ms");
 	usleep(10000);
 	n = sdr_port_read(&a.port, rip, rqp, 4000);
@@ -553,26 +555,93 @@ static void tune_tests(sdr_backend_t *b, int dsp)
 	check(n > dsp / 200 && lv < -80.0, "the strongest sample that is read then: nothing from before", lv, "dB");
 	lv = pump(both, 2, on, tone, dsp, 300);
 	check(fabs(lv) < 0.05, "B is received", lv, "dB");
-	rc = sdr_client_tune_rx(&a, 0, 5e6, 1000, why, sizeof(why));
+	rc = sdr_client_tune(&a, 0, 0, 5e6, 1000, why, sizeof(why));
 	check(rc == -ERANGE && strstr(why, "outside"), "outside of the band of a device that stays: refused", rc, "");
-	rc = sdr_client_tune_rx(&a, 1, own, 1000, why, sizeof(why));
+	rc = sdr_client_tune(&a, 0, 1, own, 1000, why, sizeof(why));
 	check(rc == -EINVAL, "a channel that it does not have: refused", rc, "");
 	front_now.may_tune = 0;
-	rc = sdr_client_tune_rx(&a, 0, own, 1000, why, sizeof(why));
+	rc = sdr_client_tune(&a, 0, 0, own, 1000, why, sizeof(why));
 	check(rc == -EPERM, "the backend does not let programs tune: refused", rc, "");
 	lv = pump(both, 2, on, tone, dsp, 300);
 	check(fabs(lv) < 0.05, "after the refusals B is still received", lv, "dB");
 	front_now.may_tune = front_now.live = 1;
-	rc = sdr_client_tune_rx(&a, 0, 5e6, 1000, why, sizeof(why));
+	rc = sdr_client_tune(&a, 0, 0, 5e6, 1000, why, sizeof(why));
 	for (i = 0; i < 2; i++)
 		if (sdr_backend_get_client(b, i, &seen) == 0 && seen.n_rx)
 			break;
 	check(rc == 0 && moved_to < 5e6 && moved_to > 5e6 - 0.4 * FS && a.rx_centre == moved_to && seen.rx_freq[0] == 5e6,
 	      "the only process: the device is tuned, beside the channel", moved_to / 1e6, "MHz");
-	rc = sdr_client_tune_rx(&a, 0, own, 1000, why, sizeof(why));
+	rc = sdr_client_tune(&a, 0, 0, own, 1000, why, sizeof(why));
 	check(rc == 0 && fabs(moved_to) < 1.0, "and back", moved_to / 1e6, "MHz");
 	front_stop(tid);
 	sdr_client_close(&a);
+	sdr_client_close(&c);
+}
+
+/* a transmit channel gets another frequency: B sends beside A, then where A receives */
+static void tune_tx_tests(sdr_backend_t *b, int dsp)
+{
+	const double own = 0.6 * dsp, other = 300000.0, tone[2] = { 1000.0, 3000.0 };
+	const int on[2] = { 1, 1 };
+	sdr_client_t a, c, *both[2] = { &a, &c };
+	sdr_backend_client_t seen;
+	char err[256], why[200] = "";
+	pthread_t tid;
+	double lv, t0;
+	int rc, i;
+
+	printf("A transmit channel is tuned (DSP %d, %s):\n", dsp, (dsp > DSP) ? "per-channel chain" : "filter bank");
+	if (sdr_client_open(&a, sock_name, "A", dsp, 1, &own, 1, &own, 200, dsp / 20, err, sizeof(err)) < 0
+	 || sdr_client_open(&c, sock_name, "B", dsp, 0, NULL, 1, &other, 200, dsp / 20, err, sizeof(err)) < 0) {
+		printf("  %s\n", err);
+		failures++;
+		return;
+	}
+	sdr_air_send(c.sock, SDR_AIR_CLAIM, other, 0, NULL);
+	check(expect(c.sock, SDR_AIR_GRANTED, 1000, NULL), "B has the air time of its frequency", 0, "");
+	front_start(b, &tid);
+	front_now.live = 0;
+	lv = pump(both, 2, on, tone, dsp, 300);
+	check(lv < -80.0, "before: A receives nothing of B", lv, "dB");
+	front_now.may_tune = 0;
+	rc = sdr_client_tune(&c, 1, 0, own, 1000, why, sizeof(why));
+	check(rc == -EPERM, "the backend does not let programs tune: refused", rc, "");
+	front_now.may_tune = 1;
+	rc = sdr_client_tune(&c, 1, 0, 5e6, 1000, why, sizeof(why));
+	check(rc == -ERANGE && strstr(why, "outside"), "outside of the band of a device that stays: refused", rc, "");
+	rc = sdr_client_tune(&c, 1, 1, own, 1000, why, sizeof(why));
+	check(rc == -EINVAL, "a channel that it does not have: refused", rc, "");
+	lv = pump(both, 2, on, tone, dsp, 300);
+	check(lv < -80.0, "after the refusals A still receives nothing of B", lv, "dB");
+	t0 = now();
+	rc = sdr_client_tune(&c, 1, 0, own, 1000, why, sizeof(why));
+	check(rc == 0, "B tuned to the frequency of A", 1000.0 * (now() - t0), "ms");
+	for (i = 0; i < SDR_BACKEND_MAX_AIR; i++) {
+		sdr_air_msg_t m;
+
+		if (sdr_backend_get_air(b, i, &m) == 0 && fabs(m.freq - other) < 1.0)
+			break;
+	}
+	check(i == SDR_BACKEND_MAX_AIR, "its air time on the frequency before has ended", 0, "");
+	lv = pump(both, 2, on, tone, dsp, 300);
+	check(fabs(lv) < 0.05, "A receives B", lv, "dB");
+	rc = sdr_client_tune(&c, 1, 0, other, 1000, why, sizeof(why));
+	lv = pump(both, 2, on, tone, dsp, 300);
+	check(rc == 0 && lv < -80.0, "B tuned back: nothing of B again", lv, "dB");
+	sdr_client_close(&a);
+	for (i = 0; i < 300 && sdr_backend_groups(b) > 1; i++)
+		usleep(10000);
+	front_now.live = 1;
+	moved_tx = 0;
+	rc = sdr_client_tune(&c, 1, 0, 5e6, 1000, why, sizeof(why));
+	for (i = 0; i < SDR_ENGINE_MAX_GROUPS; i++)
+		if (sdr_backend_get_client(b, i, &seen) == 0)
+			break;
+	check(rc == 0 && moved_tx && moved_to < 5e6 && moved_to > 5e6 - 0.4 * FS && i < SDR_ENGINE_MAX_GROUPS && seen.tx_freq[0] == 5e6,
+	      "the only process: the transmitter is tuned, beside the channel", moved_to / 1e6, "MHz");
+	rc = sdr_client_tune(&c, 1, 0, own, 1000, why, sizeof(why));
+	check(rc == 0 && fabs(moved_to) < 1.0, "and back", moved_to / 1e6, "MHz");
+	front_stop(tid);
 	sdr_client_close(&c);
 }
 
@@ -596,9 +665,9 @@ static void front_shared(sdr_backend_t *b)
 	why[0] = '\0';
 	if (sdr_client_open(&c, sock_name, "A", DSP, 1, &f, 0, NULL, 200, 0, err, sizeof(err)) == 0) {
 		moved_to = 0.0;
-		rc = sdr_client_tune_rx(&c, 0, 5e6, 1000, why, sizeof(why));
+		rc = sdr_client_tune(&c, 0, 0, 5e6, 1000, why, sizeof(why));
 		check(rc == -EBUSY && strstr(why, "G/") && moved_to == 0.0, "beyond the band while G is there: refused, G is named", rc, "");
-		rc = sdr_client_tune_rx(&c, 0, -f, 1000, why, sizeof(why));
+		rc = sdr_client_tune(&c, 0, 0, -f, 1000, why, sizeof(why));
 		check(rc == 0, "within the band: granted", rc, "");
 		sdr_client_close(&c);
 	}
@@ -747,6 +816,12 @@ int main(void)
 	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
 		usleep(10000);
 	tune_tests(b, 5 * DSP);
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+	tune_tx_tests(b, DSP);
+	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
+		usleep(10000);
+	tune_tx_tests(b, 5 * DSP);
 	for (i = 0; i < 300 && sdr_backend_groups(b); i++)
 		usleep(10000);
 

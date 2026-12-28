@@ -615,89 +615,96 @@ void sdr_engine_group_remove(sdr_engine_t *e, sdr_group_t *g)
 	group_free(g);
 }
 
-static void rx_channels_free(pfb_chan_t *rx, channelizer_t *crx, int n)
+static void channels_free(pfb_chan_t *bank, channelizer_t *chain, int n)
 {
 	int c;
 
 	for (c = 0; c < n; c++) {
-		if (rx)
-			pfb_chan_exit(&rx[c]);
-		if (crx)
-			channelizer_exit(&crx[c]);
+		if (bank)
+			pfb_chan_exit(&bank[c]);
+		if (chain)
+			channelizer_exit(&chain[c]);
 	}
-	free(rx);
-	free(crx);
+	free(bank);
+	free(chain);
 }
 
-/* The new receive channels in, the old ones out; under the lock, by the RX thread or while it does not have the group */
-static void rx_channels_swap(sdr_group_t *g)
+/* The new channels of a direction in, the old ones out; under the lock, by the device thread or while it does not have
+ * the group */
+static void channels_swap(sdr_group_t *g, int tx)
 {
-	pfb_chan_t *rx = g->rx;
-	channelizer_t *crx = g->crx;
+	pfb_chan_t **bank = tx ? &g->tx : &g->rx, *old = *bank;
+	channelizer_t **chain = tx ? &g->ctx : &g->crx, *old_chain = *chain;
 
-	g->rx = g->rx_next;
-	g->crx = g->crx_next;
-	g->rx_next = rx;
-	g->crx_next = crx;
-	g->rx_next_row = g->rx_ring.pos;
-	__atomic_store_n(&g->rx_tune, 2, __ATOMIC_RELEASE);
+	*bank = g->next[tx];
+	*chain = g->next_chain[tx];
+	g->next[tx] = old;
+	g->next_chain[tx] = old_chain;
+	if (!tx)
+		g->rx_next_row = g->rx_ring.pos;
+	__atomic_store_n(&g->tune[tx], 2, __ATOMIC_RELEASE);
 }
 
-int sdr_engine_group_tune_rx(sdr_engine_t *e, sdr_group_t *g, const double *offset, int *row)
+int sdr_engine_group_tune(sdr_engine_t *e, sdr_group_t *g, int tx, const double *offset, int *row)
 {
-	pfb_chan_t *rx = NULL;
-	channelizer_t *crx = NULL;
+	const int n = tx ? g->n_tx : g->n_rx;
+	pfb_chan_t *bank = NULL;
+	channelizer_t *chain = NULL;
 	int c, wait, taken, rc = 0;
 
 	error_text[0] = '\0';
-	if (g->pre_init) {
+	if (!tx && g->pre_init) {
 		snprintf(error_text, sizeof(error_text), "channels with a shared first stage stay where they are");
 		return -ENOTSUP;
 	}
 	/* all of them, so that they stay in step */
 	if (g->chain)
-		crx = calloc(g->n_rx, sizeof(*crx));
+		chain = calloc(n, sizeof(*chain));
 	else
-		rx = calloc(g->n_rx, sizeof(*rx));
-	if (!rx && !crx)
+		bank = calloc(n, sizeof(*bank));
+	if (!bank && !chain)
 		return -ENOMEM;
-	for (c = 0; c < g->n_rx; c++) {
-		if (g->chain)
-			rc = channelizer_rx_init(&crx[c], e->rx_rate, g->dsp_rate, offset[c], 2.0 * CHANNELIZER_PASS * g->dsp_rate, e->max_block);
+	for (c = 0; c < n; c++) {
+		if (g->chain && tx)
+			rc = channelizer_tx_init(&chain[c], e->tx_rate, g->dsp_rate, offset[c], 2.0 * CHANNELIZER_PASS * g->dsp_rate, g->tx_max);
+		else if (g->chain)
+			rc = channelizer_rx_init(&chain[c], e->rx_rate, g->dsp_rate, offset[c], 2.0 * CHANNELIZER_PASS * g->dsp_rate, e->max_block);
+		else if (tx)
+			rc = pfb_chan_tx_init(&bank[c], &e->bank_tx, offset[c], g->dsp_rate, g->tx_max);
 		else
-			rc = pfb_chan_rx_init(&rx[c], &e->bank_rx, offset[c], g->dsp_rate, e->rx_frames_max);
+			rc = pfb_chan_rx_init(&bank[c], &e->bank_rx, offset[c], g->dsp_rate, e->rx_frames_max);
 		if (rc < 0) {
-			snprintf(error_text, sizeof(error_text), "RX channel at %+.0f Hz: %s", offset[c], g->chain ? channelizer_error() : pfb_error());
-			rx_channels_free(rx, crx, c);
+			snprintf(error_text, sizeof(error_text), "%s channel at %+.0f Hz: %s", tx ? "TX" : "RX", offset[c], g->chain ? channelizer_error() : pfb_error());
+			channels_free(bank, chain, c);
 			return -EINVAL;
 		}
 	}
 	pthread_mutex_lock(&e->lock);
-	g->rx_next = rx;
-	g->crx_next = crx;
-	g->rx_tune = 1;
-	if (!g->rx_on)
-		rx_channels_swap(g);
+	g->next[tx] = bank;
+	g->next_chain[tx] = chain;
+	g->tune[tx] = 1;
+	if (tx ? !g->tx_on : !g->rx_on)
+		channels_swap(g, tx);
 	pthread_mutex_unlock(&e->lock);
-	for (wait = 0; wait < 2000 && __atomic_load_n(&g->rx_tune, __ATOMIC_ACQUIRE) != 2; wait++)
+	for (wait = 0; wait < 2000 && __atomic_load_n(&g->tune[tx], __ATOMIC_ACQUIRE) != 2; wait++)
 		usleep(1000);
 	/* the old channels, or the new ones if nobody has taken them */
 	pthread_mutex_lock(&e->lock);
-	taken = (g->rx_tune == 2);
-	rx = g->rx_next;
-	crx = g->crx_next;
-	g->rx_next = NULL;
-	g->crx_next = NULL;
-	g->rx_tune = 0;
+	taken = (g->tune[tx] == 2);
+	bank = g->next[tx];
+	chain = g->next_chain[tx];
+	g->next[tx] = NULL;
+	g->next_chain[tx] = NULL;
+	g->tune[tx] = 0;
 	pthread_mutex_unlock(&e->lock);
-	rx_channels_free(rx, crx, g->n_rx);
+	channels_free(bank, chain, n);
 	if (!taken) {
-		snprintf(error_text, sizeof(error_text), "the device gives no samples");
+		snprintf(error_text, sizeof(error_text), "the device %s no samples", tx ? "takes" : "gives");
 		return -ETIMEDOUT;
 	}
-	for (c = 0; c < g->n_rx; c++)
-		g->rx_offset[c] = offset[c];
-	*row = g->rx_next_row;
+	memcpy(tx ? g->tx_offset : g->rx_offset, offset, n * sizeof(*offset));
+	if (!tx)
+		*row = g->rx_next_row;
 	return 0;
 }
 
@@ -724,9 +731,9 @@ static void adopt(sdr_engine_t *e, int tx)
 			j++;
 	}
 	/* channels that move */
-	for (j = 0; !tx && j < *n; j++) {
-		if (list[j]->rx_tune == 1) {
-			rx_channels_swap(list[j]);
+	for (j = 0; j < *n; j++) {
+		if (list[j]->tune[tx] == 1) {
+			channels_swap(list[j], tx);
 			changed = 1;
 		}
 	}

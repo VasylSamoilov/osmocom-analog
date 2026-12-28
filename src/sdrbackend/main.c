@@ -170,20 +170,20 @@ static void front_state(sdr_backend_t *b, int tx)
 	sdr_backend_front_state(b, &state);
 }
 
-static int tune_rx(double centre)
+static int tune_device(int tx, double centre)
 {
-	return sdr_set_rx_frequency(centre + sdr_config->rx_upconverter);
+	return tx ? sdr_set_tx_frequency(centre + sdr_config->tx_upconverter) : sdr_set_rx_frequency(centre + sdr_config->rx_upconverter);
 }
 
 static int client_tune(sdr_backend_t *b, int slot, sdr_front_msg_t *request, char *why, size_t len)
 {
 	sdr_front_msg_t state;
-	int rc = sdr_control_get_front(0, &state);
+	int rc = sdr_control_get_front(request->tx, &state);
 
 	if (rc < 0)
 		return rc;
 	state.may_tune = clients_tune();
-	return sdr_backend_tune(b, slot, request, &state, tune_rx, why, len);
+	return sdr_backend_tune(b, slot, request, &state, tune_device, why, len);
 }
 
 /* The device is set only here, in the main loop, for the control socket and for the programs */

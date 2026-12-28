@@ -444,20 +444,22 @@ Gain, analog bandwidth, antenna and ppm belong to the backend's device (protocol
 
 ### Frequency requests
 
-A program may ask for another frequency of one of its receive channels while it runs (protocol 4,
-`sdr_client_tune_rx()`; `sdr_set_rx_frequency()` uses it for a program with one receive channel). The backend
-decides:
+A program may ask for another frequency of one of its channels while it runs (protocol 4, `sdr_client_tune()`;
+`sdr_set_rx_frequency()` and `sdr_set_tx_frequency()` use it for a program with one channel in that direction). Each
+direction is asked for on its own. The backend decides:
 
 - `client.tune` off (`--client-tune no`): every request is refused with `EPERM`. It is on by default.
-- Within the usable part of the band only the channels of this program are made anew; the device and the other
+- Within the usable part of the band only the channels of this program in that direction are made anew; the device and the other
   programs are not touched. The device thread takes the new filters between two blocks.
 - Beyond it the device is tuned, only if no other process has channels on it (`EBUSY` with their names) and it is not
   an IQ file (`ERANGE` with the band). A single channel is put beside the middle of the band, where the DC of the
-  receiver is.
+  receiver or the carrier leakage of the transmitter is.
 
-The answer has the first row of the program's ring from the new frequency; the rows before are dropped. The filters
-begin with silence, so a strong signal near the new channel is heard for less than 0.5 ms at its start. A transmit
-channel stays where it was registered.
+For a receive channel the answer has the first row of the program's ring from the new frequency; the rows before are dropped. The filters
+begin with silence, so a strong signal near the new channel is heard for less than 0.5 ms at its start.
+
+A transmit channel goes over to the new frequency between two blocks, also while it sends. Its air time on the
+frequency before ends: a grant is released, a claim that waits is taken back.
 
 ## Steps
 

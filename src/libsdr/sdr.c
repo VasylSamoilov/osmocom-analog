@@ -2204,7 +2204,7 @@ static double rx_retune_done;	/* when the last RX retune returned (get_time()) *
 static char client_refused[200];
 #define CLIENT_TUNE_MS	1000	/* longer than a device needs for another band */
 
-const char *sdr_rx_frequency_refused(void)
+const char *sdr_frequency_refused(void)
 {
 	return client_refused;
 }
@@ -2233,21 +2233,28 @@ void sdr_rx_frequency_limits(double *lowest, double *highest)
 	*highest = sdr_file_rx_centre() + half;
 }
 
+static int client_tune(int tx, double freq)
+{
+	const sdr_port_t *port = &client_sdr->client.port;
+	int rc;
+
+	client_refused[0] = '\0';
+	if ((tx ? port->n_tx : port->n_rx) != 1) {
+		snprintf(client_refused, sizeof(client_refused), "only a program with one %s channel can be tuned", tx ? "transmit" : "receive");
+		return -ENOTSUP;
+	}
+	rc = sdr_client_tune(&client_sdr->client, tx, 0, freq, CLIENT_TUNE_MS, client_refused, sizeof(client_refused));
+	if (rc < 0)
+		LOGP(DSDR, LOGL_NOTICE, "%s %.6f MHz: %s\n", tx ? "TX" : "RX", freq / 1e6, client_refused);
+	return rc;
+}
+
 int sdr_set_rx_frequency(double freq)
 {
 	int rc = -ENODEV;
 
-	if (client_sdr) {
-		client_refused[0] = '\0';
-		if (client_sdr->client.port.n_rx != 1) {
-			snprintf(client_refused, sizeof(client_refused), "only a program with one receive channel can be tuned");
-			return -ENOTSUP;
-		}
-		rc = sdr_client_tune_rx(&client_sdr->client, 0, freq, CLIENT_TUNE_MS, client_refused, sizeof(client_refused));
-		if (rc < 0)
-			LOGP(DSDR, LOGL_NOTICE, "RX %.6f MHz: %s\n", freq / 1e6, client_refused);
-		return rc;
-	}
+	if (client_sdr)
+		return client_tune(0, freq);
 	/* an IQ file: its centre stays, the band moves to its new offset in the file */
 	if (rx_driver == 8) {
 		sdr_t *sdr = file_sdr;
@@ -2439,6 +2446,8 @@ int sdr_set_tx_frequency(double freq)
 {
 	int rc = -ENODEV;
 
+	if (client_sdr)
+		return client_tune(1, freq);
 	freq -= tx_band_shift;
 #ifdef HAVE_UHD
 	if (tx_driver == 1)
