@@ -95,7 +95,7 @@ def internet_state(palms):
         state = 'is being sent'
         if data['error']:
             state = 'not sent yet, next try %s: %s' % (clock(data['next']), data['error'])
-        lines.append('%06X to %s: %s' % (data['man'], ', '.join(data['recipients']), state))
+        lines.append('%06X to %s: %s' % (data['man'], ', '.join(data['recipients'] or data['failed']), state))
     return lines
 
 
@@ -107,7 +107,7 @@ def smtp_check(man):
             return 'none'
         with internet.smtp_connection(account[0]):
             return 'ok, as ' + account[1]
-    except (OSError, internet.ConfigError) as error:
+    except (OSError, ValueError, internet.ConfigError) as error:
         return 'failed: %s' % error
 
 

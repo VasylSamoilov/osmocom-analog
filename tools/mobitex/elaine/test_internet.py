@@ -3,10 +3,12 @@
 import contextlib
 import email
 import email.policy
+import email.utils
 import io
 import json
 import os
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -29,9 +31,12 @@ BOB, EVE = 'bob@example.net', 'eve@example.net'
 LONG_LINE = 5000              # characters, more than poplib takes by itself
 
 
-def content(number, body='text'):
-    return ('From: a@example.net\r\nSubject: mail %d\r\nMessage-ID: <%d@example.net>\r\n\r\n%s\r\n'
-            % (number, number, body)).encode()
+def content(number, body='text', days=0):
+    """A mail sent so many days ago"""
+    date = email.utils.formatdate(time.time() - days * 24 * 3600)
+    return ('From: a@example.net\r\nSubject: mail %d\r\nMessage-ID: <%d@example.net>\r\n'
+            'Date: %s\r\n\r\n%s\r\n'
+            % (number, number, date, body)).encode()
 
 
 class Accounts(test_mail.Spool):
@@ -154,10 +159,54 @@ class Sending(Accounts):
         self.assertEqual((internet.waiting(), self.inbox()), ([], ['Not delivered: Caf\xe9']))
 
     def test_wrong_password(self):
+        """The mail waits until the account is corrected"""
         self.server.login = '535 wrong password'
         self.send(BOB)
         internet.send_queue()
-        self.assertEqual((self.server.mails, self.inbox()), ([], ['Not delivered: Caf\xe9']))
+        self.assertEqual((self.server.mails, self.inbox()), ([], []))
+        self.server.login = '235 ok'
+        self.due()
+        internet.send_queue()
+        self.assertEqual(len(self.server.mails), 1)
+
+    def test_password_not_ascii(self):
+        self.configure(self.server, 'smtp', password='gehe\xfcm')
+        self.send(BOB)
+        internet.send_queue()
+        (_, data), = internet.waiting()
+        self.assertGreater(data['next'], time.time())
+        self.assertIn('failed: ', mbxmail.smtp_check(MAN))
+
+    def test_server_hangs_up(self):
+        """Nobody got the mail: all recipients are tried again"""
+        self.server.refuse = {EVE: '421 closing'}
+        self.send('%s, %s, c@example.net' % (BOB, EVE))
+        internet.send_queue()
+        self.assertEqual(self.server.mails, [])
+        self.server.refuse = {}
+        self.due()
+        internet.send_queue()
+        self.assertEqual([m[1] for m in self.server.mails], [[BOB, EVE, 'c@example.net']])
+
+    def test_disk_full(self):
+        """Who has the mail does not get it again when neither the state nor the report can be written"""
+        self.server.refuse = {EVE: '550 no such user'}
+        self.send(BOB, EVE)
+        with mock.patch.object(mailstore, 'save_json', side_effect=OSError('disk full')), \
+                mock.patch.object(mailstore, 'put', side_effect=OSError('disk full')), \
+                self.assertLogs('elaine', 'ERROR'):
+            internet.send_queue()
+            internet.send_queue()
+        later = time.time() + 2 * internet.RETRY_S
+        with mock.patch.object(internet.time, 'time', lambda: later):
+            internet.send_queue()
+        self.assertEqual([m[1] for m in self.server.mails], [[BOB]])
+        self.assertEqual((self.inbox(), self.files('outbound')), (['Not delivered: Caf\xe9'], []))
+
+    def test_sent_while_listed(self):
+        self.send(BOB)
+        with mock.patch.object(mailstore, 'load_json', return_value={}):
+            self.assertEqual(internet.waiting(), [])
 
     def test_no_password_in_clear_text(self):
         """With starttls, the default, a server without it gets no login"""
@@ -205,6 +254,52 @@ class Fetching(Accounts):
             self.assertEqual(mailfetch.try_fetch(MAN), (2, ''))
             self.assertEqual([m[1] for m in server.mails], [content(1)])
 
+    def test_delete_nothing_else(self):
+        """What another mail program has marked as deleted stays, also without UIDPLUS"""
+        for uidplus, left in ((True, 1), (False, 2)):
+            server = self.start(mailservers.Imap([content(1), content(2)]))
+            server.uidplus = uidplus
+            server.mails[0][2].add(r'\Deleted')
+            self.configure(server, 'fetch', protocol='imap', after='delete', initial=1, folder=str(uidplus))
+            self.assertEqual(mailfetch.try_fetch(MAN), (1, ''))
+            self.assertEqual(server.mails[0][0], 1)
+            self.assertEqual(len(server.mails), left)
+
+    def test_mark_later(self):
+        """A mark the server does not accept is made at a later look; the mail does not come again"""
+        server = self.start(mailservers.Imap([content(1), content(1)]))
+        server.refuse_store = True
+        self.configure(server, 'fetch', protocol='imap', after='delete')
+        self.assertIn('cannot be marked', mailfetch.try_fetch(MAN)[1])
+        server.refuse_store = False
+        self.assertEqual(mailfetch.try_fetch(MAN), (0, ''))
+        self.assertEqual((server.mails, self.inbox()), ([], ['mail 1']))
+
+    def test_damaged_mail(self):
+        """Left out at the third look, with a report; the mails after it come"""
+        for server in self.each([content(1), content(2), content(3)]):
+            server.broken = 2
+            for _ in range(mailfetch.TROUBLE_LOOKS - 1):
+                self.assertTrue(mailfetch.try_fetch(MAN)[1])
+            self.assertEqual(mailfetch.try_fetch(MAN), (1, ''))
+            self.assertEqual(sorted(self.inbox()), ['A mail could not be fetched', 'mail 1', 'mail 3'])
+            self.assertEqual(mailfetch.try_fetch(MAN), (0, ''))
+
+    def test_state_read_under_the_lock(self):
+        """A look that waits for its turn must not go by an old state"""
+        server = self.start(mailservers.Imap([content(1)]))
+        self.configure(server, 'fetch', protocol='imap')
+        locked = mailfetch._locked
+
+        @contextlib.contextmanager
+        def after_another_look(man):
+            with mock.patch.object(mailfetch, '_locked', locked):
+                mailfetch.fetch(MAN, internet.fetch_account(MAN))
+            with locked(man):
+                yield
+        with mock.patch.object(mailfetch, '_locked', after_another_look):
+            self.assertEqual(mailfetch.try_fetch(MAN), (0, ''))
+
     def test_seen(self):
         server = self.start(mailservers.Imap([content(1)]))
         self.configure(server, 'fetch', protocol='imap', after='seen')
@@ -212,15 +307,16 @@ class Fetching(Accounts):
         self.assertEqual(server.mails[0][2], {r'\Seen'})
 
     def test_numbered_anew(self):
-        """After another UIDVALIDITY only the mail not taken before comes"""
-        server = self.start(mailservers.Imap([content(1), content(2)]))
-        self.configure(server, 'fetch', protocol='imap')
+        """After another UIDVALIDITY all mails not taken before come, not those the first look left"""
+        server = self.start(mailservers.Imap([content(n, days=30) for n in (1, 2, 3)]))
+        self.configure(server, 'fetch', protocol='imap', initial=2)
         mailfetch.try_fetch(MAN)
         server.renumber()
-        server.add(content(3))
-        self.assertEqual(mailfetch.try_fetch(MAN), (1, ''))
+        for number in (4, 5, 6):
+            server.add(content(number))
+        self.assertEqual(mailfetch.try_fetch(MAN), (3, ''))
         self.assertEqual(mailfetch.try_fetch(MAN), (0, ''))
-        self.assertEqual(self.inbox(), ['mail 1', 'mail 2', 'mail 3'])
+        self.assertEqual(self.inbox(), ['mail %d' % n for n in range(2, 7)])
 
     def test_interrupted(self):
         """An error at the second mail: the next look goes on there and leaves the older ones"""

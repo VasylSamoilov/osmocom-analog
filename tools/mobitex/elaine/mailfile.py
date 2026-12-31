@@ -22,6 +22,8 @@ NOT_SHOWN = re.compile('[\0-\x08\x0b-\x1f\x7f]')      # control characters other
 KILOBYTE = 1024
 ADDRESS_HEADERS = ('from', 'to', 'cc')
 ENCODED_WORD = '=?'
+MAIL_HEADER = re.compile(rb'(from|to|cc|subject|date|received|message-id|mime-version|content-type)[ \t]*:',
+                         re.IGNORECASE)
 LIST_CHARACTERS = re.compile('[,;:<>"]')
 
 
@@ -116,7 +118,11 @@ def _decoded(data, charset=None):
 
 
 def parse(data):
-    """The bytes of a mail file as a message of Python's email package"""
+    """The bytes of a mail file as a message of Python's email package. Without one of the usual headers
+    before the first empty line all of it is text."""
+    head = re.split(rb'\r?\n\r?\n', data, maxsplit=1)[0]
+    if not any(MAIL_HEADER.match(line) for line in head.splitlines()):
+        data = b'\n' + data
     return email.message_from_bytes(data, policy=email.policy.default)
 
 
@@ -150,22 +156,58 @@ def _size(count):
     return '%d KB' % ((count + KILOBYTE - 1) // KILOBYTE) if count >= KILOBYTE else '%d bytes' % count
 
 
-def body(message):
-    """The text of a mail: its plain text, else its HTML as text; then a line for each attachment"""
-    main = message.get_body(('plain', 'html'))
-    text = ''
-    if main is not None:
-        text = _decoded(main.get_payload(decode=True), main.get_content_charset())
-        if main.get_content_subtype() == 'html':
+class _Contents:
+    """The texts of a mail and a line for each attachment"""
+
+    def __init__(self):
+        self.texts, self.attachments = [], []
+
+    def add(self, part):
+        kind = part.get_content_type()
+        parts = part.is_multipart()     # not when its boundary is missing
+        if parts and kind == 'multipart/alternative':
+            self._alternative(part)
+        elif parts and part.get_content_maintype() == 'multipart':
+            for inner in part.iter_parts():
+                self.add(inner)
+        elif parts and kind == 'message/rfc822':
+            self._forwarded(part.get_payload(0))
+        elif kind in ('text/plain', 'text/html') and not part.is_attachment() \
+                and not (self.texts and part.get_filename()):
+            self._text(part)
+        else:
+            content = part.get_payload(decode=True)
+            size = len(part.as_bytes() if content is None else content)
+            self.attachments.append('[attachment %s, %s]' % (part.get_filename() or kind, _size(size)))
+
+    def _alternative(self, part):
+        """The same text in several forms, the plainest first: the first that is not blank"""
+        chosen = []
+        for inner in part.iter_parts():
+            form = _Contents()
+            form.add(inner)
+            self.attachments += form.attachments
+            chosen = chosen or form.texts
+        self.texts += chosen
+
+    def _forwarded(self, message):
+        heads = ['%s: %s' % (name.capitalize(), header(message, name) or '') for name in ('from', 'subject')]
+        self.texts.append('\n'.join(['[forwarded mail]', *heads, '', body(message)]))
+
+    def _text(self, part):
+        text = _decoded(part.get_payload(decode=True), part.get_content_charset())
+        if part.get_content_subtype() == 'html':
             text = html_text(text)
-    attachments = []
-    for part in message.walk():
-        name = part.get_filename()
-        if part is main or part.is_multipart() or not (name or part.get_content_maintype() != 'text'):
-            continue
-        attachments.append('[attachment %s, %s]' % (name or part.get_content_type(),
-                                                    _size(len(part.get_payload(decode=True) or b''))))
-    return '\n\n'.join(x for x in (text.rstrip('\r\n'), '\n'.join(attachments)) if x)
+        if text.strip():
+            self.texts.append(text.rstrip('\r\n'))
+
+
+def body(message):
+    """The text of a mail: its text parts, each as plain text or else its HTML as text, and the mails
+    forwarded in it; then a line for each attachment"""
+    contents = _Contents()
+    contents.add(message)
+    return '\n\n'.join(x for x in (*contents.texts, '\n'.join(contents.attachments)) if x)
 
 
 def compose(headers, text):

@@ -1,5 +1,7 @@
 """Small SMTP, POP3 and IMAP servers on localhost for test_internet.py: one user, no TLS"""
 import contextlib
+import datetime
+import email.utils
 import re
 import socket
 import threading
@@ -52,9 +54,14 @@ def lines(*texts):
     return b''.join(text.encode() + b'\r\n' for text in texts)
 
 
+def sent(content):
+    """The day in the Date header"""
+    return email.utils.parsedate_to_datetime(re.search(rb'Date: (.*?)\r', content)[1].decode()).date()
+
+
 class Smtp(Server):
     """Keeps the mails in .mails as (sender, recipients, content); .refuse is {recipient: reply}, .login the
-    reply to a login"""
+    reply to a login; after a reply 421 the connection ends"""
 
     def __init__(self):
         self.mails, self.refuse, self.login = [], {}, '235 ok'
@@ -83,6 +90,8 @@ class Smtp(Server):
                     content += line
                 self.mails.append((sender, recipients, content))
             stream.write(lines(reply))
+            if reply.startswith('421'):
+                return
 
 
 class Mailbox(Server):
@@ -90,6 +99,7 @@ class Mailbox(Server):
 
     def __init__(self, contents):
         self.mails = []
+        self.broken = None    # the UID of a mail the server does not give
         self.next_uid = 1
         for content in contents:
             self.add(content)
@@ -113,6 +123,8 @@ class Pop3(Mailbox):
                 reply += lines('USER', 'UIDL', '.')
             elif verb == 'UIDL':
                 reply += lines(*('%d id%d' % (n, mail[0]) for n, mail in enumerate(mails, 1)), '.')
+            elif verb == 'RETR' and mails[int(argument) - 1][0] == self.broken:
+                reply = lines('-ERR damaged')
             elif verb == 'RETR':
                 reply += mails[int(argument) - 1][1].replace(b'\r\n.', b'\r\n..') + lines('.')
             elif verb == 'DELE':
@@ -123,7 +135,10 @@ class Pop3(Mailbox):
 
 
 class Imap(Mailbox):
+    """.uidplus: UID EXPUNGE works; .refuse_store: marks are not accepted. Dates are compared by the day."""
     validity = 7
+    uidplus = True
+    refuse_store = False
 
     def renumber(self):
         """New UIDs for all mails, as after the folder was made anew"""
@@ -133,18 +148,27 @@ class Imap(Mailbox):
         self.next_uid += 100
 
     def _found(self, uids):
-        """The mails of a UID set 'n' or 'n:*'; '*' is the last mail even when n is higher"""
+        """The mails of a UID set 'n,n' or 'n:*'; '*' is the last mail even when n is higher"""
         first, _, last = uids.partition(':')
         if not last:
-            return [mail for mail in self.mails if mail[0] == int(first)]
+            return [mail for mail in self.mails if str(mail[0]) in uids.split(',')]
         return [mail for mail in self.mails if mail[0] >= int(first)] or self.mails[-1:]
 
     def _uid(self, argument):
         verb, _, rest = argument.partition(' ')
         if verb == 'SEARCH':
-            found = self.mails if rest == 'ALL' else self._found(rest.split()[1])
+            found = self.mails
+            if rest.startswith('SENTSINCE'):
+                found = [mail for mail in found if sent(mail[1]) >= datetime.datetime.strptime(
+                    rest.split()[1], '%d-%b-%Y').date()]
+            elif rest != 'ALL':
+                found = self._found(rest.split()[1])
             return lines('* SEARCH ' + ' '.join(str(mail[0]) for mail in found))
         uids, _, what = rest.partition(' ')
+        if verb == 'EXPUNGE':
+            self.mails = [mail for mail in self.mails if mail not in self._found(uids)
+                          or r'\Deleted' not in mail[2]]
+            return b''
         reply = b''
         for mail in self._found(uids):
             if verb == 'STORE':
@@ -161,13 +185,14 @@ class Imap(Mailbox):
             argument = argument.strip()
             reply, result = b'', 'OK done'
             if verb == 'CAPABILITY':
-                reply = lines('* CAPABILITY IMAP4rev1')
+                reply = lines('* CAPABILITY IMAP4rev1' + ' UIDPLUS' * self.uidplus)
             elif verb == 'LOGIN' and PASSWORD not in argument:
                 result = 'NO wrong password'
             elif verb in ('SELECT', 'EXAMINE'):
                 reply = lines('* %d EXISTS' % len(self.mails), '* OK [UIDVALIDITY %d]' % self.validity)
+            elif verb == 'UID' and ('STORE' in argument and self.refuse_store
+                                    or argument == 'FETCH %s (BODY.PEEK[])' % self.broken):
+                result = 'NO not possible'
             elif verb == 'UID':
                 reply = self._uid(argument)
-            elif verb == 'EXPUNGE':
-                self.mails = [mail for mail in self.mails if r'\Deleted' not in mail[2]]
             stream.write(reply + lines('%s %s' % (tag, result)))

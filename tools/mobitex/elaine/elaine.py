@@ -64,11 +64,12 @@ class Keys:
     def get(self):
         if self.by_version is None:
             import palmsec
-            self.by_version = {}
+            by_version = {}
             for file in settings.KEY_FILES:
                 key = palmsec.Key.load(file)
-                self.by_version[key.version] = key
+                by_version[key.version] = key
                 log.info('elaine: https key version %d from %s', key.version, file)
+            self.by_version = by_version
         return self.by_version
 
 

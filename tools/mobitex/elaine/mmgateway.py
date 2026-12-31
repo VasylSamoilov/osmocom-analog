@@ -66,7 +66,7 @@ ANSWER_MAX = 9500             # the client reads at most 10000 bytes
 FIELD_MAX = 500               # characters of the sender, the copies and the subject in a fetch answer
 NUMBERS_ROOM = 60             # bytes for the two message ids and the sizes of the text
 CONFIRMED_KEPT = 20           # mails the Palm holds that stay in the state, for mbxmail.py status
-REPEAT_S = 600                # the same mail from the Palm within this time is a repeat after a lost answer
+REPEAT_S = 180                # the same mail from the Palm within this time is a repeat after a lost answer
 FETCH_MAX_DEFAULT = 30
 ACTION_KEY = re.compile(r'^(\d+)([nsdc])$')
 BOUND_IDS = re.compile(r'(\d+);')
@@ -94,10 +94,10 @@ def _state_path(man):
 
 def load(man):
     """The state of a Palm: 'mails', {id: {'file', 'announced', 'fetched', 'confirmed'}} without the times of
-    what has not happened, and 'last_sent', [hash, time] of the last mail from it"""
+    what has not happened, and 'sent', {hash: time} of the mails from it in the last REPEAT_S"""
     state = mailstore.load_json(_state_path(man))
     return {'mails': {int(uid): entry for uid, entry in state.get('mails', {}).items()},
-            'last_sent': state.get('last_sent', ['', 0])}
+            'sent': state.get('sent', {})}
 
 
 def _save(man, state):
@@ -296,14 +296,14 @@ def _send(man, state, value):
     if refused:
         return str(REFUSAL_CODES[refused])
     digest, now = hashlib.sha1(value.encode(TEXT_ENCODING)).hexdigest(), int(time.time())
-    last_digest, last_time = state['last_sent']
-    if digest == last_digest and now - last_time < REPEAT_S:
+    state['sent'] = {key: at for key, at in state['sent'].items() if now - at < REPEAT_S}
+    if digest in state['sent']:
         log.info('  MultiMail: the same mail from the Palm again: not stored twice')
         return str(OK)
     values = {'t': fields[1], 'c': fields[2], 's': fields[4], 'b': text}
     values = {tag: value for tag, value in values.items() if value or tag != 'c'}
     mail.store(man, mailstore.next_message_id(man), values, recipients)
-    state['last_sent'] = [digest, now]
+    state['sent'][digest] = now
     return str(OK)
 
 

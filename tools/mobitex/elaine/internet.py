@@ -43,12 +43,15 @@ QUEUE_STEP_S = 5
 RETRY_S = 900
 TRIES_MAX = 96                # one day
 SMTP_PERMANENT = 500          # reply codes from here on: trying again does not help
+SMTP_LOGIN = (530, 534, 535)  # except these: the login failed, the account can be corrected
+SMTP_NOT_SENT = (451, 'not sent, another recipient was refused')
 OTHERS_MAY_READ = 0o077
 ADDRESS = re.compile(r"[\w.!#$%&'*+/=?^`{|}~-]+@[A-Za-z0-9-]+(\.[A-Za-z0-9-]+)+", re.ASCII)
 MAIL_POLICY = email.policy.SMTP.clone(cte_type='7bit')
 META = '.json'
 
 log = logging.getLogger('elaine')
+unsaved = {}                  # {name: data} of the mails in outbound/ whose new state could not be written
 
 
 class ConfigError(Exception):
@@ -227,8 +230,9 @@ def queue(man, origin, values, addresses):
     _, sender = smtp_account(man)
     name = mailstore.put_outbound(compose(sender, values), origin)
     mailstore.save_json(_path(name + META),
-                        {'man': man, 'sender': sender, 'recipients': addresses, 'tries': 0, 'next': 0,
-                         'subject': ' '.join(mailfile.from_palm(values.get('s', '')).split()), 'error': ''})
+                        {'man': man, 'sender': sender, 'recipients': addresses, 'failed': {},
+                         'tries': 0, 'next': 0, 'error': '',
+                         'subject': ' '.join(mailfile.from_palm(values.get('s', '')).split())})
     log.info('  mail to the Internet, for %s: %s', ', '.join(addresses), name)
 
 
@@ -238,8 +242,20 @@ def _path(name):
 
 def waiting():
     """[(name, its data)] of the mails in outbound/"""
-    names = [n[:-len(META)] for n in sorted(os.listdir(mailstore.directory('outbound'))) if n.endswith(META)]
-    return [(name, mailstore.load_json(_path(name + META))) for name in names]
+    files = sorted(os.listdir(mailstore.directory('outbound')))
+    names = [file[:-len(META)] for file in files if file.endswith(META)]
+    found = [(name, unsaved.get(name) or mailstore.load_json(_path(name + META))) for name in names]
+    return [(name, data) for name, data in found if data]     # one sent since the listing has no data
+
+
+def _save(name, data):
+    """Keeps the state of a mail, in memory when it cannot be written: who has it must not get it again"""
+    try:
+        mailstore.save_json(_path(name + META), data)
+        unsaved.pop(name, None)
+    except OSError as error:
+        unsaved[name] = data
+        log.info('mail %s: its state cannot be written: %s', name, error)
 
 
 def _transmit(name, data):
@@ -254,7 +270,8 @@ def _transmit(name, data):
         try:
             return connection.sendmail(data['sender'], data['recipients'], content)
         except smtplib.SMTPRecipientsRefused as error:
-            return error.recipients
+            # nobody got the mail; when the server hung up, only some of the recipients are named
+            return {x: error.recipients.get(x, SMTP_NOT_SENT) for x in data['recipients']}
 
 
 def _attempt(name, data):
@@ -264,46 +281,57 @@ def _attempt(name, data):
         refused = _transmit(name, data)
     except smtplib.SMTPResponseException as error:
         refused = dict.fromkeys(everyone, (error.smtp_code, error.smtp_error))
-    except (OSError, ConfigError) as error:
+    except (OSError, ValueError, ConfigError) as error:
         return {}, dict.fromkeys(everyone, str(error) or type(error).__name__)
     final, later = {}, {}
     for address, (code, reply) in refused.items():
         text = reply.decode('utf-8', 'replace') if isinstance(reply, bytes) else str(reply)
-        (final if code >= SMTP_PERMANENT else later)[address] = '%d %s' % (code, ' '.join(text.split()))
+        permanent = code >= SMTP_PERMANENT and code not in SMTP_LOGIN
+        (final if permanent else later)[address] = '%d %s' % (code, ' '.join(text.split()))
     return final, later
 
 
-def _report(name, data, failed):
+def _report(name, data):
     """Tells the Palm's user that a mail did not reach these addresses; the mail is kept in failed/<MAN>/"""
     text = 'Your mail was not delivered.\n\nSubject: %s\n' % data['subject']
-    text += ''.join('\n%s\n%s\n' % entry for entry in failed.items())
+    text += ''.join('\n%s\n%s\n' % entry for entry in data['failed'].items())
     headers = [('From', 'postmaster@' + settings.DOMAIN), ('Subject', 'Not delivered: ' + data['subject'])]
-    mailstore.put(data['man'], mailfile.compose(headers, text), 'report')
     kept = os.path.join(mailstore.directory('failed', '%06X' % data['man']), name)
     if not os.path.exists(kept):
         os.link(_path(name), kept)
-    log.info('mail %s refused: %s', name, failed)
+    mailstore.put(data['man'], mailfile.compose(headers, text), 'report')
+    log.info('mail %s refused: %s', name, data['failed'])
 
 
-def _send(name, data):
+def _try(name, data):
+    """One try to send a mail; its new state. "failed" are the recipients to report."""
     final, later = _attempt(name, data)
     tries = data['tries'] + 1
     if later and tries >= TRIES_MAX:
         final.update(later)
         later = {}
-    if final:
-        _report(name, data, final)
-    if later:
-        error = '; '.join(sorted(set(later.values())))
-        mailstore.save_json(_path(name + META),
-                            {**data, 'recipients': list(later), 'tries': tries, 'error': error,
-                             'next': int(time.time()) + RETRY_S})
-        log.info('mail %s not sent yet, next try in %d s: %s', name, RETRY_S, error)
-        return
-    os.unlink(_path(name + META))
-    os.unlink(_path(name))
-    if len(final) < len(data['recipients']):
+    if len(final) + len(later) < len(data['recipients']):
         log.info('mail %s sent to the Internet', name)
+    error = '; '.join(sorted(set(later.values())))
+    if later:
+        log.info('mail %s not sent yet, next try in %d s: %s', name, RETRY_S, error)
+    return {**data, 'recipients': list(later), 'failed': final, 'tries': tries, 'error': error,
+            'next': int(time.time()) + RETRY_S}
+
+
+def _send(name, data):
+    """The state is kept after each step: an error in a later one does not send the mail again"""
+    if data['recipients']:
+        data = _try(name, data)
+        _save(name, data)
+    if data['failed']:
+        _report(name, data)
+        data = {**data, 'failed': {}}
+        _save(name, data)
+    if not data['recipients']:
+        os.unlink(_path(name + META))
+        os.unlink(_path(name))
+        unsaved.pop(name, None)
 
 
 def send_queue():

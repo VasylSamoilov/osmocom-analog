@@ -156,8 +156,10 @@ mbxmail.py check                                  try the Internet mail accounts
   ```
 
 - A mail that was announced and not fetched is not lost: Get Mail brings it. It is not announced again by itself.
-- Of a mail with several forms the plain text is shown, else the HTML as text; each attachment becomes a line with its
-  name and size. A file with only `From:`, `Subject:`, an empty line and the text (UTF-8) also works.
+- Of a mail with several forms the plain text is shown, else the HTML as text; a forwarded mail follows the text; each
+  attachment becomes a line with its name and size. A file with only `From:`, `Subject:`, an empty line and the text
+  (UTF-8) also works, or only the text.
+- The same mail sent again from MultiMail within 3 minutes counts as a repeat after a lost answer: it is delivered once.
 - The Palm shows the characters of code page 1252. Ukrainian text is written in Latin letters for it (the official
   transliteration, resolution 55 of 2010); the stored mail keeps the original.
 - MultiMail gets at most about 9500 characters of a mail, ending in `[<sent> of <all> characters]`.
@@ -210,16 +212,17 @@ that `ELAINE_MAIL_ACCOUNTS` names, by user name or MAN; without it mail stays in
 | `fetch`: `protocol` | `imaps` (993), `imap` (143), `pop3s` (995), `pop3` (110); `imap` and `pop3` use STARTTLS unless `security` is `none` |
 | `fetch`: `folder` | IMAP folder, default `INBOX` |
 | `fetch`: `interval` | seconds between two looks, default 300, at least 10 |
-| `fetch`: `after` | what happens to a mail on the server once taken: `keep` (default, unchanged), `seen` (marked read, IMAP only), `delete` |
+| `fetch`: `after` | what happens to a mail on the server once taken: `keep` (default, unchanged), `seen` (marked read, IMAP only), `delete` (a server without UIDPLUS only marks it as deleted) |
 | `fetch`: `initial` | how many of the newest mails the first look takes, default 5, 0 for all; older ones never come |
 | `verify_tls` | `false` accepts any certificate: only for a server of your own |
 
 - With `starttls` a server that does not offer it gets no password.
 - To, cc and bcc of MultiMail work; blind copies are not named in the mail.
 - "Sent" on the Palm means Elaine has the mail. It is in `spool/outbound/` until the mail server takes it; after an
-  error it is tried again every 15 minutes for a day. When the server refuses it, or the day is over, the Palm gets a
-  mail *Not delivered: <subject>* with the address and the server's words.
+  error, a wrong password included, it is tried again every 15 minutes for a day. When the server refuses it, or the
+  day is over, the Palm gets a mail *Not delivered: <subject>* with the address and the server's words.
 - `mbxmail.py status` shows the last look at each account and the mails that wait to be sent.
+- A mail that the mail server fails to give at three looks is left out, and the Palm gets a mail that says so.
 - Each mail is taken once (`spool/fetch/`). Everything that comes to the account goes over the radio, about a minute for
   each mail: a separate account, or a folder with a filter, keeps newsletters away from the Palm.
 

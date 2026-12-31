@@ -3,7 +3,10 @@
 fetch/<user>.json in the spool remembers what was taken:
   POP3  "uidls": the ids taken; "skipped": those older than the first look took
   IMAP  "uidvalidity", "last_uid": mails with a higher UID are new; "keys": the Message-IDs taken, against
-        which the mails are compared when the server has numbered them anew (another UIDVALIDITY)
+        which the mails are compared when the server has numbered them anew (another UIDVALIDITY); "marks":
+        UIDs of mails taken that are still to be marked or deleted on the server
+  both  "first", "looked": the times of the first and the last complete look; "trouble": [id, looks] of a mail
+        that the server does not give
 Another account starts afresh. A mail is stored first, then remembered, then marked or deleted on the server:
 an interruption can bring one mail twice, none is lost. fetch/<user>.last.json has the time and error of the
 last look."""
@@ -21,11 +24,17 @@ import time
 import urllib.parse
 
 import internet
+import mailfile
 import mailstore
+import settings
 
 KEYS_MAX = 20000
+POP3_HUNG_UP = 'EOF'          # in the error of poplib when the connection has ended
 POP3_LINE_MAX = 1 << 20       # poplib gives up at lines over 2048 bytes, which mails do have
 STEP_S = 5
+TROUBLE_LOOKS = 3             # a mail the server does not give is left out after so many looks
+UIDS_MAX = 200                # in one IMAP command
+LATE_MAIL_S = 3 * 24 * 3600   # a mail comes at most this long after it was sent
 OK = 'OK'
 IMAP_PLAIN = re.compile(r'[^\s"\\(){}%*\]]+')
 IMAP_UID = re.compile(rb'UID (\d+)')
@@ -63,6 +72,19 @@ class _Box:
         name = mailstore.put(self.man, content, 'fetch')
         self.taken += 1
         log.info('mail from the Internet for %s: %s', mailstore.user_name(self.man), name)
+
+    def in_trouble(self, uid, error):
+        """The server did not give a mail. Raises the error, for the next look to try again, until the mail is
+        left out: then the user is told."""
+        last, looks = self.state.get('trouble', [None, 0])
+        looks = looks + 1 if last == uid else 1
+        self.state['trouble'] = [uid, looks]
+        self.save()
+        if looks < TROUBLE_LOOKS:
+            raise error
+        text = 'The mail server does not give one of your mails. It stays there.\n\n' + error_text(error)
+        headers = [('From', 'postmaster@' + settings.DOMAIN), ('Subject', 'A mail could not be fetched')]
+        mailstore.put(self.man, mailfile.compose(headers, text), 'report')
 
     def newest(self, numbers):
         """(older, newest): the mails of a first look, split by the setting "initial\""""
@@ -123,7 +145,16 @@ def _pop3(box):
             if uid in skipped:
                 continue
             if uid not in known:
-                box.store(b'\r\n'.join(connection.retr(number)[1]) + b'\r\n')
+                try:
+                    box.store(b'\r\n'.join(connection.retr(number)[1]) + b'\r\n')
+                except poplib.error_proto as error:
+                    if POP3_HUNG_UP in error_text(error):
+                        raise
+                    box.in_trouble(uid, error)
+                    skipped.add(uid)
+                    box.state['skipped'] = sorted(skipped)
+                    box.save()
+                    continue
                 known.add(uid)
                 box.state['uidls'] = sorted(known)
                 box.save()
@@ -161,8 +192,8 @@ def _imap_search(connection, *criteria):
 
 
 def _imap_get(connection, uids, what):
-    """{UID: bytes}. The UID stands before the bytes or after them, in the next element."""
-    status, data = connection.uid('FETCH', uids, '(%s)' % what)
+    """{UID: bytes} for a list of UIDs. The UID stands before the bytes or after them, in the next element."""
+    status, data = connection.uid('FETCH', ','.join(map(str, uids)), '(%s)' % what)
     if status != OK:
         raise FetchError('fetch failed: %s' % data)
     found = {}
@@ -189,6 +220,16 @@ def _imap_open(connection, account):
     return int(validity[0])
 
 
+def _imap_unknown(connection, box, uids):
+    """Those of the UIDs whose mails were not taken, as far as their headers tell"""
+    known, unknown = set(box.state['keys']), []
+    for start in range(0, len(uids), UIDS_MAX):
+        part = uids[start:start + UIDS_MAX]
+        headers = _imap_get(connection, part, 'BODY.PEEK[HEADER]')
+        unknown += [uid for uid in part if uid not in headers or message_key(headers[uid]) not in known]
+    return unknown
+
+
 def _imap_new(connection, box, validity):
     """The UIDs to take. For a folder not seen before, or numbered anew, "last_uid" is set below the first."""
     state = box.state
@@ -197,40 +238,66 @@ def _imap_new(connection, box, validity):
         # 'n:*' always finds the last mail, also below n
         return [uid for uid in _imap_search(connection, 'UID', '%d:*' % (last + 1)) if uid > last]
     everything = _imap_search(connection, 'ALL')
-    new = box.newest(everything)[1]
-    known = set(state.setdefault('keys', []))
-    if known and new:
-        headers = _imap_get(connection, '%d:*' % new[0], 'BODY.PEEK[HEADER]')
-        new = [uid for uid in new if uid not in headers or message_key(headers[uid]) not in known]
-    state.update(uidvalidity=validity, last_uid=new[0] - 1 if new else max(everything, default=0))
+    if 'looked' in state:
+        # by the date in the mail: the server's own dates may be new as well
+        since = time.gmtime(max(state['first'], state['looked'] - LATE_MAIL_S))
+        new = _imap_unknown(connection, box, _imap_search(connection, 'SENTSINCE',
+                                                          time.strftime('%d-%b-%Y', since)))
+    else:
+        new = box.newest(everything)[1]
+    state.setdefault('keys', [])
+    state.update(uidvalidity=validity, last_uid=new[0] - 1 if new else max(everything, default=0), marks=[])
     box.save()
     return new
 
 
 def _imap_take(connection, box, uid):
-    """One mail; whether it is to be deleted on the server"""
-    content = _imap_get(connection, str(uid), 'BODY.PEEK[]').get(uid)
+    """One mail; one with the Message-ID of a mail taken before is a copy of it"""
+    state = box.state
+    try:
+        content = _imap_get(connection, [uid], 'BODY.PEEK[]').get(uid)
+    except imaplib.IMAP4.abort:
+        raise                 # the connection is gone, that is not the mail's fault
+    except (FetchError, imaplib.IMAP4.error) as error:
+        box.in_trouble(uid, error)
+        state['last_uid'] = uid
+        box.save()
+        return
     if content is None:
-        return False          # deleted since the search
+        return                # deleted since the search
     key = message_key(content)
-    new = key not in box.state['keys']
-    if new:
+    if key not in state['keys']:
         box.store(content)
-        box.state['keys'] = (box.state['keys'] + [key])[-KEYS_MAX:]
-    box.state['last_uid'] = uid
+        state['keys'] = (state['keys'] + [key])[-KEYS_MAX:]
+    state['last_uid'] = uid
+    if box.account.after != internet.KEEP:
+        state['marks'].append(uid)
     box.save()
-    flag = {internet.SEEN: r'(\Seen)', internet.DELETE: r'(\Deleted)'}.get(box.account.after)
-    if new and flag:
-        connection.uid('STORE', str(uid), '+FLAGS.SILENT', flag)
-    return new and box.account.after == internet.DELETE
+
+
+def _imap_mark(connection, box):
+    """Marks the mails taken as seen, or deletes them. Without UIDPLUS they are only marked as deleted:
+    EXPUNGE alone would also remove what another mail program has marked."""
+    deletes = box.account.after == internet.DELETE
+    uidplus = deletes and b'UIDPLUS' in b' '.join(connection.capability()[1]).upper().split()
+    flag = r'(\Deleted)' if deletes else r'(\Seen)'
+    while box.state['marks'] and box.account.after != internet.KEEP:
+        uids = ','.join(map(str, box.state['marks'][:UIDS_MAX]))
+        status, data = connection.uid('STORE', uids, '+FLAGS.SILENT', flag)
+        if status == OK and uidplus:
+            status, data = connection.uid('EXPUNGE', uids)
+        if status != OK:
+            raise FetchError('the mails taken cannot be marked: %s' % data)
+        box.state['marks'] = box.state['marks'][UIDS_MAX:]
+        box.save()
 
 
 def _imap(box):
     connection = _imap_connect(box.account.server)
     try:
-        new = _imap_new(connection, box, _imap_open(connection, box.account))
-        if any([_imap_take(connection, box, uid) for uid in new]):
-            connection.expunge()
+        for uid in _imap_new(connection, box, _imap_open(connection, box.account)):
+            _imap_take(connection, box, uid)
+        _imap_mark(connection, box)
         connection.logout()
     finally:
         with contextlib.suppress(OSError):
@@ -251,9 +318,12 @@ def _locked(man):
 def fetch(man, account):
     """Takes the new mails of one account; their number. Raises FetchError, OSError or an error of imaplib or
     poplib."""
-    box = _Box(man, account)
     with _locked(man):
+        box = _Box(man, account)
         {'imap': _imap, 'pop3': _pop3}[account.kind](box)
+        box.state['looked'] = int(time.time())
+        box.state.setdefault('first', box.state['looked'])
+        box.save()
     return box.taken
 
 

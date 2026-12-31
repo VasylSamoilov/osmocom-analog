@@ -337,6 +337,14 @@ class Recipients(Spool):
             self.assertEqual(self.send_multimail('user2'), '0')
         self.assert_stored(2)
 
+    def test_repeat_of_two(self):
+        """Two mails in one request, the answer lost: each is stored once"""
+        part = '\x04'.join(['0', '5', '0', '0', '0', '', 'text'])
+        sends = [('s', '\x02'.join(['', 'user2', '', '', subject, part])) for subject in 'AB']
+        for _ in range(2):
+            self.assertEqual(self.multimail(*sends), ['0', '0'])
+        self.assert_stored(2)
+
     def test_palm_without_account(self):
         """A Palm that has asked for mail is known by its MAN"""
         self.assertIsNone(mailstore.local_man('01b003@mobitex.local'))
@@ -545,6 +553,15 @@ UKRAINIAN = {
     'Феодосія': 'Feodosiia', 'Розгон': 'Rozghon'}
 
 
+class HttpsKeys(unittest.TestCase):
+    def test_wrong_file(self):
+        """An error at each request, not only at the first"""
+        with mock.patch.object(settings, 'KEY_FILES', ['/nonexistent']):
+            keys = elaine.Keys()
+            for _ in range(2):
+                self.assertRaises(OSError, keys.get)
+
+
 class Texts(Spool):
     """Mail files as text for the Palm"""
 
@@ -559,13 +576,25 @@ class Texts(Spool):
         self.assertEqual(self.shown(MULTIPART), ('André <a@example.org>', 'Grüße aus Köln',
                                                  'Schön – ja\n\n[attachment plan.pdf, 3 KB]'))
 
+    def test_text_around_a_picture(self):
+        head = 'Subject: x\nMIME-Version: 1.0\nContent-Type: multipart/%s; boundary=B\n\n'
+        parts = ('--B\nContent-Type: text/plain\n\none\n--B\nContent-Type: image/png; name=x.png\n\nabc\n'
+                 '--B\nContent-Type: text/plain\n\ntwo\n--B\nContent-Type: message/rfc822\n\n'
+                 'From: b@example.org\nSubject: old\n\ninner\n--B--\n')
+        self.assertEqual(self.shown(head % 'mixed' + parts)[2],
+                         'one\n\ntwo\n\n[forwarded mail]\nFrom: b@example.org\nSubject: old\n\ninner\n\n'
+                         '[attachment x.png, 3 bytes]')
+        blank = '--B\nContent-Type: text/plain\n\n \n--B\nContent-Type: text/html\n\n<p>hello</p>\n--B--\n'
+        self.assertEqual(self.shown(head % 'alternative' + blank)[2], 'hello')
+
     def test_html_only(self):
         self.assertEqual(self.shown(HTML)[2], 'One & two\n\ncafé\nthree\n\nfour')
 
     def test_short_files(self):
         self.assertEqual(self.shown('Just a line'),
                          ('postmaster@mobitex.local', '(no subject)', 'Just a line'))
-        self.assertEqual(self.shown('One\n\nTwo')[2], 'One\n\nTwo')
+        for text in ('One\n\nTwo', 'Lunch: at one?', '10:30 meeting\nroom 4', 'Note: a\n\nFrom: b'):
+            self.assertEqual(self.shown(text)[2], text)
         self.assertEqual(self.shown('Subject: é €\n\nñ “x” 日')[1:], ('é EUR', 'ñ “x” ?'))
         self.assertEqual(self.shown('Subject: \xe9\n\n\xf1'.encode('latin-1'))[1:], ('é', 'ñ'))
         self.assertEqual(self.shown('From: a@example.org\nSubject: empty\n')[2], ' ')
