@@ -23,6 +23,7 @@
  * Build (after pilot-link is built into ../pl):
  *   gcc -o palm-ident palm-ident.c -I pl/include -L pl/lib -lpisock -Wl,-rpath,$PWD/pl/lib
  */
+#include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -258,6 +259,7 @@ int main(int argc, char **argv)
 {
 	const char *port = "/dev/ttyUSB0";
 	int sd, i = 1, rc;
+	sigset_t stops;
 
 	if (argc > 2 && !strcmp(argv[1], "-p")) {
 		port = argv[2];
@@ -279,6 +281,12 @@ int main(int argc, char **argv)
 		fprintf(stderr, "no HotSync connection\n");
 		return 1;
 	}
+	/* Ctrl-C and kill wait until the session has ended: the Palm keeps its alarm notifications off until then */
+	sigemptyset(&stops);
+	sigaddset(&stops, SIGINT);
+	sigaddset(&stops, SIGTERM);
+	sigaddset(&stops, SIGHUP);
+	sigprocmask(SIG_BLOCK, &stops, NULL);
 	dlp_OpenConduit(sd);
 	if (!strcmp(argv[i], "read"))
 		rc = do_read(sd);
@@ -294,7 +302,10 @@ int main(int argc, char **argv)
 		fprintf(stderr, "unknown command\n");
 		rc = -1;
 	}
-	dlp_EndOfSync(sd, 0);
+	if (dlp_EndOfSync(sd, rc < 0 ? dlpEndCodeOther : dlpEndCodeNormal) < 0) {
+		fprintf(stderr, "the Palm did not confirm the end of the HotSync: if it still shows HotSync, cancel it there\n");
+		rc = -1;
+	}
 	pi_close(sd);
 	return rc < 0 ? 1 : 0;
 }

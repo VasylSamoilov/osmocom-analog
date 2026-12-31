@@ -84,6 +84,10 @@ MMNotify fetches from a 40 s alarm, was fetched minutes late or only after a pro
 With the date and time set, three mails in a row were fetched 43 or 44 s after the notice, the last one after
 `set-clock` (2026-12-31). Why the alarms fail before that is not known.
 
+A HotSync has to end properly: the Palm turns its alarm notifications off when it starts and on again when it ends.
+The tool ends it also after an error and after Ctrl-C (it finishes the request it is at), and says so when the Palm did
+not confirm the end: then cancel the HotSync on the Palm.
+
 The time is set with DLP SetSysDateTime (0x14), whose handler calls `TimSetSeconds` as the Date & Time panel does; the
 time zone with `PrefSetPreference`, preferences 43 (minutes east of GMT) and 44 (minutes of summer time).
 

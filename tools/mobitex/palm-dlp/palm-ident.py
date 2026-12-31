@@ -44,6 +44,7 @@ import glob
 import json
 import os
 import select
+import signal
 import struct
 import sys
 import termios
@@ -562,6 +563,14 @@ def rpc_buffers(answer, params):
     return [outs.get(i) for i in range(len(params))]
 
 
+# the reason in EndOfSync
+END_NORMAL, END_CANCELLED, END_OTHER = 0, 2, 3
+
+
+class Cancelled(Exception):
+    pass
+
+
 class HotSync:
     """One HotSync session: accept() waits for the button, then dlp()/rpc(), then end()."""
 
@@ -571,6 +580,14 @@ class HotSync:
         self.padp = self.net = None
         self.baud, self.txid = baud, 0xFF
         self.rate = START_BAUD
+        self.started = self.cancelled = False
+
+    def cancel(self, *_signal):
+        """A signal handler: stops the wait for the button at once, but a session that has started only
+        before its next request, so that it can still be ended with EndOfSync."""
+        self.cancelled = True
+        if not self.started:
+            raise Cancelled
 
     def _next_txid(self):
         self.txid = FIRST_TXID if self.txid >= LAST_TXID else self.txid + 1
@@ -583,6 +600,7 @@ class HotSync:
         first = self.port.peek(timeout)
         if not first:
             raise ProtocolError('no HotSync from the Palm')
+        self.started = True
         if first[0] in (NET_HELLO, NET_DATA):
             self.net = Net(self.port, self.debug)
             self.net.accept()
@@ -615,6 +633,8 @@ class HotSync:
 
     def dlp(self, cmd, args=()):
         """args: list of argument bytes (ids from 0x20). Returns the response's arguments."""
+        if self.cancelled and cmd != DLP_END_OF_SYNC:
+            raise Cancelled
         answer = self._exchange(bytes([cmd, len(args)]) + dlp_arguments(args))
         if answer[0] != cmd | DLP_RESPONSE:
             raise ProtocolError('DLP answer 0x%02x to command 0x%02x' % (answer[0], cmd))
@@ -626,6 +646,8 @@ class HotSync:
     def rpc(self, trap, params, reply='int'):
         """Run a system call on the Palm (DLP RPC). params: RpcParam in call order.
         Returns (D0, or A0 with reply 'ptr', [buffers after the call])."""
+        if self.cancelled:
+            raise Cancelled
         answer = self._exchange(rpc_request(trap, params))
         if answer[0] != RPC_ANSWER:
             raise ProtocolError('RPC answer 0x%02x' % answer[0])
@@ -635,12 +657,13 @@ class HotSync:
         d0, a0 = struct.unpack('>II', answer[RPC_D0_A0_OFFSET:RPC_D0_A0_OFFSET + 8])
         return (a0 if reply == 'ptr' else d0), rpc_buffers(answer, params)
 
-    def end(self, status=0):
+    def end(self, reason=END_NORMAL):
+        """Ends the session. The Palm keeps its alarm notifications off until a session has ended."""
         if not self.port:
             return
         try:
             if self.net or self.padp:
-                self.dlp(DLP_END_OF_SYNC, [struct.pack('>H', status)])
+                self.dlp(DLP_END_OF_SYNC, [struct.pack('>H', reason)])
         finally:
             self.port.close()
 
@@ -1178,21 +1201,28 @@ def parse_arguments():
 def main():
     a = parse_arguments()
     hs = HotSync(a.port, a.baud, a.debug)
-    status = 0
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(number, hs.cancel)
+    reason = END_OTHER
     try:
         hs.accept()
         print('Connected over USB' if hs.net else 'Connected at %d bit/s' % hs.rate)
         hs.dlp(DLP_OPEN_CONDUIT)
         COMMANDS[a.command](hs, a)
+        reason = END_NORMAL
+    except Cancelled:
+        print('cancelled', file=sys.stderr)
+        reason = END_CANCELLED
     except (ProtocolError, DLPError, OSError) as e:
         print('error:', e, file=sys.stderr)
-        status = 1
     finally:
         try:
-            hs.end(status)
-        except (OSError, termios.error, ProtocolError, DLPError, IndexError, struct.error):
-            pass
-    return status
+            hs.end(reason)
+        except (OSError, termios.error, ProtocolError, DLPError, IndexError, struct.error) as e:
+            print('error: the Palm did not confirm the end of the HotSync (%s): if it still shows HotSync, '
+                  'cancel it there' % e, file=sys.stderr)
+            reason = END_OTHER
+    return int(reason != END_NORMAL)
 
 
 if __name__ == '__main__':
