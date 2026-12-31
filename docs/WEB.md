@@ -106,8 +106,8 @@ page files only from the one directory and without sub-directories.
 
 The pages start: `osmo-sdr-backend`, `recalibrate`, `osmoradio`, the pagers (`pocsag`, `flexpager`,
 `golay`, `ermes`, `mobitex`, `eurosignal`), the networks (`nmt`, `amps`, `tacs`, `jtacs`, `cnetz`,
-`bnetz`, `anetz`, `radiocom2000`, `imts`, `mpt1327`, `rtms`), `selcall`, and `osmo-sdr-list` for the search
-of devices. No other program is started and no shell is used: the options go to the program as
+`bnetz`, `anetz`, `radiocom2000`, `imts`, `mpt1327`, `rtms`), `selcall`, `osmo-phone`, and `osmo-sdr-list` for the
+search of devices. No other program is started and no shell is used: the options go to the program as
 they are. A program runs without the console; what it prints is kept (the last 64 KiB) and shown.
 At most 16 run at once. File names in options are relative to the directory where `osmo-web` was
 started. Stop sends the signal to end; a program that has not ended after 3 seconds is killed.

@@ -69,6 +69,9 @@ the changes of upstream that apply to it. In addition to upstream it has:
  * osmo-ctl: a running program is read and changed over a control socket: its
    SDR, settings, calls, phones, message queues and events; changed settings
    can be saved to the config file or taken back (docs/CONTROL.md)
+ * osmo-phone: dials the phones of a network, answers their calls and gives the
+   sound of a call as a stream, over the control socket; it cannot send sound
+   yet (docs/CONTROL.md)
  * osmoradio: more RDS (RT+, TMC, paging), XDR-GTK protocol
  * NMT: SMS and DMS work, message waiting indicator, moving calls between
    voice channels (docs/NMT_*.md)

@@ -23,6 +23,7 @@ test_nmt_area_CPPFLAGS = $(AM_CPPFLAGS)
 test_nmt_cw_CPPFLAGS = $(AM_CPPFLAGS)
 test_nmt_sms_CPPFLAGS = $(AM_CPPFLAGS)
 test_subscribers_CPPFLAGS = $(AM_CPPFLAGS)
+test_phone_CPPFLAGS = $(AM_CPPFLAGS)
 test_img_load_CPPFLAGS = $(AM_CPPFLAGS)
 test_selcall_tone_CPPFLAGS = $(AM_CPPFLAGS)
 test_selcall_dtmf_CPPFLAGS = $(AM_CPPFLAGS)
@@ -107,6 +108,7 @@ noinst_PROGRAMS = \
 	test_control_stream \
 	test_channels_control \
 	test_calls_control \
+	test_phone \
 	test_subscribers \
 	test_img_load \
 	test_pocsag_nomem
@@ -145,6 +147,7 @@ CHECK_RUNS = \
 	test_control_stream \
 	test_channels_control \
 	test_calls_control \
+	test_phone \
 	test_subscribers \
 	test_img_load \
 	test_pocsag_nomem
@@ -1239,6 +1242,17 @@ test_calls_control_LDADD = \
 	$(top_builddir)/src/liboptions/liboptions.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(top_builddir)/src/libsample/libsample.a \
+	$(LIBOSMOCORE_LIBS) \
+	$(LIBOSMOCC_LIBS) \
+	-lm
+
+test_phone_SOURCES = test_phone.c ../osmophone/phone.c
+
+test_phone_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCORE_LIBS) \
 	$(LIBOSMOCC_LIBS) \
 	-lm

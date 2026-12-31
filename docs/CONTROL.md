@@ -5,10 +5,10 @@ actions such as starting a measurement. `osmo-ctl` is the client for the command
 scripts; the protocol is one JSON object per line, so any other client is easy to write.
 
 Programs with the socket: all networks and pagers, the time announcement, `osmoradio`,
-`osmo-sdr-backend`, `dcf77`, and with an SDR also `osmotv` and `osmoconvert`. All offer the SDR
-(addresses below `sdr`), `osmoradio` also its receivers and transmitters. The other programs, and
-the networks' own settings, follow. `osmoconvert` measures the levels only with
-`--sdr-iq-status on`.
+`osmo-sdr-backend`, `dcf77`, `osmo-phone`, and with an SDR also `osmotv` and `osmoconvert`. All but
+`osmo-phone` offer the SDR (addresses below `sdr`), `osmoradio` also its receivers and transmitters.
+The other programs, and the networks' own settings, follow. `osmoconvert` measures the levels only
+with `--sdr-iq-status on`.
 
 ## Using osmo-ctl
 
@@ -171,6 +171,10 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<network>/calls/<n>` | a call: state, direction, numbers, radio channel (`channel` its name, `channel_path` its component `<network>/ch<n>`), codec, hold, the moments `started_at` and `answered_at` (not known: not yet); `release` ends it on both sides, `cause` is the one of ITU-T Q.850 (16 without it). A subscriber gets `added` when the call is set up, each change of its state at once, and at its end the event `ended` of `<network>/calls`, then `removed`; also for a call that ends at once. Channel, codec and hold are looked at once per `every` |
 | `<network>/calls/<n>.from_phone`, `<network>/calls/<n>.to_phone` | streams: the audio of a call, 8000 per second, 1 is full scale: what the phone says, and what comes from the other side, also while the phone has it on hold. Without what the network adds for the phone: digits and the tone of a waiting call. There are samples only while the speech path is open |
 | `<network>/calls/echo`, `<network>/calls/<n>/echo` | AMPS, TACS, JTACS and NMT: the echo suppressor: settings for calls to come, and of one call while it goes on: `on`, `threshold`, `attenuation`, `hangover`, `double_talk`, `auto_delay`, `delay`; with a call the levels of both sides, gain, the delay measured, how much was suppressed |
+| `phone.call` | `osmo-phone`: dial `to`, with `from` as the caller if it is given; the result `call` is its number in the list. Refused with `EBUSY` when there are 8 calls |
+| `phone/calls` | `osmo-phone`: calls at present, from and to phones and answered since the start, cause of the last end; event `ended` with numbers, `started_at`, `answered_at`, `duration` and cause, as with a network |
+| `phone/calls/<n>` | `osmo-phone`: a call: state (`setup`, `alerting`, `active`, `disconnect`), direction, `caller`, `called`, `started_at`, `answered_at` (not known: not yet); `answer` for a call that rings here, `release` with `cause` (16 without it) ends or refuses it |
+| `phone/calls/<n>.received` | a stream of `osmo-phone`: what the other side says, and the tones of the network, 8000 per second, 1 is full scale |
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
 | `<pager>.received` | the same programs: an event for each message the receiver decodes, with the pager (`to`), type, text, `whole` or only a `part`, codewords corrected and lost, details as in the log |
 | `sdr/rx/ch<n>/rds.received` | an event for each RDS paging message a station's receiver gets, with the pager (`to`), the text in UTF-8 |
@@ -252,6 +256,45 @@ without one it keeps its phones only while it runs.
 (only by the command line at the start; a `set` is refused with `ENOTSUP`). Of the
 SDR the settings in the table above are `live`, the others `restart`; those of the stations are
 `live` or `reinit`.
+
+## The operator's telephone
+
+`osmo-phone` is a telephone on the Osmo-CC socket of a network. It has no sound card and no keyboard:
+it dials phones and answers their calls over its control socket.
+
+    osmo-ctl osmo-phone do phone.call to=5550101 from=100
+    osmo-ctl osmo-phone watch phone/calls
+    osmo-ctl osmo-phone do phone/calls/1.answer
+    osmo-ctl osmo-phone do phone/calls/1.release cause=17
+    osmo-ctl osmo-phone stream phone/calls/1.received 10 >sound.f32
+
+The network must offer its calls on Osmo-CC: `--headless` or `-o`. A program takes the first free port from
+4200 on, and looks for the other one at 4201 if it has 4200 itself, else at 4200. So when a network and
+`osmo-phone` are the only Osmo-CC programs of the computer, they find each other without options, whichever
+starts first:
+
+    nmt ... --headless -t 0
+    osmo-phone
+
+With more Osmo-CC programs both get their ports, and each names the other one's:
+
+    nmt ... --headless -t 0 --cc "local 127.0.0.1:4210" --cc "remote 127.0.0.1:4211"
+    osmo-phone --cc "local 127.0.0.1:4211" --cc "remote 127.0.0.1:4210"
+
+Without a network behind the socket a call ends at once with cause 41.
+
+- `-t` of the network decides what the states mean. With `-t 0` it tells when the phone rings (`alerting`) and
+  when it answers (`active`), and a call that fails is in `disconnect` while the network plays the tone. With
+  `-t 1`, the default, the network answers every call at once and plays the tones: the call is `active` and
+  has its `answered_at` before the phone rings.
+- `disconnect`: the other side has ended the call and a tone or an announcement can still be heard. The
+  call ends when no packet of sound has come for 2 s, or with `release`. Its cause is that of the disconnect.
+- A call from a phone rings until it is answered, refused or given up; nothing answers it by itself.
+- There are 8 calls at most, as many as a client can hold streams. A further call from a phone is refused
+  with cause 17 (busy).
+- The other side gets silence: sound from a client cannot be sent yet.
+- The stream has the time of the sender: silence stands for packets that were lost. PCMA, PCMU and L16 are
+  understood.
 
 ## Keeping changes
 

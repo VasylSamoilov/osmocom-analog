@@ -85,6 +85,7 @@ SUBDIRS += \
 	recalibrate \
 	osmoconvert \
 	osmoctl \
+	osmophone \
 	osmoweb \
 	sdrbackend
 
