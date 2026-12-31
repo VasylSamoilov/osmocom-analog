@@ -191,6 +191,42 @@ function trafficText(tp, ta) {
 	return ta ? 'none here, another station has them' : 'no traffic announcements';
 }
 
+/* The service of traffic messages (RDS-TMC) that a station tells of; v gives a value of its component rds */
+function trafficServiceText(v) {
+	if (v('traffic_table') == null && v('traffic_encrypted') == null) return '\u2013';
+	return [v('traffic_provider'), v('traffic_table') == null ? '' : 'location table ' + v('traffic_table') + (v('traffic_country') == null ? '' : ' of country ' + v('traffic_country').toString(16).toUpperCase()),
+		(v('traffic_scope') || []).join(' and '), v('traffic_encrypted') ? 'locations are encrypted' : ''].filter(x => x).join(', ');
+}
+
+/* The optional contents of a traffic message: the meaning where there is one, else the code */
+function trafficContents(m) {
+	return m.contents.map(c => c.type === 'separator' ? '|' : c.type.replace(/_/g, ' ') + ' ' + (c.text == null ? 'code ' + c.code : c.text)).join('; ')
+		+ (m.complete ? '' : (m.contents.length ? '; ' : '') + 'the rest is missing');
+}
+
+/* The traffic messages that the receiver of a station has told */
+function trafficMessages(name, path) {
+	const table = keyedTable(['Received', 'Event', 'Location', 'Table', 'Direction', 'Steps', 'Diversion', 'Duration', 'Contents'],
+		{ Received: 'time', Event: 'num', Location: 'num', Table: 'num', Steps: 'num', Duration: 'num', Contents: 'words' });
+	const node = el('details', { open: true }, el('summary', {}, 'Traffic messages'),
+		el('p', { class: 'help' }, 'Events, locations and durations are codes of the standard (ISO 14819). The last ones are kept, also those of a station tuned to before.'), table.node);
+
+	return {
+		node: node,
+		update: () => {
+			const p = App.programs[name];
+			const list = (p ? p.events : []).filter(e => e.addr === path + '/rds.traffic_received');
+
+			node.hidden = !list.length;
+			table.update(list.map(e => String(e.number)), k => {
+				const e = list.find(x => String(x.number) === k), m = e.values;
+				return [when(e.t), m.event === 2047 ? '2047 (cancels)' : m.event, m.location === 65535 && !m.encrypted ? 'all' : m.location + (m.encrypted ? ' (encrypted)' : ''),
+					show(m.table), m.direction, m.extent, m.diversion ? 'yes' : 'no', show(m.duration), trafficContents(m)];
+			});
+		},
+	};
+}
+
 /* What the AFC takes off; its measurement wavers with the audio and is among all values as afc_error */
 function afcText(correction, freq) {
 	if (typeof correction !== 'number') return '\u2013';
@@ -294,10 +330,12 @@ function receivedStation(name, path) {
 		['Programme type', () => show(v('rds.pty')) + (v('rds.ptyn') ? ' ' + v('rds.ptyn') : '') + ', ' + yes('rds.music', 'music', 'speech')],
 		['Clock', () => v('rds.clock') == null ? '\u2013' : when(v('rds.clock')) + (typeof v('rds.clock_offset') === 'number' ? ', station time UTC' + (v('rds.clock_offset') < 0 ? '' : '+') + v('rds.clock_offset') + ' h' : '')],
 		['Traffic', () => trafficText(v('rds.tp'), v('rds.ta'))],
+		['Traffic messages', () => trafficServiceText(n => v('rds.' + n))],
 		['Programme item', () => show(v('rds.item'))],
 		['Other networks', () => (v('rds.networks') || []).map(networkText).join('; ') || '\u2013'],
 		['Blocks', () => show(v('rds.blocks_ok')) + ' good, ' + show(v('rds.blocks_bad')) + ' bad, ' + num('rds.errors', '%') + ' errors, ' + show(v('rds.groups')) + ' groups'],
 	]);
+	const traffic = trafficMessages(name, path);
 	const player = Players.of(name, path);
 	const tuning = tuner(name, path);
 	const spectrum = spectrumView(tuning.pick, () => v('receiver.freq'));
@@ -314,8 +352,8 @@ function receivedStation(name, path) {
 
 	return {
 		node: el('div', { class: 'panel' }, el('h3', {}, 'Received: ' + path), tuning.node, player.node, band,
-			el('div', { class: 'columns' }, facts.node, rds.node), el('details', {}, el('summary', {}, 'Receiver settings'), settings.node)),
-		update: () => { tuning.update(); const from = spectrumFrom(); band.hidden = !from; spectrum.hold(band.open ? from : ''); facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); settings.update(); },
+			el('div', { class: 'columns' }, facts.node, rds.node), traffic.node, el('details', {}, el('summary', {}, 'Receiver settings'), settings.node)),
+		update: () => { tuning.update(); const from = spectrumFrom(); band.hidden = !from; spectrum.hold(band.open ? from : ''); facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); traffic.update(); settings.update(); },
 		stop: () => spectrum.drop(),
 	};
 }
