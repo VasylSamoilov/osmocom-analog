@@ -382,5 +382,9 @@ function card(title, ...children) {
 
 /* Start a program through the bridge; the promise gives the answer */
 function startProgram(prog, args) {
-	return request(BRIDGE, { op: 'start', program: prog, args: args });
+	return request(BRIDGE, { op: 'start', program: prog, args: args }).then(a => {
+		/* the list with the new program comes after the answer */
+		if (a.ok && !App.children.some(c => c.child === a.started.child)) App.children.push(a.started);
+		return a;
+	});
 }
