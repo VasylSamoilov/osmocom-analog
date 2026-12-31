@@ -81,9 +81,10 @@ App.pages.phones = (() => {
 		const form = componentPanel(name, path, ['send']);
 		const queue = keyedTable(['Number', 'To', 'Text', 'State', 'Given', 'Next try', ''], { Text: 'wrap', Given: 'time', 'Next try': 'time' });
 		const log = keyedTable(['When', 'What', 'From', 'To', 'Text'], { When: 'time', Text: 'wrap' });
+		const answer = el('p', { class: 'answer' });
 		const buttons = {};
 
-		return { node: card('Short messages', form.node, el('h3', {}, 'Queue'), queue.node, el('h3', {}, 'Received and sent'), log.node), update: prog => {
+		return { node: card('Short messages', form.node, el('h3', {}, 'Queue'), queue.node, answer, el('h3', {}, 'Received and sent'), log.node), update: prog => {
 			const rows = componentsOf(prog, new RegExp('^' + path + '/queue/[^/]+$'));
 			const happened = prog.events.filter(e => e.addr.startsWith(path + '.'));
 
@@ -91,7 +92,7 @@ App.pages.phones = (() => {
 			queue.update(rows, row => {
 				const v = n => showValue(prog.values[row + '.' + n], metaOf(prog, row, 'status', n));
 
-				if (!buttons[row]) buttons[row] = el('button', { onclick: () => request(name, { op: 'do', addr: row + '.cancel' }) }, 'Cancel');
+				if (!buttons[row]) buttons[row] = cancelButton(name, row, answer);
 				return [last(row), named(prog, net, prog.values[row + '.to']), show(prog.values[row + '.text']), v('state'), v('queued_at'), prog.values[row + '.due_at'] == null ? 'at once' : v('due_at'), buttons[row]];
 			});
 			for (const row of Object.keys(buttons)) {

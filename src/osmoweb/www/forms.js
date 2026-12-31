@@ -70,6 +70,20 @@ function showAnswer(cell, a) {
 	cell.className = 'answer ' + (a.ok ? 'good' : 'bad');
 }
 
+/* The button that takes a message out of a queue; answer shows why it was not taken out */
+function cancelButton(name, path, answer) {
+	const button = el('button', { onclick: () => {
+		button.disabled = true;
+		request(name, { op: 'do', addr: path + '.cancel' }).then(a => {
+			button.disabled = false;
+			if (a.ok) setText(answer, '');
+			else showAnswer(answer, { ok: false, reason: 'Number ' + path.slice(path.lastIndexOf('/') + 1) + ' is not cancelled: ' + answerText(a) });
+		});
+	} }, 'Cancel');
+
+	return button;
+}
+
 /* The table of one component: settings that can be changed, status, actions. names limits it to
  * these items in this order; update() brings in new items and values. given: arguments of the actions
  * by name that are sent with these values and not asked for. */
