@@ -71,7 +71,16 @@ palm-ident.py [-p /dev/ttyUSB0 | -p usb] [-b 57600] [-d] COMMAND
   set-clock [TIME [ZONE]]
                       set them. TIME: now (default) or "2026-12-31 16:20"; ZONE: Europe/Kyiv or GMT+02:00
                       (default: this computer's). Palm OS 3 keeps no time zone: only the date and time are set
+  business show       i705: the Business mail account of MultiMail and the state of its key
+  business set [ADDRESS]
+                      write the key and the user's address to the Palm; makes business-key-<MAN>.json for desklink.py
+  business new-key    another key: mail made with the old one can no longer be read
+  business remove --yes
+                      delete the key on the Palm
 ```
+The `business` commands need the Python package `pycryptodome` and have run against a simulated Palm only; what they
+overwrite is saved into `business-saved-<MAN>-<time>.json` for `restore`. How the account is used:
+`web-clipping-and-mail.md`, "Palm i705: the Business account".
 Every command waits for the HotSync button and ends the session itself. `-d` prints every packet.
 `activate` and `deactivate` first save the unit's records into `activation-<MAN>-<time>.json` in the current
 directory; `restore` accepts the file only on the same unit (ROM serial number). Soft-reset the Palm afterwards.

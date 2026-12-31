@@ -36,7 +36,7 @@ Additionally the following communication services are implemented:
  * FLEX paging transmitter / receiver
  * ERMES paging transmitter / receiver (see docs/ERMES.md)
  * Mobitex base station with MPAK traffic for the Palm VII / VIIx / i705 (real
-   Palm VII on air, VIIx and i705 emulated) and the RIM BlackBerry 950/957
+   Palm VII and i705 on air, VIIx emulated) and the RIM BlackBerry 950/957
    (simulator and a capture only, no real handheld); see tools/mobitex/README.md
  * FM broadcast radio with stereo and RDS (osmoradio, see docs/OSMORADIO.md)
  * SDR clock calibration from GSM and LTE base stations (recalibrate)
@@ -56,7 +56,7 @@ the changes of upstream that apply to it. In addition to upstream it has:
  * Mobitex: a base station (mobitex) with MPAK traffic, activation, web
    clipping, mail and https through the Palm.Net proxy Elaine (also pages from
    the web), and IP from the Palm through a TUN device (--gateway-tun); a real
-   Palm VII works on air, the Palm VIIx and i705 in a patched emulator; the
+   Palm VII and i705 work on air, the Palm VIIx in a patched emulator; the
    BlackBerry gateway Bramble is tested with RIM's simulator and a 2002
    capture, not with a real handheld (tools/mobitex/README.md, docs/mobitex/)
  * ERMES: transmitter with scheduler (group calls, long messages, priorities,

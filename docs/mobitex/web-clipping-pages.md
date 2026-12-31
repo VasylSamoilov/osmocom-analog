@@ -211,6 +211,8 @@ Elaine fetches a page it has no page for from the Internet and converts it to CM
 
 - Elaine's own pages come first: `test.mobitex`, the sample applications and the hosts in `pages/`. A
   missing page of these hosts is still "Page not found. (404)".
+- The hosts of the web clipping applications the Palms came with get demo pages, unless `ELAINE_EMULATE_PALM_CLIPS=0`
+  (web-clipping-and-mail.md, "Original web clippings: demo pages").
 - Hosts ending in one of `BUILT_IN_HOSTS` (`pages.py`: `palm.com`, `palm.net`, `abcnews.go.com`) keep
   the test index, so the Palm's built-in applications still reach it.
 - Every other URL is fetched live, GET or POST, with a timeout of `ELAINE_WEB_TIMEOUT` seconds. At most

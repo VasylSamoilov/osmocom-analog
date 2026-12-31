@@ -38,7 +38,7 @@ https with our own key, at the default proxy address (11-cml-clipper §4.6):
 `python3 elaine/palmsec.py genkey ~/osmocom-key.json`, then
 `ELAINE_KEYS=~/osmocom-key.json python3 elaine/elaine.py &` and
 `PALM_SECU_PK=$(python3 elaine/palmsec.py pub ~/osmocom-key.json) PALM_DIR=... EMU_CMDS='launch Launcher' python3 bridge/mbxbridge.py 300 <image copy>`;
-ABCNEWS → Science (any page reaches the test index) → "secure page (https)" shows "Secure test". Use an image that has not made an https request with another key, or delete its "Local Security Database".
+ABCNEWS → Science → "Test pages" (the test index) → "secure page (https)" shows "Secure test". Use an image that has not made an https request with another key, or delete its "Local Security Database".
 
 Activation over the air with the Palm's own Activate (emulator, no radio): a unit that never had a MAN (hard reset:
 `EMU_CMDS=reset-hard`, Ctrl+Shift+Up for "Erase all data? YES", then Setup), our key installed and a fresh NV file:

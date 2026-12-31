@@ -35,9 +35,12 @@ in tests on 2026-12-15, and what Elaine does about it.
 ## Missing pages
 
 - A page missing on a host Elaine serves (`test.mobitex`, `pages/<host>/`) gets the error reply: the Palm shows
-  "Page not found. (404)". A host Elaine has no pages for at all gets the test index, so the built-in apps (ABCNEWS,
-  Moviefone, ...) still reach the tests; unless `ELAINE_WEB=0`, only the built-in apps' hosts do, any other host is
-  fetched from the web (web-clipping-pages.md, "Pages from the web").
+  "Page not found. (404)".
+- The hosts of the built-in apps (ABCNEWS, Moviefone, ...) get demo pages with a link to the test index ("Original web
+  clippings: demo pages" below). With `ELAINE_EMULATE_PALM_CLIPS=0` those under palm.com, palm.net and abcnews.go.com
+  get the test index at once, the others are treated like any other host.
+- Any other host is fetched from the web (web-clipping-pages.md, "Pages from the web"), or gets the test index with
+  `ELAINE_WEB=0`.
 
 ## Your own pages
 
@@ -45,7 +48,7 @@ in tests on 2026-12-15, and what Elaine does about it.
   `pages/<host>/index.html` is `http://<host>/`, `pages/<host>/a/b.html` is `http://<host>/a/b.html`. A path
   also finds `<path>.html` and `<path>/index.html`, so `http://<host>/apps` and `http://<host>/apps/weather` can
   both exist. Nothing outside the host's folder is served. Files are read as Latin-1; pictures next to them.
-- **How to reach them:** the test index (any page of a host Elaine has no pages for, e.g. a built-in app's link)
+- **How to reach them:** the test index ("Test pages" at the end of any built-in app's demo page)
   ends with "Pages from files": a link to `http://<host>/` for every folder, sorted. A new folder shows at the next
   load of the index; the Palm keeps the old index in its cache until the index link is tapped again.
 - **Examples:** `pages/demo.mobitex/` is a small sample site that uses every tag below (pictures made by
@@ -127,7 +130,7 @@ whose servers are gone. Elaine answers their requests with small demo pages (`cl
 - A request to a host of a catalog never goes to the Internet, also when its path is not in the catalog. Among these
   hosts are www.google.com and www.amazon.com: with the demo pages on, they cannot be opened as web pages.
 - What is typed into fields for names, passwords, accounts, addresses and messages is dropped and not logged.
-- `ELAINE_EMULATE_PALM_CLIPS=0` turns the demo pages off: the applications' hosts are then treated like any other host.
+- `ELAINE_EMULATE_PALM_CLIPS=0` turns the demo pages off: see "Missing pages" above.
 
 Opened on the emulated Palms (2026-12-31): ABCNEWS on the VII and VIIx, Fidelity's quote form on the VIIx, the News
 link of MyPalm on the i705, and the catalog.

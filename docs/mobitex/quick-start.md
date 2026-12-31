@@ -182,10 +182,12 @@ TCP connection and datagram with the Palm's address (10.<its MAN>).
    emulated VIIx). Contact and billing entries are not checked; the card number must look like one, e.g.
    4111 1111 1111 1111. After **Finish**, Diagnostics → Details says *Service Activated Yes* with the new MAN (the
    first one Elaine grants is 0x01B001).
-3. **Web clipping:** open any built-in application's page (e.g. ABCNEWS → Science); a host Elaine has no pages for
-   gets its test index, "Mobitex tests". It has the test pages, the sample applications, "secure page (https)"
-   (shows "Secure test" with our key) and, unless `ELAINE_WEB=0`, the Web section at its end (links, Open URL,
-   Wikipedia search). Details: `web-clipping-pages.md`, `web-clipping-and-mail.md`.
+3. **Web clipping:** open any built-in application's page (e.g. ABCNEWS → Science). It shows a demo page, "Demo, not
+   from ABCNEWS.com"; tap **Test pages** at its end for the test index, "Mobitex tests". It has the test pages, the
+   sample applications, "secure page (https)" (shows "Secure test" with our key), "files for the Palm" (i705 only),
+   "Original clippings" (a demo page for every link of the built-in applications) and, unless `ELAINE_WEB=0`, the Web
+   section at its end (links, Open URL, Wikipedia search). With `ELAINE_EMULATE_PALM_CLIPS=0` there are no demo pages
+   and ABCNEWS opens the test index at once. Details: `web-clipping-pages.md`, `web-clipping-and-mail.md`.
 4. **Mail:** send one to the Palm by its user name or MAN, then iMessenger → Check & Send:
 
    ```
@@ -220,6 +222,11 @@ It connects over USB: `palm-ident.py -p usb`, then the HotSync button on the cra
    The activation also sets the radio to Always On.
 4. Mail: a new mail (`mbxmail.py send`) is announced to the Palm, which fetches it by itself about 45 s later; Get
    Mail in MultiMail fetches what waits.
+5. Files: put programs (`.prc`, `.pdb`, `.pqa`), memos (`.txt`), addresses (`.vcf`) or dates (`.vcs`) into
+   `tools/mobitex/elaine/files/` and open "files for the Palm" in the test index.
+6. A second, encrypted mail account for your own mailbox (MultiMail's "Business"): `palm-ident.py -p usb business set
+   ADDRESS` in the cradle, then `desklink.py` on the PC. Steps: `web-clipping-and-mail.md`, "Palm i705: the Business
+   account". Its HotSync part has not run with a real i705 yet.
 
 After a loss of power: `set-clock`, the radio Always On again (Preferences, Wireless), and the mail settings again from
 `http://setup.mobitex/`. "Download Error" in
@@ -237,7 +244,9 @@ transmitter, as soon as the tests are done. Delete `mbx0` if you like: `sudo ip 
 | The Palm finds no coverage, or no `RX Frame` lines from it | the base's frequency: `PPM` and the channel, `palm-vii-frequency.md` §5; the batteries (section 2): a refused radio sends nothing |
 | Activation: Transaction Timed Out, or Elaine logs `not answered: ...` | the key: Elaine started with `ELAINE_KEYS`, the Palm holds the same key (`read-key`): `server-key.md` §13, `activation-workflow.md` §8 |
 | The radio does not power up, MbxTest says `radio unavailable: charging` | a transmitter charge runs or is suspended; wait, or see section 2: `palm-vii-charging.md` §7, §8 |
-| "Page not found. (404)" | a missing page on a host Elaine serves (`test.mobitex`, `pages/<host>/`). Any other host gets the test index with `ELAINE_WEB=0`; without it, only the built-in applications' hosts do and the rest is fetched from the web: `web-clipping-and-mail.md`, "Missing pages" |
+| "Page not found. (404)" | a missing page on a host Elaine serves (`test.mobitex`, `pages/<host>/`). The built-in applications' hosts get demo pages, any other host is fetched from the web, or gets the test index with `ELAINE_WEB=0`: `web-clipping-and-mail.md`, "Missing pages" |
 | i705: new mail comes only with Get Mail | the Palm's date and time (`palm-ident.py -p usb clock`), the radio Always On, `ELAINE_BASE_FIFO` and `--fifo` on the same path: `web-clipping-and-mail.md`, "Palm i705: new mail notices" |
+| www.google.com or www.amazon.com shows a demo page | they are hosts of built-in applications: `ELAINE_EMULATE_PALM_CLIPS=0` turns the demo pages off |
+| Palm VIIx: *Exg 1502* at a file | its ROM refuses files over the radio, no setting helps: `13-errors.md` §1.4 |
 | UDP fails to a 10.x.y.z host | expected: use 172.31.255.254 (`ip-routing.md`) |
 | You want to try it without a radio | the emulator path: `tools/mobitex/README.md`, the end-to-end check under "Prerequisites"; activation on the emulator: `activation-workflow.md` §9 |
