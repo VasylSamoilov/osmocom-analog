@@ -154,10 +154,14 @@ def fetch_account(man):
                  _number(section, 'initial', INITIAL, 0))
 
 
+def is_outside(address):
+    """Whether this is an Internet address, not one of our domain"""
+    return bool(ADDRESS.fullmatch(address)) and address.rpartition('@')[2].lower() != settings.DOMAIN.lower()
+
+
 def can_send(man, address):
     """Whether this Palm can send a mail to this Internet address"""
-    domain = address.rpartition('@')[2].lower()
-    if not ADDRESS.fullmatch(address) or domain == settings.DOMAIN.lower():
+    if not is_outside(address):
         return False
     try:
         return smtp_account(man) is not None
@@ -208,11 +212,11 @@ def _public(address):
 
 
 def compose(sender, values):
-    """The mail from a Palm as sent to the Internet, from its fields 't', 'c', 's' and 'b' as received. Blind
-    copies are not in it."""
+    """The mail from a Palm as sent to the Internet, from its fields 't', 'c', 'r', 's' and 'b' as received.
+    Blind copies are not in it."""
     message = email.message.EmailMessage(policy=MAIL_POLICY)
     message['From'] = sender
-    for name, tag in (('To', 't'), ('Cc', 'c')):
+    for name, tag in (('To', 't'), ('Cc', 'c'), ('Reply-To', 'r')):
         addresses = [_public(x) for x in mailstore.recipients(values.get(tag, ''))]
         if addresses:
             message[name] = ', '.join(addresses)

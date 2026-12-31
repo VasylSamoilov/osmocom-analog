@@ -187,7 +187,7 @@ def ctp_answer(man, request):
     if request.cmd == ctp.CMD_MAIL:
         refusal = mail.authentication_error(man, request.mail)
         if refusal:
-            return ctp.mail_error(refusal, mail.ERR_AUTHENTICATION)
+            return ctp.mail_error(mail.error_text(request.mail, refusal), mail.ERR_AUTHENTICATION)
         return mail.answer(man, request.mail)
     if request.cmd in ctp.TEST_COMMANDS:
         return test_command(request)

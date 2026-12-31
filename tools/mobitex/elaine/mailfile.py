@@ -20,7 +20,7 @@ LATIN_AT_WORD_START = {'є': 'ye', 'ї': 'yi', 'й': 'y', 'ю': 'yu', 'я': 'ya'
 APOSTROPHES = "'\u2019\u02bc"
 NOT_SHOWN = re.compile('[\0-\x08\x0b-\x1f\x7f]')      # control characters other than tab and line feed
 KILOBYTE = 1024
-ADDRESS_HEADERS = ('from', 'to', 'cc')
+ADDRESS_HEADERS = ('from', 'to', 'cc', 'reply-to')
 ENCODED_WORD = '=?'
 MAIL_HEADER = re.compile(rb'(from|to|cc|subject|date|received|message-id|mime-version|content-type)[ \t]*:',
                          re.IGNORECASE)

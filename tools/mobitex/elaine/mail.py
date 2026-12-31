@@ -3,6 +3,7 @@ mails and asks for what waits; nothing is lost with a lost reply (9.3)."""
 import functools
 import logging
 import os
+import time
 from typing import NamedTuple
 
 import ctp
@@ -24,6 +25,12 @@ GET_NEXT, GET_REST = 0, 1     # GetMore.choice; any other value: that many chara
 FLAG_MORE = 1                 # mail_response flags: more mails wait
 FLAG_DROP_HELD = 4            # the Palm drops ids it already holds, for the mails sent again
 COMPLETE = (0, 1)             # the request's message id when the last reply arrived whole
+NO_CHECK = (0, 0)             # the same of a request that only sends or gets more of a mail
+DAY_S = 86400
+# The request's message id (0, this number) after the out of sync dialog: how many days back the mails are
+# sent again. "All Msgs" (2) is limited to 30 days, the time iMessenger's texts give for mails in the mailbox.
+OUT_OF_SYNC_DAYS = {5: 3, 9: 7, 16: 14, 2: 30}
+ERROR_TEXT_MAX = 200          # characters
 
 log = logging.getLogger('elaine')
 
@@ -35,24 +42,34 @@ class Outgoing(NamedTuple):
     fields: list
 
 
-def _confirmed(state, msgid_word, msgid_long):
-    """Drops from the pending mails those the Palm confirms; the mails of the last reply to send again"""
+def _confirmed(man, state, msgid_word, msgid_long):
+    """Drops from the state the mails the Palm confirms; the mails to send again: those not confirmed and,
+    after the out of sync dialog, all of the time chosen there"""
     if (msgid_word, msgid_long) == COMPLETE:
         state.pending = [e for e in state.pending if e.message_id > state.last_max]
+        state.again = []
     elif msgid_word:
         state.pending = [e for e in state.pending if e.message_id > msgid_word]
-    resend = state.pending if (msgid_word or msgid_long > 1) else []
+        state.again = [e for e in state.again if e.message_id > msgid_word]
+    elif msgid_long:
+        days = OUT_OF_SYNC_DAYS.get(msgid_long, 0)
+        state.again = mailstore.delivered_since(man, time.time() - days * DAY_S)
+    resend = sorted({*state.pending, *state.again}) if (msgid_word or msgid_long > 1) else []
     if resend:
         log.info('  last reply not complete (request id %d/%d): %d mails again',
                  msgid_word, msgid_long, len(resend))
     return resend
 
 
+def _unreachable(man, recipients):
+    return [x for x in recipients if mailstore.local_man(x) is None and not internet.can_send(man, x)]
+
+
 def refusal(man, text, recipients):
     """Why a mail from the Palm of this MAN is not accepted: REFUSED_RECIPIENT, REFUSED_SIZE, or None. One
     recipient that cannot be reached refuses the whole mail: it stays on the Palm, and nobody gets it twice
     when it is sent again."""
-    unknown = [x for x in recipients if mailstore.local_man(x) is None and not internet.can_send(man, x)]
+    unknown = _unreachable(man, recipients)
     if unknown or not recipients:
         log.info('  mail from the Palm refused: unknown recipient %s', ', '.join(unknown) or '(none)')
         return REFUSED_RECIPIENT
@@ -62,12 +79,42 @@ def refusal(man, text, recipients):
     return None
 
 
+def _valid_reply_to(text):
+    """Whether a Reply-To from the Palm is one address: of one of our users or on the Internet"""
+    addresses = mailstore.recipients(text)
+    return len(addresses) == 1 and (mailstore.local_man(addresses[0]) is not None
+                                    or internet.is_outside(addresses[0]))
+
+
+def _refusal_ack(man, values, recipients):
+    """The ack for a mail from the Palm that is not accepted, or None"""
+    refused = refusal(man, values.get('b', ''), recipients)
+    if refused == REFUSED_RECIPIENT:
+        text = 'Cannot deliver to: %s' % (', '.join(_unreachable(man, recipients)) or '(no recipient)')
+    elif refused == REFUSED_SIZE:
+        text = 'The mail has %d characters, at most %d are accepted.' % (len(values['b']), settings.SEND_MAX)
+    elif values.get('r') and not _valid_reply_to(values['r']):
+        log.info('  mail from the Palm refused: Reply-To %r', values['r'])
+        refused, text = REFUSED_RECIPIENT, 'Not a valid Reply To Address: %s' % values['r']
+    else:
+        return None
+    return ctp.MailAck(REFUSAL_CODES[refused], text=text)
+
+
+def _reply_to_headers(values):
+    """The Reply-To header of a mail to our users, as [(name, value)], [] without one. A user name alone gets
+    our domain."""
+    addresses = mailstore.recipients(values.get('r', ''))
+    return [('Reply-To', x if '@' in x else '%s@%s' % (x, settings.DOMAIN)) for x in addresses]
+
+
 def store(man, number, values, recipients):
     """An accepted mail from a Palm, its fields as received: into the inbox of each of our users, into
     outbound/ for the others, and into sent/"""
     subject, text = (mailfile.from_palm(values.get(tag, '')) for tag in 'sb')
+    reply_to = _reply_to_headers(values)
     content = mailfile.compose([('From', '%s@%s' % (mailstore.user_name(man), settings.DOMAIN)),
-                                ('Subject', subject)], text)
+                                *reply_to, ('Subject', subject)], text)
     origin = '%06X-%d' % (man, number)
     targets = {x: mailstore.local_man(x) for x in recipients}
     for target, recipient in {man_: x for x, man_ in targets.items() if man_ is not None}.items():
@@ -77,7 +124,7 @@ def store(man, number, values, recipients):
     if addresses:
         internet.queue(man, origin, values, addresses)
     headers = [('From', '%06X@%s' % (man, settings.DOMAIN)), ('To', ', '.join(recipients)),
-               ('Subject', subject)]
+               *reply_to, ('Subject', subject)]
     name = mailstore.put_sent(mailfile.compose(headers, text), origin)
     log.info('  mail from the Palm stored: %s%s', name, mailstore.contents(list(values.items())))
 
@@ -93,9 +140,9 @@ def _take_sends(man, sends, repeats):
             log.info('  mail from the Palm again (our ack was lost): acked, not stored twice')
         else:
             recipients = mailstore.recipients(values.get('t', ''))
-            refused = refusal(man, values.get('b', ''), recipients)
+            refused = _refusal_ack(man, values, recipients)
             if refused:
-                acks.append(ctp.MailAck(REFUSAL_CODES[refused]))
+                acks.append(refused)
                 continue
             store(man, number, values, recipients)
             accepted.append(digest)
@@ -112,7 +159,8 @@ def _get_more(man, request):
     if fields is None:
         log.info('  Get More for id %d/%d at %d: no such message (server data %r)',
                  request.id_word, request.id_long, request.cursor, server_data)
-        return [ctp.MailAck(ERR_MESSAGE_UNAVAILABLE, ctp.ACK_GET_MORE)]
+        return [ctp.MailAck(ERR_MESSAGE_UNAVAILABLE, ctp.ACK_GET_MORE,
+                            'Message %d is not on the server.' % request.id_word)]
     body = dict(fields)['b']
     cursor, choice = request.cursor, request.choice
     if choice == GET_NEXT:
@@ -154,8 +202,8 @@ def _reply_full(count, size, data):
 
 
 def _deliver(man, resend):
-    """The mails for this reply: those of the last reply again, then new ones from the inbox while they
-    fit; (records, a Pending for each, those of the last reply that are lost, whether more wait)"""
+    """The mails for this reply: those to send again, then new ones from the inbox while they fit; (records,
+    a Pending for each, the ids of those to send again that are lost, whether more wait)"""
     records, sent, lost, size = [], [], [], 0
     for message_id, name in resend:
         path = os.path.join(mailstore.delivered(man), name)
@@ -187,24 +235,42 @@ def _deliver(man, resend):
     return records, sent, lost, bool(left or os.listdir(inbox))
 
 
+def error_text(request, text):
+    """The text of an error for the Palm: '' unless its user has switched on verbose errors, because the Palm
+    shows every text it gets"""
+    verbose = (request.server_flags or 0) & ctp.SERVER_FLAG_VERBOSE
+    return text[:ERROR_TEXT_MAX] if verbose else ''
+
+
+def _with_text(request, record):
+    if not isinstance(record, ctp.MailAck):
+        return record
+    return record._replace(text=error_text(request, record.text))
+
+
 def answer(man, request):
     """The reply to a mail request: the Palm's mails stored and acked (one ack each, in order), the
     Get More parts, the mails waiting. What a reply carries is pending until the Palm confirms it;
-    older unconfirmed mails not sent again this time stay pending too."""
+    older unconfirmed mails not sent again this time stay pending too. A request without a mail check gets
+    no mail: it would hide from the Palm that others are still to be sent again."""
     mailstore.note_request(man, 'iMessenger')
     state = mailstore.load_state(man)
-    complete = (request.msgid_word, request.msgid_long) == COMPLETE
-    resend = _confirmed(state, request.msgid_word, request.msgid_long)
+    message_id = (request.msgid_word, request.msgid_long)
+    complete = message_id == COMPLETE
+    resend = _confirmed(man, state, request.msgid_word, request.msgid_long)
     acks, accepted = _take_sends(man, request.sends, set(state.last_sends) if not complete else set())
     for get_more in request.get_more:
         acks += _get_more(man, get_more)
-    new, sent, lost, more = _deliver(man, resend)
-    sent_ids = {e.message_id for e in sent}
-    state.pending = sorted([e for e in state.pending if e.message_id not in sent_ids | set(lost)] + sent)
-    state.last_max = max(sent_ids) if sent_ids else state.last_max
+    acks = [_with_text(request, record) for record in acks]
+    new, sent, lost, more = _deliver(man, resend) if message_id != NO_CHECK else ([], [], [], False)
+    first_sent = [e for e in sent if e not in resend]
+    state.pending = sorted([e for e in state.pending if e.message_id not in lost] + first_sent)
+    state.again = [e for e in state.again if e.message_id not in lost]
+    state.last_max = max(e.message_id for e in sent) if sent else state.last_max
     state.last_sends = accepted
     mailstore.save_state(man, state)
-    flags = (FLAG_MORE if more else 0) | (FLAG_DROP_HELD if resend else 0)
+    sent_again = len(sent) > len(first_sent)
+    flags = (FLAG_MORE if more else 0) | (FLAG_DROP_HELD if sent_again else 0)
     return ctp.mail_response(acks + new, count=len(new), flags=flags)
 
 

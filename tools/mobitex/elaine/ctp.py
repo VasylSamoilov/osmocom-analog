@@ -28,6 +28,7 @@ EXT_UNTRUNCATED_SIZE = 131
 EXT_PASSWORD_MD5 = 0x82
 EXT_USER_NAME = 0x83
 EXT_SERVER_FLAGS = 0x84
+SERVER_FLAG_VERBOSE = 4       # iMessenger asks for a text with each mail error
 EXT_CONVERT_TO = 0x85         # ctpExtConvertTo
 CONV_CML, CONV_CML8, CONV_NONE_LZ77, CONV_NONE = 0, 1, 2, 3   # ctpConvXXX (2 as in SDK 4.0)
 CONV_BEST = 4                 # ctpConvBest: the proxy chooses (Palm OS 4.1 web clipping)
@@ -384,6 +385,7 @@ class MailUpdate(NamedTuple):
 class MailAck(NamedTuple):
     code: int                 # 0, or the error code (docs/mobitex/13-errors.md)
     kind: int = ACK_SEND
+    text: str = ''            # shown in the Palm's Details log beside the error
 
 
 def _mail_record(writer, record):
@@ -407,9 +409,13 @@ def _mail_record(writer, record):
         writer.align()
         writer.put_bytes(record.data)
     else:
+        text = mailtext.encode(record.text.encode('latin-1', 'replace')) if record.text else b''
         writer.put(MAIL_ACK, 2)
-        for value in (record.kind, record.code, 0, 0, 0):
+        for value in (record.kind, record.code, 0, 0, len(text)):
             writer.uintv(value)
+        if text:
+            writer.align()
+            writer.put_bytes(text)
 
 
 def mail_response(records, count, flags=0):

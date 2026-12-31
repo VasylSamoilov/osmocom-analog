@@ -24,6 +24,7 @@ NO_SUBJECT = '(no subject)'
 FIELDS = (('f', 'from'), ('s', 'subject'), ('t', 'to'), ('c', 'cc'))      # iMessenger's tag, mail header
 MAN_DIGITS = re.compile('[0-9a-f]{6}')
 STATE_FILE = re.compile(r'([0-9A-F]{6})\.')
+DELIVERED_NAME = re.compile(r'(\d+)-')
 FIELD_MAX = 500               # characters of a header for the Palm
 SETTLE_S = 1.0                # a mail file unchanged for this long is complete
 
@@ -112,6 +113,13 @@ def _message(path):
         return mailfile.parse(mail.read())
 
 
+def _reply_to(message, sender):
+    """The Reply-To addresses of a mail, or [] when replies go to the sender anyway"""
+    text = mailfile.header(message, 'reply-to')
+    addresses = recipients(text) if text else []
+    return addresses if addresses != recipients(sender) else []
+
+
 def read_mail(path):
     """A mail file as [(tag, value)], as iMessenger receives them, in the Palm's characters (palm_text)"""
     message = _message(path)
@@ -121,6 +129,9 @@ def read_mail(path):
         if value is not None:
             values[name] = ' '.join(value.split())[:FIELD_MAX]
     fields = [(tag, mailfile.palm_text(values[name])) for tag, name in FIELDS if name in values]
+    reply_to = _reply_to(message, values['from'])
+    if reply_to:
+        fields.append(('r', mailfile.palm_text(', '.join(reply_to)[:FIELD_MAX])))
     return fields + [('b', mailfile.palm_text(mailfile.body(message)).rstrip('\n') or ' ')]
 
 
@@ -192,10 +203,12 @@ class Pending(NamedTuple):
 @dataclass
 class DeliveryState:
     """Per Palm: the mails sent but not yet confirmed; the highest id of the last reply; hashes of the
-    mails the Palm sent in the last request (acked in the last reply)"""
+    mails the Palm sent in the last request (acked in the last reply); the mails of the time the user chose
+    in the out of sync dialog that are still to be sent again"""
     pending: List[Pending] = field(default_factory=list)
     last_max: int = 0
     last_sends: List[str] = field(default_factory=list)
+    again: List[Pending] = field(default_factory=list)
 
 
 def load_state(man):
@@ -205,7 +218,15 @@ def load_state(man):
     except (OSError, ValueError):
         return DeliveryState()
     state.pending = [Pending(*entry) for entry in state.pending]
+    state.again = [Pending(*entry) for entry in state.again]
     return state
+
+
+def delivered_since(man, moment):
+    """A Pending for each mail in delivered/ that arrived in the spool at this time or later"""
+    recent = [entry.name for entry in os.scandir(delivered(man)) if entry.stat().st_mtime >= moment]
+    found = map(DELIVERED_NAME.match, recent)
+    return sorted(Pending(int(m.group(1)), m.string) for m in found if m)
 
 
 def save_state(man, state):
