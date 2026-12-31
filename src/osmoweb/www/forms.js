@@ -41,6 +41,8 @@ function inputGet(input, meta) {
 	return input.value;
 }
 
+const NO_NUMBER = { ok: false, reason: 'not a number' };
+
 function inputSet(input, meta, value) {
 	if (meta.type === 'bool') input.checked = !!value;
 	else input.value = value == null ? '' : String(value);
@@ -74,6 +76,7 @@ function showAnswer(cell, a) {
 function componentPanel(name, path, names, given) {
 	const table = el('table', { class: 'values' }, el('colgroup', {}, ['name', 'value', 'about', 'answer'].map(c => el('col', { class: c }))));
 	const rows = {};
+	let shownProg = null;
 	const wanted = n => !names || names.includes(n);
 
 	function settingRow(prog, meta) {
@@ -81,9 +84,15 @@ function componentPanel(name, path, names, given) {
 		const result = el('td', { class: 'answer' });
 		const row = { input: input, meta: meta, edited: false };
 		const apply = () => {
-			row.edited = false;
-			request(name, { op: 'set', addr: path + '.' + meta.name, value: inputGet(input, meta) }).then(a => showAnswer(result, a));
+			const value = inputGet(input, meta), text = input.value;
+			if (Number.isNaN(value)) { showAnswer(result, NO_NUMBER); return; }
+			request(name, { op: 'set', addr: path + '.' + meta.name, value: value }).then(a => {
+				/* a refused value stays in the input to be corrected */
+				if (a.ok && input.value === text) row.edited = false;
+				showAnswer(result, a);
+			});
 		};
+		input.setAttribute('aria-label', meta.name + (meta.unit ? ' (' + meta.unit + ')' : ''));
 		input.addEventListener('input', () => { row.edited = true; });
 		input.addEventListener('change', apply);
 		row.tr = el('tr', {}, el('td', { class: 'name', title: meta.help || '' }, meta.name), el('td', {}, input, meta.unit ? el('span', { class: 'unit' }, ' ' + meta.unit) : null),
@@ -104,15 +113,19 @@ function componentPanel(name, path, names, given) {
 			if (wrong) { wrong.input.reportValidity(); return; }
 			for (const i of inputs) {
 				const v = inputGet(i.input, i.meta);
+				if (Number.isNaN(v)) { showAnswer(result, { ok: false, reason: i.meta.name + ': ' + NO_NUMBER.reason }); return; }
 				if (v !== null && v !== '' && v !== i.meta.default) args[i.meta.name] = v;
 			}
 			for (const a of meta.args || []) {
 				if (given && given[a.name] !== undefined) args[a.name] = given[a.name];
 			}
-			request(name, { op: 'do', addr: path + '.' + meta.name, args: args }).then(a => showAnswer(result, a));
+			/* a second click while the first one waits would do it twice */
+			button.disabled = true;
+			request(name, { op: 'do', addr: path + '.' + meta.name, args: args }).then(a => { button.disabled = false; showAnswer(result, a); });
 		};
+		const button = el('button', { onclick: run, title: meta.help || '' }, meta.name);
 		for (const i of inputs) inputSet(i.input, i.meta, i.meta.default);
-		return { tr: el('tr', {}, el('td', { class: 'name' }, el('button', { onclick: run, title: meta.help || '' }, meta.name)),
+		return { tr: el('tr', {}, el('td', { class: 'name' }, button),
 			el('td', { colspan: 2 }, inputs.length ? el('div', { class: 'row' }, inputs.map(i => {
 				const label = labelled(i.meta.name + (i.meta.required ? ' *' : '') + (i.meta.unit ? ' (' + i.meta.unit + ')' : ''), i.input);
 				label.title = i.meta.help || '';
@@ -125,6 +138,11 @@ function componentPanel(name, path, names, given) {
 		const c = prog && prog.components[path];
 		if (!c) return;
 		readCounting(prog, path);
+		/* what was typed for a program that has ended is not for the next one of its name */
+		if (shownProg !== prog) {
+			for (const row of Object.values(rows)) row.edited = false;
+			shownProg = prog;
+		}
 		for (const meta of c.settings || []) {
 			const key = 's.' + meta.name;
 			if (!wanted(meta.name)) continue;
@@ -211,7 +229,8 @@ function logBox() {
 
 /* A select of the running programs that pass a test; keeps the choice while it runs */
 function programSelect(test, onchange) {
-	const select = el('select', { onchange: () => onchange(select.value) });
+	/* the page changes with the choice, before a click can reach the program chosen before */
+	const select = el('select', { onchange: () => { onchange(select.value); App.current.update(); } });
 
 	return {
 		node: select,
@@ -346,15 +365,14 @@ function childrenPanel() {
 			if (!buttons[key]) {
 				buttons[key] = {
 					show: el('button', { onclick: () => { shown = c.child; changed(); } }, 'Show'),
-					act: el('button', { class: 'act', onclick: () => request(BRIDGE, { op: App.children.find(x => String(x.child) === key).state === 'ended' ? 'forget' : 'stop', child: Number(key) }) }),
+					stop: el('button', { class: 'act danger', onclick: () => request(BRIDGE, { op: 'stop', child: Number(key) }) }, 'Stop'),
+					forget: el('button', { class: 'act', onclick: () => request(BRIDGE, { op: 'forget', child: Number(key) }) }, 'Forget'),
 				};
 			}
-			setText(buttons[key].act, c.state === 'ended' ? 'Forget' : 'Stop');
-			buttons[key].act.classList.toggle('danger', c.state !== 'ended');
-			buttons[key].act.disabled = c.state === 'stopping';
+			buttons[key].stop.disabled = c.state === 'stopping';
 			const state = childState(c);
 			return [c.program, { text: state.text, cls: 'state-cell ' + state.cls },
-				when(c.started), commandText(c.program, c.args), buttons[key].show, buttons[key].act];
+				when(c.started), commandText(c.program, c.args), buttons[key].show, c.state === 'ended' ? buttons[key].forget : buttons[key].stop];
 		});
 		for (const key of Object.keys(buttons)) {
 			if (!keys.includes(key)) delete buttons[key];

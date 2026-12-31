@@ -133,7 +133,7 @@ function runningRadios() {
 
 /* What to call one of them: the names of the picked radios that it was started on, else its own */
 function runningName(name) {
-	const c = App.children.find(x => x.pid === App.programs[name].hello.pid);
+	const hello = App.programs[name].hello, c = hello && App.children.find(x => x.pid === hello.pid);
 	const names = c ? Radios.list.filter(r => ['', 'rx-', 'tx-'].some(side => namesRadio(c.args, r, side))).map(r => r.name) : [];
 
 	return names.join(' and ') || name;
@@ -476,7 +476,7 @@ function runCard() {
 		const answer = el('span', { class: 'answer' });
 		const tune = el('input', { type: 'checkbox', 'aria-label': 'Programs may tune it',
 			onchange: () => request(name, { op: 'set', addr: 'client.tune', value: tune.checked }).then(a => { if (a.ok) setText(answer, ''); else showAnswer(answer, a); }) });
-		const child = () => App.children.find(c => c.pid === App.programs[name].hello.pid);
+		const child = () => { const hello = App.programs[name].hello; return hello && App.children.find(c => c.pid === hello.pid); };
 		const stop = el('button', { class: 'danger', onclick: () => { const c = child(); if (c) request(BRIDGE, { op: 'stop', child: c.child }); } }, 'Stop');
 
 		return { tune: tune, cell: el('span', {}, tune, answer), stop: stop, child: child };
