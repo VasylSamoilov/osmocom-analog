@@ -39,12 +39,12 @@ App.pages.phones = (() => {
 	}
 
 	function callsCard(name, net) {
-		const table = keyedTable(['Call', 'State', 'Direction', 'Caller', 'Called', 'Channel', 'Codec', 'Set up', ''], { 'Set up': 'time' });
+		const table = keyedTable(['Call', 'State', 'Direction', 'Caller', 'Called', 'Channel', 'Codec', 'Set up', '', ''], { 'Set up': 'time' });
 		const none = el('p', { class: 'help' }, 'No call now.');
 		const ended = keyedTable(['Ended', 'Direction', 'Caller', 'Called', 'Channel', 'Answered for', 'Cause (Q.850)'], { Ended: 'time' });
 		const answer = el('p', { class: 'answer' });
 		const before = el('div', {}, el('h3', {}, 'Calls before'), ended.node);
-		const buttons = {};
+		const buttons = {}, listen = {};
 
 		return { node: card('Calls', none, table.node, answer, before), update: prog => {
 			const rows = componentsOf(prog, new RegExp('^' + net + '/calls/\\d+$'));
@@ -57,11 +57,16 @@ App.pages.phones = (() => {
 				const v = n => showValue(prog.values[path + '.' + n], metaOf(prog, path, 'status', n));
 
 				if (!buttons[path]) buttons[path] = el('button', { class: 'danger', onclick: () => request(name, { op: 'do', addr: path + '.release' }).then(a => showAnswer(answer, a)) }, 'Release');
+				if (!listen[path]) listen[path] = el('button', { title: 'Hear both sides of the call in this browser' });
+				const player = Players.ofCall(name, path);
+
+				setText(listen[path], player.held() ? 'Stop listening' : 'Listen');
+				listen[path].onclick = () => { if (player.held()) player.stop(); else player.start(); changed(); };
 				return [last(path), v('state') + (prog.values[path + '.held'] ? ', held' : ''), v('direction'), named(prog, net, prog.values[path + '.caller']), named(prog, net, prog.values[path + '.called']),
-					v('channel'), v('codec'), v('started_at'), buttons[path]];
+					v('channel'), v('codec'), v('started_at'), listen[path], buttons[path]];
 			});
 			for (const path of Object.keys(buttons)) {
-				if (!rows.includes(path)) delete buttons[path];
+				if (!rows.includes(path)) { delete buttons[path]; delete listen[path]; }
 			}
 			ended.update(over.map(e => String(e.number)), key => {
 				const e = over.find(x => String(x.number) === key), v = e.values;

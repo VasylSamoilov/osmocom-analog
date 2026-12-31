@@ -136,44 +136,65 @@ function audioPlayer() {
 
 	return {
 		node: el('div', { class: 'row' }, button, el('div', { class: 'meters' }, meterL, meterR), state),
+		start: start,
 		bind: (name, addr) => { button.onclick = () => { if (held === name + ' ' + addr) stop(); else start(name, addr); }; },
 		stop: stop,
 		held: () => held,
 	};
 }
 
-/* The audio players of the received stations. They belong to no page, so the sound goes on while
+/* Both sides of a call played at the same time, for Players */
+function callPlayer(name, path) {
+	const sides = [audioPlayer(), audioPlayer()];
+
+	return {
+		start: () => { sides[0].start(name, path + '.from_phone'); sides[1].start(name, path + '.to_phone'); },
+		stop: () => sides.forEach(s => s.stop()),
+		held: () => sides[0].held(),
+	};
+}
+
+/* The audio players of the received stations and of calls. They belong to no page, so the sound goes on while
  * another page is shown; the header has a button to stop each one. */
 const Players = {
-	all: {},	/* program and address of the audio -> { program, path, player } */
+	all: {},	/* program and address of the audio -> { program, path, player, label } */
 
 	/* The player of a station, the one that already plays if there is one */
 	of(name, path) {
 		const key = name + ' ' + path;
 
 		if (!this.all[key]) {
-			this.all[key] = { program: name, path: path, player: audioPlayer(), stopper: null };
+			this.all[key] = { program: name, path: path, player: audioPlayer(), stopper: null, label: prog => mhz(prog.values[path + '/receiver.freq']) };
 			this.all[key].player.bind(name, path + '/receiver.audio');
 		}
 		return this.all[key].player;
 	},
 
-	/* Stop the players whose program has ended, and show the others in the header */
-	update() {
-		for (const p of Object.values(this.all)) {
-			const prog = App.programs[p.program];
+	/* The player of a call */
+	ofCall(name, path) {
+		const key = name + ' ' + path;
 
-			if (p.player.held() && !prog) p.player.stop();
+		if (!this.all[key]) this.all[key] = { program: name, path: path, player: callPlayer(name, path), stopper: null, label: () => 'call ' + path.slice(path.lastIndexOf('/') + 1) };
+		return this.all[key].player;
+	},
+
+	/* Stop the players whose program or call has ended, and show the others in the header */
+	update() {
+		for (const [key, p] of Object.entries(this.all)) {
+			const prog = App.programs[p.program], gone = !prog || !prog.components[p.path];
+
+			if (p.player.held() && gone) p.player.stop();
 			if (!p.player.held()) {
 				if (p.stopper) p.stopper.remove();
 				p.stopper = null;
+				if (gone) delete this.all[key];
 				continue;
 			}
 			if (!p.stopper) {
 				p.stopper = el('button', { onclick: () => { p.player.stop(); this.update(); }, title: 'Stop the sound of ' + p.program + ' in this browser' });
 				document.getElementById('playing').append(p.stopper);
 			}
-			setText(p.stopper, 'Mute ' + mhz(prog.values[p.path + '/receiver.freq']));
+			setText(p.stopper, 'Mute ' + p.label(prog));
 		}
 	},
 };
