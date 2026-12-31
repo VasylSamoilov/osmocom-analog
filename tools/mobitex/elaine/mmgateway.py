@@ -34,6 +34,17 @@ for the PC side; the gateway passes them on byte for byte. What differs for it:
   delete the id type is 1 or 3 for our id, 2 for the enterprise id. The mail is deleted here.
   send   only the control mails for the PC side, whose subject begins with '???'; they go to out/.
 
+Types 3 (POP3) and 4 (IMAP) are accounts with another provider: the mails are read from the mail server named
+in m (ownmail.py). What differs for them:
+
+  fetch  <maximum number> 0x02 <bound>. In the bound are the ids that the client has or, for a POP3 account
+         with more than 60 mails on the Palm, 2 0x04 1 0x04 <seconds since 1904> 0x04 3: only mails after this
+         date; 4 0x04 1 0x04 2: only unread mails. Answer: message type 1, each message with one id, that of
+         the server: <id> 0x03 <read> 0x03 ..., and the first bytes of its text.
+  more   as for the Business account, part 0
+  delete the id type is 3, the mail is deleted on the server
+  send   refused: the Palm names no server for outgoing mail
+
 The client never confirms a fetch: a mail given to it is sent again at each Get Mail until the client names
 its id in the bound or deletes it. state/<MAN>.mm.json keeps for each id the file in delivered/ and three
 times in Unix seconds: "announced" (the notice was given to the base), "fetched" (first given to the Palm)
@@ -65,8 +76,10 @@ from urllib.parse import parse_qsl
 
 import bizstore
 import mail
+import mailfile
 import mailstore
 import mobilereg
+import ownmail
 import settings
 
 log = logging.getLogger('elaine')
@@ -79,7 +92,9 @@ ERR_PROTOCOL = 1005           # "Email protocol error"
 ERR_NO_RECIPIENT = 5001       # "No acceptable recipients"
 ERR_NO_MESSAGE = 5003         # "Email protocol error"
 ERR_NO_SERVER = 5004          # "Email Gateway cannot connect to mail server"
-ACCOUNT_PALM, ACCOUNT_BUSINESS = 1, 2
+ERR_LOGIN = 5000              # "Error logging into server"
+ACCOUNT_PALM, ACCOUNT_BUSINESS, ACCOUNT_POP3, ACCOUNT_IMAP = 1, 2, 3, 4
+MESSAGE_TYPE_OWN = 1          # what an account with another provider reads
 MESSAGE_TYPE_PALM = 2         # what a Palm.com account reads
 MESSAGE_TYPE_BUSINESS = 3     # what the Business account reads
 PART_MULTI, PART_PLAIN, PART_OTHER = 1, 2, 3
@@ -95,10 +110,14 @@ FETCH_MAX_DEFAULT = 30
 ACTION_KEY = re.compile(r'^(\d+)([nsdc])$')
 BOUND_IDS = re.compile(r'(\d+);')
 BOUND_ONLY = re.compile(r'2\x035\x041\x042\x04\d+\x04((?:\d+;)+)$')     # criteria 2: only these ids
+BOUND_HAS = re.compile(r'\x035\x041\x041\x043\x04([^\x02\x03]*)')     # not these ids of the server
+BOUND_AFTER = re.compile(r'\x032\x041\x04(\d+)\x043')
+BOUND_UNREAD = re.compile(r'\x034\x041\x042')
 BYTES_ASKED = re.compile(r'\x02TAPT\x03(\d+)')
 MORE_REQUEST = re.compile(r'(\d)([^\x02]+)\x02(\d+)\x02(\d+)\x02(\d+)$')     # id type, id, part, start, bytes
 BYTES_DEFAULT = 512           # of a Business text when the request names no number
 BYTES_MAX = 8192              # of a text or an attachment in one answer
+READING_S = 10                # after this time a fetch answer takes no further mail from the server
 ID_ENTERPRISE = '2'           # id type of the id that the PC side gave the mail
 STATE_PALM, STATE_BUSINESS = 'mm.json', 'business.json'
 STATE_FILE = re.compile(r'^([0-9A-F]{6})\.mm\.json$')
@@ -483,12 +502,22 @@ def _business_mail(man, entry):
     return found
 
 
+def _plain_part(text, first, start):
+    """A plain part with the first bytes of a text; start is where the client asks for more"""
+    return SEP_PART.join([str(PART_PLAIN), str(len(text)), str(len(first)), str(start), '0', '', first,
+                          '1' if len(text) > len(first) else '0'])
+
+
+def _bytes_asked(value):
+    """How much of each text a fetch asks for"""
+    asked = BYTES_ASKED.search(value)
+    return min(int(asked.group(1)), BYTES_MAX) if asked else BYTES_DEFAULT
+
+
 def _business_part(found, size):
     """The part of a Business mail with the first bytes of its text, the attachments without content"""
-    text = found.text[:size].decode(TEXT_ENCODING)
-    total = len(found.text)
-    plain = SEP_PART.join([str(PART_PLAIN), str(total), str(len(text)), '0', '0', '', text,
-                           '1' if total > len(text) else '0'])
+    text = found.text.decode(TEXT_ENCODING)
+    plain = _plain_part(text, text[:size], 0)     # the client counts the start by itself
     if not found.attachments:
         return plain
     parts = [SEP_PART.join([str(PART_OTHER), each.kind, str(len(each.content)), '0', '0', str(number),
@@ -499,8 +528,7 @@ def _business_part(found, size):
 
 def _business_fetch(man, _account_data, state, value):
     most, only, has = _fetch_request(value)
-    asked = BYTES_ASKED.search(value)
-    size = min(int(asked.group(1)), BYTES_MAX) if asked else BYTES_DEFAULT
+    size = _bytes_asked(value)
     mails, messages = state['mails'], _Messages(most, MESSAGE_TYPE_BUSINESS)
     for uid in has & set(mails):
         mails[uid].setdefault('confirmed', int(time.time()))
@@ -526,6 +554,11 @@ def _business_uids(state, id_type, name):
     return [int(name)] if name.isdecimal() and int(name) in state['mails'] else []
 
 
+def _more(content, start, size):
+    end = start + min(size, BYTES_MAX)
+    return SEP_ACTION.join([str(OK), content[start:end], '1' if end < len(content) else '0'])
+
+
 def _business_more(man, _account_data, state, value):
     request = MORE_REQUEST.match(value)
     if not request:
@@ -536,11 +569,9 @@ def _business_more(man, _account_data, state, value):
     if not found or number > len(found.attachments):
         return str(ERR_NO_MESSAGE)
     content = found.attachments[number - 1].content if number else found.text
-    end = start + min(size, BYTES_MAX)
-    more = '1' if end < len(content) else '0'
     log.info('  MultiMail: Business mail id %d part %d, from byte %d of %d', uids[0], number, start,
              len(content))
-    return SEP_ACTION.join([str(OK), content[start:end].decode(TEXT_ENCODING), more])
+    return _more(content.decode(TEXT_ENCODING), start, size)
 
 
 def _business_delete(man, _account_data, state, value):
@@ -598,12 +629,89 @@ def _business_action(man, account, letter, value):
     return data
 
 
+def _own_text(message):
+    return _clean(mailfile.palm_text(mailfile.body(message)).rstrip('\n')) or ' '
+
+
+def _own_message(uid, content, size):
+    """One message of a fetch answer for an account with another provider"""
+    message = mailfile.parse(content)
+    sender, to, copies, subject = (
+        _clean(mailfile.palm_text(' '.join((mailfile.header(message, name) or '').split())))[:FIELD_MAX]
+        for name in ('from', 'to', 'cc', 'subject'))
+    head = SEP_MESSAGE.join([uid, '1', sender, '', to, copies, str(ownmail.palm_date(message) or ''),
+                             subject or ' ', ''])
+    text = _own_text(message)
+    first = text[:min(size, ANSWER_MAX - NUMBERS_ROOM - len(head))]
+    return head + _plain_part(text, first, len(first))
+
+
+def _own_fetch(value, box):
+    most, _, _ = _fetch_request(value)
+    has, after = BOUND_HAS.search(value), BOUND_AFTER.search(value)
+    known = ';' + has.group(1) if has else ''
+    messages, end = _Messages(most, MESSAGE_TYPE_OWN), time.monotonic() + READING_S
+    for uid in box.ids(int(after.group(1)) if after else None, bool(BOUND_UNREAD.search(value))):
+        if ';%s;' % uid in known:
+            continue
+        content = box.get(uid)
+        if content is None:
+            continue
+        if not messages.append(_own_message(uid, content, _bytes_asked(value))) or time.monotonic() > end:
+            break
+    log.info('  MultiMail: %d mails of the mail server to the Palm', len(messages.messages))
+    return messages.text()
+
+
+def _own_more(value, box):
+    request = MORE_REQUEST.match(value)
+    if not request:
+        return str(ERR_PROTOCOL)
+    content = box.get(request.group(2))
+    if content is None or int(request.group(3)):
+        return str(ERR_NO_MESSAGE)
+    return _more(_own_text(mailfile.parse(content)), *map(int, request.group(4, 5)))
+
+
+def _own_delete(value, box):
+    box.delete(value[1:])
+    return str(OK)
+
+
+OWN_ACTIONS = {'n': _own_fetch, 'd': _own_delete, 'c': _own_more}
+OWN_KINDS = {ACCOUNT_POP3: ownmail.POP3, ACCOUNT_IMAP: ownmail.IMAP}
+
+
+def _own_actions(account, actions):
+    """The answers to all actions of a request, with one connection to the mail server"""
+    def work(box):
+        return [OWN_ACTIONS[letter](value, box) for letter, value in actions]
+    if any(letter == 's' for letter, _ in actions):
+        log.info('  MultiMail: the Palm names no server for outgoing mail: refused')
+        return [str(ERR_SEND)] * len(actions)
+    try:
+        return ownmail.use(OWN_KINDS[account.kind], account.server, account.user, account.password, work)
+    except ownmail.LoginError:
+        log.info('  MultiMail: mail server %s: login refused', account.server)
+        return [str(ERR_LOGIN)] * len(actions)
+    except ownmail.ServerError as error:
+        log.info('  MultiMail: mail server %s: %s', account.server, error)
+        return [str(ERR_NO_SERVER)] * len(actions)
+
+
 def _no_action(_man, account, _letter, _value):
     log.info('  MultiMail: account type %d is not served', account.kind)
     return str(ERR_NO_SERVER)
 
 
 ACCOUNT_ACTIONS = {ACCOUNT_PALM: _palm_action, ACCOUNT_BUSINESS: _business_action}
+
+
+def _results(man, account, actions):
+    if account.kind in OWN_KINDS:
+        return _own_actions(account, actions)
+    act = ACCOUNT_ACTIONS.get(account.kind, _no_action)
+    return [act(man, account, letter, value) for letter, value in actions]
 
 
 def answer(man, post):
@@ -617,9 +725,7 @@ def answer(man, post):
     if any(letter == 's' for _, letter, _ in actions):
         log.info('  MultiMail: mail from the Palm, sender %s', _sender(account))
     mailstore.note_request(man, 'MultiMail')
-    act = ACCOUNT_ACTIONS.get(account.kind, _no_action)
     out = [str(OK)]
-    for _, letter, value in actions:
-        data = act(man, account, letter, value)
+    for data in _results(man, account, [(letter, value) for _, letter, value in actions]):
         out += [str(len(data)), data]
     return (SEP_TOP.join(out) + SEP_TOP).encode(TEXT_ENCODING)
