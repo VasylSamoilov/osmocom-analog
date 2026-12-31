@@ -193,8 +193,9 @@ TCP connection and datagram with the Palm's address (10.<its MAN>).
    python3 tools/mobitex/elaine/mbxmail.py status
    ```
 
-   `status` shows the Palms and what became of their mails. From the Palm mail goes to the users of our network only;
-   another address stays in the Outbox with an error. A copy of each sent mail is in
+   `status` shows the Palms and what became of their mails. From the Palm mail goes to the users of our network;
+   for Internet addresses set up a mail account (`web-clipping-and-mail.md`, "Internet mail"), else such a mail stays
+   in the Outbox with an error. A copy of each sent mail is in
    `tools/mobitex/elaine/spool/sent/`. Test mails: `mkmail.py -m 01B001 <case>` (without arguments: lists them).
    Details: `web-clipping-and-mail.md`.
 5. **MbxTest** (TCP, UDP, ping, CTP, web, mail): build it (`cd tools/mobitex/palm-test && make`, toolchain in its

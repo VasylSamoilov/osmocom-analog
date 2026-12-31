@@ -3,6 +3,7 @@ hand-written one: 'From: a', 'Subject: b', an empty line, the text, all in UTF-8
 The Palm shows code page 1252; Ukrainian text is written in Latin letters for it."""
 import email
 import email.policy
+import email.utils
 import html.parser
 import re
 import unicodedata
@@ -19,6 +20,9 @@ LATIN_AT_WORD_START = {'є': 'ye', 'ї': 'yi', 'й': 'y', 'ю': 'yu', 'я': 'ya'
 APOSTROPHES = "'\u2019\u02bc"
 NOT_SHOWN = re.compile('[\0-\x08\x0b-\x1f\x7f]')      # control characters other than tab and line feed
 KILOBYTE = 1024
+ADDRESS_HEADERS = ('from', 'to', 'cc')
+ENCODED_WORD = '=?'
+LIST_CHARACTERS = re.compile('[,;:<>"]')
 
 
 def _latin_letter(last, letter, following):
@@ -116,14 +120,30 @@ def parse(data):
     return email.message_from_bytes(data, policy=email.policy.default)
 
 
+def _words(text):
+    """A header's text with its encoded words decoded. As an unstructured header: addresses stay as they are
+    written."""
+    return str(email.policy.default.header_factory('subject', text)).strip()
+
+
+def _mailbox(shown, address):
+    """'name <address>', the name in quotes when a list of addresses could not be read otherwise"""
+    if LIST_CHARACTERS.search(shown):
+        shown = '"%s"' % shown.replace('"', "'")
+    return '%s <%s>' % (shown, address) if shown else address
+
+
 def header(message, name):
     """A header as text, encoded words decoded, or None without it"""
     raw = next((value for key, value in message.raw_items() if key.lower() == name), None)
     if raw is None:
         return None
     text = _decoded(re.sub(r'[\r\n]+', '', raw).encode('utf-8', 'surrogateescape'))
-    # as an unstructured header: addresses stay as they are written
-    return str(email.policy.default.header_factory('subject', text)).strip()
+    if name in ADDRESS_HEADERS and ENCODED_WORD in text:
+        pairs = email.utils.getaddresses([text])
+        listed = [_mailbox(_words(shown), address) for shown, address in pairs if address]
+        return ', '.join(listed) or _words(text)
+    return _words(text)
 
 
 def _size(count):

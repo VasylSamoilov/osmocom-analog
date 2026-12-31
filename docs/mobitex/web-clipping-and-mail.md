@@ -140,6 +140,7 @@ mbxmail.py send user2 -s "Lunch" "At one?"        a short mail; -f sets the send
 mbxmail.py deliver user2 < mail.eml               a complete mail from any mail program
 mbxmail.py status                                 the Palms and what became of their mails
 mbxmail.py announce user2 7                       another notice to an i705 for the mail with id 7
+mbxmail.py check                                  try the Internet mail accounts and fetch new mail now
 ```
 
 - `status` shows for each Palm its last request, the mails waiting in the inbox and those announced but not fetched,
@@ -171,12 +172,56 @@ mbxmail.py announce user2 7                       another notice to an i705 for 
   shows *Authentication Error, Suggested Action: Check your username and password*, and in Details
   `Server Error:(0x00000226) (Server Error Text: No account for this handheld.)`. When a request does carry a user name
   or password (other network configurations), they must be the account's.
-- Mail goes to our own users only. A sent mail with a recipient that is not one of them, an Internet address included,
-  is refused as a whole, so nobody gets it twice when it is sent again. iMessenger: *Some of your messages were not able
-  to be sent and are still in the Outbox*; it stays there. The i705's MultiMail: *No acceptable recipients 5001*. A mail
-  longer than `ELAINE_SEND_MAX` (default 20000 characters) is refused the same way ("Request too big", MultiMail 5002).
+- A sent mail with a recipient that is neither one of our users nor, for a user with an Internet mail account (next
+  section), an Internet address is refused as a whole, so nobody gets it twice when it is sent again. iMessenger:
+  *Some of your messages were not able to be sent and are still in the Outbox*; it stays there. The i705's MultiMail:
+  *No acceptable recipients 5001*. A mail longer than `ELAINE_SEND_MAX` (default 20000 characters) is refused the same
+  way ("Request too big", MultiMail 5002).
 - **Mail between Palms:** a mail to one of our users (`user`, `user@<ELAINE_DOMAIN>`) also goes into that Palm's inbox,
   from `<sender's user>@<ELAINE_DOMAIN>`.
+
+## Internet mail
+
+Each user can have a mail account on the Internet: Elaine sends the user's mail through it by SMTP and brings its new
+mail to the Palm by IMAP or POP3 (on the i705 with a notice, so it arrives by itself). The accounts are in a JSON file
+that `ELAINE_MAIL_ACCOUNTS` names, by user name or MAN; without it mail stays in our network.
+
+```
+{
+  "user1": {
+    "email": "user1@example.org",
+    "smtp":  {"host": "smtp.example.org", "user": "user1@example.org", "password": "app password"},
+    "fetch": {"protocol": "imaps", "host": "imap.example.org",
+              "user": "user1@example.org", "password": "app password"}
+  }
+}
+```
+
+1. Make the file outside the repository and `chmod 600` it: it holds the passwords in plain text. Providers with
+   two-step sign-in want an *app password*; accounts that allow only OAuth2 do not work.
+2. `ELAINE_MAIL_ACCOUNTS=FILE python3 tools/mobitex/elaine/mbxmail.py check` logs in to both servers and shows `ok` or
+   the error. It also fetches new mail.
+3. Start Elaine with the same `ELAINE_MAIL_ACCOUNTS`. Later changes in the file need no restart.
+
+| setting | meaning |
+|---|---|
+| `email` | the sender's address; default: `smtp` `user` |
+| `smtp`: `port`, `security` | `starttls` (default, port 587), `ssl` (465) or `none` |
+| `fetch`: `protocol` | `imaps` (993), `imap` (143), `pop3s` (995), `pop3` (110); `imap` and `pop3` use STARTTLS unless `security` is `none` |
+| `fetch`: `folder` | IMAP folder, default `INBOX` |
+| `fetch`: `interval` | seconds between two looks, default 300, at least 10 |
+| `fetch`: `after` | what happens to a mail on the server once taken: `keep` (default, unchanged), `seen` (marked read, IMAP only), `delete` |
+| `fetch`: `initial` | how many of the newest mails the first look takes, default 5, 0 for all; older ones never come |
+| `verify_tls` | `false` accepts any certificate: only for a server of your own |
+
+- With `starttls` a server that does not offer it gets no password.
+- To, cc and bcc of MultiMail work; blind copies are not named in the mail.
+- "Sent" on the Palm means Elaine has the mail. It is in `spool/outbound/` until the mail server takes it; after an
+  error it is tried again every 15 minutes for a day. When the server refuses it, or the day is over, the Palm gets a
+  mail *Not delivered: <subject>* with the address and the server's words.
+- `mbxmail.py status` shows the last look at each account and the mails that wait to be sent.
+- Each mail is taken once (`spool/fetch/`). Everything that comes to the account goes over the radio, about a minute for
+  each mail: a separate account, or a folder with a filter, keeps newsletters away from the Palm.
 
 ## Palm i705: new mail notices
 

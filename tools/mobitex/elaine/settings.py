@@ -25,6 +25,8 @@ SEND_MAX = int(os.environ.get('ELAINE_SEND_MAX', '20000'))  # a longer outgoing 
 DEBUG = os.environ.get('ELAINE_DEBUG', '') == '1'           # mail contents and datagrams in hex in the log
 # the base's --fifo: new mail notices for the Palm i705 are written there; without it none are sent
 BASE_FIFO = os.environ.get('ELAINE_BASE_FIFO', '')
+# the users' mail accounts on the Internet, a JSON file (internet.py); without it mail stays in our network
+MAIL_ACCOUNTS = os.environ.get('ELAINE_MAIL_ACCOUNTS', '')
 MAIL_AUTH = os.environ.get('ELAINE_MAIL_AUTH', '')          # 'strict': only MANs with an account
 WEB = os.environ.get('ELAINE_WEB', '1') != '0'                # fetch pages Elaine does not have from the web
 WEB_TIMEOUT_S = float(os.environ.get('ELAINE_WEB_TIMEOUT', '60'))

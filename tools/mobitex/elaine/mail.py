@@ -6,6 +6,7 @@ import os
 from typing import NamedTuple
 
 import ctp
+import internet
 import mailfile
 import mailstore
 import mailtext
@@ -47,11 +48,11 @@ def _confirmed(state, msgid_word, msgid_long):
     return resend
 
 
-def refusal(text, recipients):
-    """Why a mail from a Palm is not accepted: REFUSED_RECIPIENT, REFUSED_SIZE, or None. One recipient that
-    cannot be reached refuses the whole mail: it stays on the Palm, and nobody gets it twice when it is sent
-    again."""
-    unknown = [x for x in recipients if mailstore.local_man(x) is None]
+def refusal(man, text, recipients):
+    """Why a mail from the Palm of this MAN is not accepted: REFUSED_RECIPIENT, REFUSED_SIZE, or None. One
+    recipient that cannot be reached refuses the whole mail: it stays on the Palm, and nobody gets it twice
+    when it is sent again."""
+    unknown = [x for x in recipients if mailstore.local_man(x) is None and not internet.can_send(man, x)]
     if unknown or not recipients:
         log.info('  mail from the Palm refused: unknown recipient %s', ', '.join(unknown) or '(none)')
         return REFUSED_RECIPIENT
@@ -62,14 +63,19 @@ def refusal(text, recipients):
 
 
 def store(man, number, values, recipients):
-    """An accepted mail from a Palm, its text as received: into the inbox of each recipient and into sent/"""
+    """An accepted mail from a Palm, its fields as received: into the inbox of each of our users, into
+    outbound/ for the others, and into sent/"""
     subject, text = (mailfile.from_palm(values.get(tag, '')) for tag in 'sb')
     content = mailfile.compose([('From', '%s@%s' % (mailstore.user_name(man), settings.DOMAIN)),
                                 ('Subject', subject)], text)
     origin = '%06X-%d' % (man, number)
-    for target, recipient in {mailstore.local_man(x): x for x in recipients}.items():
+    targets = {x: mailstore.local_man(x) for x in recipients}
+    for target, recipient in {man_: x for x, man_ in targets.items() if man_ is not None}.items():
         mailstore.put(target, content, 'from-' + origin)
         log.info('  mail to our user %s: into the inbox of MAN %06X', recipient, target)
+    addresses = [x for x, target in targets.items() if target is None]
+    if addresses:
+        internet.queue(man, origin, values, addresses)
     headers = [('From', '%06X@%s' % (man, settings.DOMAIN)), ('To', ', '.join(recipients)),
                ('Subject', subject)]
     name = mailstore.put_sent(mailfile.compose(headers, text), origin)
@@ -87,7 +93,7 @@ def _take_sends(man, sends, repeats):
             log.info('  mail from the Palm again (our ack was lost): acked, not stored twice')
         else:
             recipients = mailstore.recipients(values.get('t', ''))
-            refused = refusal(values.get('b', ''), recipients)
+            refused = refusal(man, values.get('b', ''), recipients)
             if refused:
                 acks.append(ctp.MailAck(REFUSAL_CODES[refused]))
                 continue

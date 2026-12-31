@@ -1,11 +1,14 @@
 #!/usr/bin/env python3
 """Mail for the Palms on our Mobitex network: send a mail, see what became of it. Works on Elaine's spool
-(ELAINE_SPOOL, ELAINE_DOMAIN as for elaine.py); only 'announce' needs Elaine running."""
+(ELAINE_SPOOL, ELAINE_DOMAIN and ELAINE_MAIL_ACCOUNTS as for elaine.py); only 'announce' needs Elaine
+running."""
 import argparse
 import os
 import sys
 import time
 
+import internet
+import mailfetch
 import mailfile
 import mailstore
 import mmgateway
@@ -75,8 +78,51 @@ def status():
                      len(os.listdir(mailstore.inbox(man))), sum(map(not_fetched, states[man].values()))))
     lines = ['%06X id %-3d %s' % (man, uid, mail_state(states[man], uid))
              for man in palms for uid in sorted(states[man])]
-    if lines:
-        print('\n' + '\n'.join(lines))
+    for more in (lines, internet_state(palms)):
+        if more:
+            print('\n' + '\n'.join(more))
+
+
+def internet_state(palms):
+    """Lines on the last look at each Internet account and on the mails that wait to be sent"""
+    lines = []
+    for man in palms:
+        look = mailfetch.last_look(man)
+        if look:
+            lines.append('%06X Internet mail: last look %s, %s'
+                         % (man, clock(look['time']), look['error'] or 'ok'))
+    for _, data in internet.waiting():
+        state = 'is being sent'
+        if data['error']:
+            state = 'not sent yet, next try %s: %s' % (clock(data['next']), data['error'])
+        lines.append('%06X to %s: %s' % (data['man'], ', '.join(data['recipients']), state))
+    return lines
+
+
+def smtp_check(man):
+    """Logs in to the server a Palm sends with; the outcome in words"""
+    try:
+        account = internet.smtp_account(man)
+        if account is None:
+            return 'none'
+        with internet.smtp_connection(account[0]):
+            return 'ok, as ' + account[1]
+    except (OSError, internet.ConfigError) as error:
+        return 'failed: %s' % error
+
+
+def check(arguments):
+    """Tries the Internet accounts: a login to send, a look for new mail"""
+    if not settings.MAIL_ACCOUNTS:
+        sys.exit('ELAINE_MAIL_ACCOUNTS is not set.')
+    bad = False
+    for man in [target(arguments.user)] if arguments.user else sorted(mailstore.palms()):
+        sending = smtp_check(man)
+        taken, error = mailfetch.try_fetch(man)
+        fetching = 'none' if error is None else 'failed: ' + error if error else 'ok, %d new' % taken
+        print('%06X %s\n  sending: %s\n  fetching: %s' % (man, mailstore.user_name(man), sending, fetching))
+        bad = bad or 'failed' in (sending[:len('failed')], fetching[:len('failed')])
+    sys.exit(1 if bad else 0)
 
 
 def target(name):
@@ -144,11 +190,13 @@ def main():
     command = commands.add_parser('announce', help='announce a mail again to a Palm i705')
     command.add_argument('to', help='user name, address or MAN')
     command.add_argument('id', type=int, help='the id shown by status')
+    command = commands.add_parser('check', help='try the Internet mail accounts and fetch new mail now')
+    command.add_argument('user', nargs='?', help='user name, address or MAN (default: all)')
     arguments = parser.parse_args()
     if arguments.command == 'status':
         status()
     else:
-        {'send': send, 'deliver': deliver, 'announce': announce}[arguments.command](arguments)
+        {'send': send, 'deliver': deliver, 'announce': announce, 'check': check}[arguments.command](arguments)
 
 
 if __name__ == '__main__':

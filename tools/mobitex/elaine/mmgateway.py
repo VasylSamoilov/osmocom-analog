@@ -292,7 +292,7 @@ def _send(man, state, value):
     part = fields[5].split(SEP_PART)
     text = part[PART_TEXT_AT] if len(part) > PART_TEXT_AT else ''
     recipients = mailstore.recipients(';'.join(fields[1:4]))
-    refused = mail.refusal(text, recipients)
+    refused = mail.refusal(man, text, recipients)
     if refused:
         return str(REFUSAL_CODES[refused])
     digest, now = hashlib.sha1(value.encode(TEXT_ENCODING)).hexdigest(), int(time.time())
@@ -300,7 +300,8 @@ def _send(man, state, value):
     if digest == last_digest and now - last_time < REPEAT_S:
         log.info('  MultiMail: the same mail from the Palm again: not stored twice')
         return str(OK)
-    values = {'t': '\n'.join(recipients), 's': fields[4], 'b': text}
+    values = {'t': fields[1], 'c': fields[2], 's': fields[4], 'b': text}
+    values = {tag: value for tag, value in values.items() if value or tag != 'c'}
     mail.store(man, mailstore.next_message_id(man), values, recipients)
     state['last_sent'] = [digest, now]
     return str(OK)

@@ -25,7 +25,9 @@ from typing import NamedTuple
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import activation  # noqa: E402
 import ctp  # noqa: E402
+import internet  # noqa: E402
 import mail  # noqa: E402
+import mailfetch  # noqa: E402
 import mailsetup  # noqa: E402
 import mailstore  # noqa: E402
 import mmgateway  # noqa: E402
@@ -348,9 +350,18 @@ class Server:
             self.attempt('request', self.receive, data, peer)
 
 
+def start_internet_mail():
+    """Sending and receiving through the mail accounts of ELAINE_MAIL_ACCOUNTS"""
+    internet.warn_readable()
+    internet.repeat(internet.send_queue, internet.QUEUE_STEP_S)
+    internet.repeat(mailfetch.Poller().step, mailfetch.STEP_S)
+
+
 def main():
     logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s', datefmt='%H:%M:%S',
                         stream=sys.stdout)
+    if settings.MAIL_ACCOUNTS:
+        start_internet_mail()
     Server().run()
 
 

@@ -1,5 +1,6 @@
 """The mail spool: inbox/<MAN>/ waiting for a Palm, delivered/<MAN>/ sent to it, failed/<MAN>/ mails that
-could not be read, sent/ from the Palms, state/<MAN>.json, .last.json and .msgid per Palm, announce/ requests
+could not be read, sent/ from the Palms, outbound/ on the way to the Internet (internet.py), fetch/
+what was taken from there (mailfetch.py), state/<MAN>.json, .last.json and .msgid per Palm, announce/ requests
 of mbxmail.py, and the accounts our activation made (activation.py). Times are Unix seconds."""
 import datetime
 import email.utils
@@ -8,6 +9,7 @@ import json
 import logging
 import os
 import re
+import threading
 import time
 from dataclasses import asdict, dataclass, field
 from typing import List, NamedTuple
@@ -22,6 +24,7 @@ NO_SUBJECT = '(no subject)'
 FIELDS = (('f', 'from'), ('s', 'subject'), ('t', 'to'), ('c', 'cc'))      # iMessenger's tag, mail header
 MAN_DIGITS = re.compile('[0-9a-f]{6}')
 STATE_FILE = re.compile(r'([0-9A-F]{6})\.')
+FIELD_MAX = 500               # characters of a header for the Palm
 SETTLE_S = 1.0                # a mail file unchanged for this long is complete
 
 log = logging.getLogger('elaine')
@@ -62,7 +65,7 @@ def deliver(man, name, message_id):
 
 def _store(folder, content, origin):
     """A new file with the time and origin in its name, complete from the moment it is there; its name"""
-    temporary = os.path.join(directory('tmp'), '%d.txt' % os.getpid())
+    temporary = os.path.join(directory('tmp'), '%d-%d.txt' % (os.getpid(), threading.get_ident()))
     with open(temporary, 'wb') as mail:
         mail.write(content)
     stamp, number = time.strftime('%Y%m%d-%H%M%S-') + origin, 1
@@ -85,6 +88,11 @@ def put(man, content, origin):
 def put_sent(content, origin):
     """A mail (bytes) from a Palm into sent/; the file's name"""
     return _store(directory('sent'), content, origin)
+
+
+def put_outbound(content, origin):
+    """A mail (bytes) for the Internet into outbound/; the file's name"""
+    return _store(directory('outbound'), content, origin)
 
 
 def usable(man, path, make):
@@ -111,7 +119,7 @@ def read_mail(path):
     for _, name in FIELDS:
         value = mailfile.header(message, name)
         if value is not None:
-            values[name] = ' '.join(value.split())
+            values[name] = ' '.join(value.split())[:FIELD_MAX]
     fields = [(tag, mailfile.palm_text(values[name])) for tag, name in FIELDS if name in values]
     return fields + [('b', mailfile.palm_text(mailfile.body(message)).rstrip('\n') or ' ')]
 
