@@ -17,12 +17,14 @@ Palm sends with its mail requests). The same device gets the same MAN again.
 Test: spool/grant-test.txt makes the next requests get chosen answers (see _test_entry).
 Env: ELAINE_ACT_KEY (hex, 8 bytes; default: the Palm VIIx's built-in activation key), ELAINE_MAN_FIRST
 (first MAN handed out, default 0x01B001).
+Command: activation.py prc MAN USER DOMAIN FILE writes the application a Palm i705 downloads as a file.
 """
 import dataclasses
 import hashlib
 import json
 import os
 import struct
+import sys
 import time
 from dataclasses import dataclass
 from typing import List, Optional
@@ -442,6 +444,7 @@ DOWNLOAD_CHUNK = 4096         # a response of exactly this many bytes makes Acti
 DOWNLOAD_OFFSET_MASK = 0xFFFF # the offset is a signed 16-bit count on the Palm
 DOWNLOAD_NAME = 'Activation Download'
 DOWNLOAD_LAUNCH = 0x8007
+DOWNLOAD_CODE_BYTES = 150     # the application's code, before its text and the mail settings
 PRC_ATTRIBUTES = 0x0001       # dmHdrAttrResDB
 PRC_VERSION = 1
 PRC_DATE = 0xB0000000         # seconds since 1904, any date
@@ -451,30 +454,65 @@ PRC_ENTRY_BYTES = 10
 PRC_GAP = 2                   # the two bytes after the resource list
 
 
-def _download_code(user_id, email):
+def _download_code(user_id, email, mail_settings):
     """68000 code of the downloaded application, entered with no arguments: it takes its launch code
-    and parameter block from SysGetAppInfo; on DOWNLOAD_LAUNCH it copies the text after the code
-    (NUL included) to the buffer the parameter block points to at +8; it returns 0"""
+    and parameter block from SysAppStartup, and SysAppExit closes its database. On DOWNLOAD_LAUNCH it
+    copies the text after the code (NUL included) to the buffer the parameter block points to at +8 and
+    installs mail_settings, a database image, in place of a database of that name. It returns 0."""
     text = ('%s\n%s\n' % (user_id, email)).encode('latin-1') + b'\0'
+    text += bytes(len(text) % 2)          # the image has to start at an even address
+    image = DOWNLOAD_CODE_BYTES + len(text)
+    # pc-relative offsets count from the instruction's second word, at 56 and 102 in the two uses of image
+    size = len(mail_settings)
     return bytes.fromhex(
-        '4E56FFF8'                        # link   a6, #-8
-        + '486EFFF8'                      # pea    -8(a6): the action code application's info
-        + '486EFFFC'                      # pea    -4(a6): the UI application's info
-        + '4E4FA33C'                      # trap   #15, SysGetAppInfo
-        + '508F'                          # addq.l #8, a7
-        + '206EFFF8'                      # movea.l -8(a6), a0: SysAppInfoType
-        + '2008'                          # move.l a0, d0
-        + '6716'                          # beq.b  the end
+        '4E56FFF4'                        # link   a6, #-12
+        + '486EFFF4'                      # pea    -12(a6): the globals
+        + '486EFFF8'                      # pea    -8(a6): the globals of the caller
+        + '486EFFFC'                      # pea    -4(a6): SysAppInfoType
+        + '4E4FA08F'                      # trap   #15, SysAppStartup
+        + '4FEF000C'                      # lea    12(a7), a7
+        + '4A40'                          # tst.w  d0
+        + '6676'                          # bne.b  the end: it could not start
+        + '206EFFFC'                      # movea.l -4(a6), a0
         + '0C50%04X' % DOWNLOAD_LAUNCH    # cmpi.w #launch, (a0): the launch code
-        + '6610'                          # bne.b  the end
+        + '6656'                          # bne.b  the exit
         + '20680002'                      # movea.l 2(a0), a0: the parameter block
         + '22680008'                      # movea.l 8(a0), a1: the buffer
-        + '41FA000C'                      # lea    text(pc), a0
+        + '41FA0066'                      # lea    text(pc), a0
         + '12D8'                          # move.b (a0)+, (a1)+
         + '66FC'                          # bne.b  back, up to the NUL
+        + '487A%04X' % (image - 56)       # pea    image(pc): it starts with the database's name
+        + '4267'                          # clr.w  -(a7): card 0
+        + '4E4FA045'                      # trap   #15, DmFindDatabase
+        + '5C8F'                          # addq.l #6, a7
+        + '4A80'                          # tst.l  d0
+        + '670A'                          # beq.b  over the deletion
+        + '2F00'                          # move.l d0, -(a7)
+        + '4267'                          # clr.w  -(a7)
+        + '4E4FA042'                      # trap   #15, DmDeleteDatabase
+        + '5C8F'                          # addq.l #6, a7
+        + '4878%04X' % size               # pea    size: the image needs a memory chunk of its own, as
+        + '4E4FA013'                      # trap   #15, MemPtrNew: the size of the last record comes from
+        + '588F'                          # addq.l #4, a7        the size of the chunk
+        + '2008'                          # move.l a0, d0
+        + '671E'                          # beq.b  the exit: no memory
+        + '2F08'                          # move.l a0, -(a7): the chunk, for the last two calls
+        + '4878%04X' % size               # pea    size
+        + '487A%04X' % (image - 102)      # pea    image(pc)
+        + '2F08'                          # move.l a0, -(a7)
+        + '4E4FA026'                      # trap   #15, MemMove
+        + '4FEF000C'                      # lea    12(a7), a7
+        + '4E4FA07F'                      # trap   #15, DmCreateDatabaseFromImage
+        + '4E4FA012'                      # trap   #15, MemChunkFree
+        + '588F'                          # addq.l #4, a7
+        + '2F2EFFF4'                      # move.l -12(a6), -(a7): the exit
+        + '2F2EFFF8'                      # move.l -8(a6), -(a7)
+        + '2F2EFFFC'                      # move.l -4(a6), -(a7)
+        + '4E4FA090'                      # trap   #15, SysAppExit
+        + '4FEF000C'                      # lea    12(a7), a7
         + '7000'                          # moveq  #0, d0
-        + '4E5E'                          # unlk   a6
-        + '4E75') + text                  # rts
+        + '4E5E'                          # unlk   a6: the end
+        + '4E75') + text + mail_settings  # rts
 
 
 def _prc(name, db_type, creator, resources):
@@ -489,10 +527,19 @@ def _prc(name, db_type, creator, resources):
     return head + entries + bytes(PRC_GAP) + data
 
 
+def download_application(man, user, domain):
+    """The application (a PRC file image) a Palm i705 with this MAN downloads and runs"""
+    import mailsetup
+    code = _download_code(man, '%s@%s' % (user, domain), mailsetup.database(user, domain))
+    return _prc(DOWNLOAD_NAME, b'appl', b'gafu', [(b'code', 1, code)])
+
+
 def download(man, url, spool, domain):
     """The part of the i705 download that url asks for (its offset), or None when MAN man has no
-    account here. The user id is the MAN in decimal, the address <user name>@domain."""
+    account here. The user id is the MAN in decimal, the address <user name>@domain; the mail settings
+    (mailsetup.py) come with it."""
     import lz77
+    import mmgateway
     account = next((a for a in load_accounts(spool).values() if a['man'] == man), None)
     if account is None:
         print('  activation download: no account for MAN %06X' % man, flush=True)
@@ -503,8 +550,23 @@ def download(man, url, spool, domain):
     except ValueError:
         offset = 0
     email = '%s@%s' % (account['user'], domain)
-    image = _prc(DOWNLOAD_NAME, b'appl', b'gafu', [(b'code', 1, _download_code(man, email))])
-    blob = lz77.compress(image)
+    mmgateway.add_unit(man)
+    blob = lz77.compress(download_application(man, account['user'], domain))
     print('  activation download: MAN %06X, user id %d, %s, %d bytes from offset %d'
           % (man, man, email, len(blob), offset), flush=True)
     return blob[offset:offset + DOWNLOAD_CHUNK]
+
+
+def main(arguments):
+    try:
+        command, man, user, domain, path = arguments
+    except ValueError:
+        command = None
+    if command != 'prc':
+        sys.exit('usage: activation.py prc MAN USER DOMAIN FILE')
+    with open(path, 'wb') as out:
+        out.write(download_application(int(man, 16), user, domain))
+
+
+if __name__ == '__main__':
+    main(sys.argv[1:])

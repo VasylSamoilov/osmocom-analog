@@ -7,8 +7,10 @@ request's order <length> 0x01 <data> 0x01. Inside an action the fields are separ
 message by 0x03, inside a message part by 0x04; no field may hold 0x00 to 0x04, and the last field at
 each level must not be empty. The whole answer stays within the 10000 bytes the client reads.
 
-  fetch  <max messages> 0x02 <bound> 0x02 ...; the bound names the ids of the messages the client has
-         (as "id;id;..."). Answer: 0 0x02 2 0x02 <count> 0x02 <message> 0x02 <message>..., each message
+  fetch  <max messages> 0x02 <bound> 0x02 ...; a bound of message ids is 2 0x03 5 0x04 1 0x04 <criteria>
+         0x04 <id type> 0x04 <id>;<id>;... with criteria 1: not these, the client has them; 2: only
+         these (after a new mail notice). Answer: 0 0x02 2 0x02 <count> 0x02 <message> 0x02
+         <message>..., each message
          <id> 0x03 <id> 0x03 <read: 1> 0x03 <from> 0x03 <reply to> 0x03 <to> 0x03 <cc> 0x03
          <date: seconds since 1904, local> 0x03 <subject> 0x03 <part>, a plain part being
          2 0x04 <total> 0x04 <retrieved> 0x04 0 0x04 0 0x04 <name> 0x04 <text> 0x04 <more: 0>
@@ -26,6 +28,11 @@ MultiMail sends only from an account that has an e-mail address (its account set
 shows "Cannot send message without SMTP server and email address" and sends nothing. The user sets it in
 Options, Servers..., Server..., Outgoing Mail: Email Address (and Your Name); the gateway it sends to is
 the one shown under More... (Wireless Email Gateway).
+
+New mail notice: a TEXT MPAK to the Palm, the byte 2 (a MIME type follows), "rfc822/message" 0x00, then six
+strings, each ending in 0x00, an empty one two bytes 0x00: message id, source, key (enterprise mail only),
+from, subject, date. About 40 s later the Palm fetches that message and shows it in Reminders. It keeps at
+most 512 bytes after the MIME type and does not check the length.
 """
 import base64
 import binascii
@@ -53,6 +60,11 @@ ANSWER_MAX = 9500             # the client reads at most 10000 bytes
 FETCH_MAX_DEFAULT = 30
 ACTION_KEY = re.compile(r'^(\d+)([nsdc])$')
 BOUND_IDS = re.compile(r'(\d+);')
+BOUND_ONLY = re.compile(r'2\x035\x041\x042\x04\d+\x04((?:\d+;)+)$')     # criteria 2: only these ids
+STATE_FILE = re.compile(r'^([0-9A-F]{6})\.mm\.json$')
+NOTICE_TYPE = b'\x02rfc822/message\0'
+NOTICE_FIELD_MAX = 100        # characters of the sender and of the subject in a notice
+NOTICE_DATE = '%b %d, %Y %H:%M:%S'
 SEND_FIELDS = 6               # reply to, to, cc, bcc, subject, part
 PART_TEXT_AT = 6              # in a plain part: type, total, retrieved, start, number, name, text
 TEXT_ENCODING = 'latin-1'
@@ -82,6 +94,31 @@ def _save(man, given):
         json.dump(given, stored)
 
 
+def units():
+    """The MANs of the Palms that use MultiMail"""
+    return [int(m.group(1), 16) for m in map(STATE_FILE.match, os.listdir(mailstore.directory('state'))) if m]
+
+
+def add_unit(man):
+    """The Palm of this MAN uses MultiMail"""
+    if not os.path.exists(_state_path(man)):
+        _save(man, {})
+
+
+def notice(man, name):
+    """The text of the new mail notice for a file of the inbox; the mail gets its id and counts as given"""
+    values = dict(mailstore.read_mail(os.path.join(mailstore.inbox(man), name)))
+    date = mailstore.mail_date(os.path.join(mailstore.inbox(man), name))
+    uid = mailstore.next_message_id(man)
+    os.replace(os.path.join(mailstore.inbox(man), name), os.path.join(mailstore.delivered(man), name))
+    _save(man, {**_load(man), uid: name})
+    log.info('  MultiMail: new mail notice to MAN %06X: %s id %d', man, name, uid)
+    fields = [str(uid), '', '', _clean(values.get('f', ''))[:NOTICE_FIELD_MAX],
+              _clean(values.get('s', ''))[:NOTICE_FIELD_MAX], date.strftime(NOTICE_DATE)]
+    return NOTICE_TYPE + b''.join(field.encode(TEXT_ENCODING, 'replace') + b'\0' if field else b'\0\0'
+                                  for field in fields)
+
+
 def _address(man):
     account = mailstore.account_of(man)
     return '%s@%s' % (account['user'] if account else '%06X' % man, settings.DOMAIN)
@@ -99,9 +136,21 @@ def _message(man, uid, path):
                              _clean(values.get('c', '')), str(date), subject, part])
 
 
+def _fetch_only(man, uids):
+    """The mails with these ids"""
+    given = _load(man)
+    found = [uid for uid in uids if uid in given]
+    log.info('  MultiMail: asks for id %s only: %d found', ', '.join(map(str, uids)), len(found))
+    messages = [_message(man, uid, os.path.join(mailstore.delivered(man), given[uid])) for uid in found]
+    return SEP_ACTION.join([str(OK), str(MESSAGE_TYPE_PALM), str(len(messages))] + messages)
+
+
 def _fetch(man, value):
     """Mails the client does not have yet: those given before and not named in its bound, then new ones"""
     fields = value.split(SEP_ACTION)
+    only = BOUND_ONLY.match(fields[1]) if len(fields) > 1 else None
+    if only:
+        return _fetch_only(man, [int(x) for x in BOUND_IDS.findall(only.group(1))])
     try:
         most = max(1, int(fields[0]))
     except ValueError:

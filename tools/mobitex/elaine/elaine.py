@@ -13,6 +13,7 @@ pages/<host>/ (HTML subset -> CML); https with our own key (ELAINE_KEYS, palmsec
 reply, as for unknown commands (13-errors.md).
 Activation (activation.py): datagrams 0x40 | sender (3) | addressee (3) | HPDATA payload, both ways, for the
 activation MAN; returned ones 0xC0 | ...; and the activation page .../cgi-bin/activation.cgi.
+New mail notices for the Palm i705 (mmgateway.py): with ELAINE_BASE_FIFO, the base's --fifo.
 """
 import logging
 import os
@@ -25,6 +26,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import activation  # noqa: E402
 import ctp  # noqa: E402
 import mail  # noqa: E402
+import mailsetup  # noqa: E402
+import mailstore  # noqa: E402
 import mmgateway  # noqa: E402
 import pages  # noqa: E402
 import rmp  # noqa: E402
@@ -145,6 +148,9 @@ def url_answer(url, man):
         return ctp.url_page(pages.TEST_PAGES['min']())
     extensions = dict(url.extensions or [])
     conversion = conversion_of(url)
+    if pages.split_url(url.url) == (pages.TEST_HOST, mailsetup.PATH):
+        log.info('  mail settings for MultiMail')
+        return mailsetup.answer(man, conversion)
     if conversion == ctp.CONV_NONE and pages.split_url(url.url)[1] == activation.DOWNLOAD_PATH:
         body = activation.download(man, url.url, settings.SPOOL, settings.DOMAIN)
         if body is None:
@@ -228,6 +234,7 @@ class Server:
         self.gateway = settings.GATEWAY
         self.reassembly = rmp.Reassembly()
         self.waiting_told = False
+        self.fifo_told = False
         self.strangers = set()      # addresses whose datagrams were dropped, for logging each once
         log.info('elaine: listening on %s:%d', *settings.LISTEN)
 
@@ -243,6 +250,24 @@ class Server:
             log.info('elaine: a deactivation waits until the base is known '
                      '(ELAINE_GATEWAY or its first datagram)')
             self.waiting_told = True
+
+    def send_notices(self):
+        """A notice for each mail waiting for a Palm that uses MultiMail, as a line to the base's FIFO.
+        Without a base that reads it the mail stays in the inbox."""
+        waiting = [(man, name) for man in mmgateway.units() for name in mailstore.settled(man)]
+        if not waiting:
+            return
+        try:
+            fifo = os.open(settings.BASE_FIFO, os.O_WRONLY | os.O_NONBLOCK)
+        except OSError as e:
+            if not self.fifo_told:
+                log.info('elaine: mail waits, no new mail notice: %s', e)
+                self.fifo_told = True
+            return
+        self.fifo_told = False
+        with os.fdopen(fifo, 'w') as lines:
+            for man, name in waiting:
+                lines.write('TEXTHEX %06X %s\n' % (man, mmgateway.notice(man, name).hex()))
 
     def activation(self, data, peer):
         reply = activation.handle(data, KEYS.get(), settings.SPOOL)
@@ -290,6 +315,8 @@ class Server:
     def run(self):
         while True:
             self.send_deactivations()
+            if settings.BASE_FIFO:
+                self.send_notices()
             try:
                 data, peer = self.sock.recvfrom(DATAGRAM_MAX)
             except socket.timeout:

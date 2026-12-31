@@ -6,6 +6,7 @@ import hashlib
 import json
 import logging
 import os
+import time
 from dataclasses import asdict, dataclass, field
 from typing import List, NamedTuple
 
@@ -15,6 +16,7 @@ import settings
 PALM_EPOCH = datetime.datetime(1904, 1, 1)
 NO_SUBJECT = '(no subject)'
 MAN_HEX_DIGITS = 6
+SETTLE_S = 1.0                # a mail file unchanged for this long is complete
 
 log = logging.getLogger('elaine')
 
@@ -27,6 +29,13 @@ def directory(*parts):
 
 def inbox(man):
     return directory('inbox', '%06X' % man)
+
+
+def settled(man):
+    """The inbox files of this MAN, oldest name first, without those still being written"""
+    newest = time.time() - SETTLE_S
+    return [e.name for e in sorted(os.scandir(inbox(man)), key=lambda e: e.name)
+            if e.is_file() and e.stat().st_mtime <= newest]
 
 
 def delivered(man):

@@ -192,6 +192,8 @@ class PageFiles(unittest.TestCase):
         import settings
         os.makedirs(os.path.join(settings.PAGES, 'another.mobitex'))
         self.assertEqual(pages.page_hosts(), ['another.mobitex', 'site'])
+        self.addCleanup(setattr, settings, 'WEB', settings.WEB)
+        settings.WEB = False
         links = []
         original = pages._link
         pages._link = lambda page, href, text: links.append(href) or original(page, href, text)

@@ -30,7 +30,7 @@ MIME = {'.html': 'text/html', '.htm': 'text/html', '.txt': 'text/plain', '.gif':
         '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.png': 'image/png'}
 MIME_DEFAULT = 'application/octet-stream'
 HTTP_HEADER = 'HTTP/1.0 200 OK\r\nContent-Type: {}\r\nContent-Length: {}\r\n\r\n'
-# sites made for old computers and slow links, linked from the index with ELAINE_WEB=1
+# sites made for old computers and slow links, linked from the index unless ELAINE_WEB=0
 WEB_INDEX = (('FrogFind search', 'http://frogfind.com/'),
              ('68k.news', 'http://68k.news/'),
              ('wiby.me search', 'http://wiby.me/'),

@@ -8,6 +8,7 @@ import tempfile
 import unittest
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import activation  # noqa: E402
 import cml  # noqa: E402
 import ctp  # noqa: E402
 import elaine  # noqa: E402
@@ -19,6 +20,15 @@ from bitstream import BitReader, BitWriter  # noqa: E402
 
 MAN = 0x01ABCD
 URL_EXTENSIONS = 1            # F(1) of a URL request: extensions follow
+
+
+class ActivationDownload(unittest.TestCase):
+    def test_file(self):
+        """activation-download.prc is what activation.py builds"""
+        example = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'activation-download.prc')
+        built = activation.download_application(0x01B001, 'palm01b001', 'mobitex.local')
+        with open(example, 'rb') as f:
+            self.assertEqual(f.read(), built)
 
 
 def url_request(url, extensions=()):

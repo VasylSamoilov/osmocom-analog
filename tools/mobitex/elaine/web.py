@@ -1,5 +1,5 @@
-"""Pages from the web (ELAINE_WEB=1): a URL Elaine has no page for is fetched, made light and converted to
-CML. Light means: a feed (RSS, Atom) as headline links, a site's home page as the feed it names, any
+"""Pages from the web (ELAINE_WEB=0: none): a URL Elaine has no page for is fetched, made light and converted
+to CML. Light means: a feed (RSS, Atom) as headline links, a site's home page as the feed it names, any
 other page as its main text (reader mode); sites made for old computers are used as they are. A page
 larger than WEB_CML_MAX goes in parts, each ending in a link to the next one. Wikipedia articles come
 from Wikipedia's API as plain article text with the lead picture."""

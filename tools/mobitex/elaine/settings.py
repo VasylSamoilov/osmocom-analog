@@ -22,8 +22,10 @@ PAGES = os.environ.get('ELAINE_PAGES', os.path.join(HERE, 'pages'))
 DOMAIN = os.environ.get('ELAINE_DOMAIN', 'mobitex.local')
 BODY_MAX = int(os.environ.get('ELAINE_BODY_MAX', '5000'))   # a longer body goes in parts (Get More)
 SEND_MAX = int(os.environ.get('ELAINE_SEND_MAX', '20000'))  # a longer outgoing mail is refused
+# the base's --fifo: new mail notices for the Palm i705 are written there; without it none are sent
+BASE_FIFO = os.environ.get('ELAINE_BASE_FIFO', '')
 MAIL_AUTH = os.environ.get('ELAINE_MAIL_AUTH', '')          # 'strict': only MANs with an account
-WEB = os.environ.get('ELAINE_WEB') == '1'                     # fetch pages Elaine does not have from the web
+WEB = os.environ.get('ELAINE_WEB', '1') != '0'                # fetch pages Elaine does not have from the web
 WEB_TIMEOUT_S = float(os.environ.get('ELAINE_WEB_TIMEOUT', '60'))
 # the HTTP proxy of Protoweb, restored sites of the old web (protoweb.org/wiki/servers)
 WEB_PROTOWEB_PROXY = os.environ.get('ELAINE_WEB_PROTOWEB_PROXY', 'wayback.protoweb.org:7851')
