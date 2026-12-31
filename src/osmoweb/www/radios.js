@@ -359,6 +359,11 @@ function listOutput(text, member) {
 	try { return JSON.parse(line); } catch (e) { return null; }
 }
 
+/* The lines of a search in which a driver tells an error, three at most */
+function driverErrors(text) {
+	return plain(text || '').split('\n').map(l => l.trim()).filter(l => l && !l.startsWith('{') && /\b(error|fatal|warning|failed|cannot|could not|not found)\b/i.test(l)).slice(-3);
+}
+
 /* The search has ended: its last line of JSON is the list */
 function takeFound(child) {
 	request(BRIDGE, { op: 'output', child: child.child }).then(a => {
@@ -366,7 +371,8 @@ function takeFound(child) {
 
 		if (out) {
 			Radios.found = out.devices;
-			Radios.message = out.devices.length ? '' : 'No device found.';
+			/* a driver that has failed gives no devices either: what it wrote is shown */
+			Radios.message = [out.devices.length ? '' : 'No device found.', ...driverErrors(a.text)].filter(x => x).join(' ');
 		} else {
 			Radios.found = [];
 			Radios.message = 'The search has failed: ' + (!a.ok ? answerText(a) : child.code === 127 ? 'osmo-sdr-list is not installed.' : 'exit code ' + child.code);
