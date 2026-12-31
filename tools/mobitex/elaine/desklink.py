@@ -516,13 +516,14 @@ class Link:
         original = self._original(order.value('X-PALM-ENTID'), forwards)
         self._thread(message, original, forwards)
         message.set_content(order.text.replace('\r\n', '\n').replace('\r', '\n'))
+        attached = self._attach_original(message, original) if forwards and original is not None else set()
         for file_name, content in order.files:
+            if file_name.lower() in attached:
+                continue
             kind = mimetypes.guess_type(file_name)[0] or ''
             if not kind or kind.startswith(('message/', 'multipart/')):       # these may not be in base64
                 kind = 'application/octet-stream'
             message.add_attachment(content, *kind.split('/'), filename=file_name)
-        if forwards and original is not None:
-            self._attach_original(message, original, {file_name.lower() for file_name, _ in order.files})
         return message
 
     def _original(self, ident, whole):
@@ -551,12 +552,13 @@ class Link:
                 message['In-Reply-To'] = found[0]
 
     @staticmethod
-    def _attach_original(message, original, known):
-        """The attachments of a forwarded mail, without those the Palm has sent itself"""
-        files = desklink_mail.Contents(original).files
-        for name, content, part, _ in files[:desklink_mail.FILES_MAX]:
-            if name.lower() not in known:
-                message.add_attachment(content, *part.get_content_type().split('/'), filename=name)
+    def _attach_original(message, original):
+        """Adds the attachments of a forwarded mail; their names in small letters. The Palm sends them too,
+        but without their type and with an end of line that it added."""
+        files = desklink_mail.Contents(original).files[:desklink_mail.FILES_MAX]
+        for name, content, part, _ in files:
+            message.add_attachment(content, *part.get_content_type().split('/'), filename=name)
+        return {name.lower() for name, *_ in files}
 
     def _transmit(self, name, message, job):
         """One try with the recipients left; the outcome is in the job"""

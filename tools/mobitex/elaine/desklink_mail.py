@@ -18,6 +18,7 @@ is one encrypted unit. MultiMail 1.0 writes version 1 of the subjects, MultiMail
 ???E-R (reply), ???E-F (forward), ???C-S, ???C-C and ???S were not tested with a Palm program."""
 import base64
 import binascii
+import contextlib
 import datetime
 import email
 import email.policy
@@ -314,16 +315,14 @@ def _kind(subject):
     raise NotControl('not the subject of a control mail')
 
 
-def _file(key, version, part):
-    """(name, content) of an attachment from the Palm. MultiMail 1.2 codes the content in base64 first."""
+def _file(key, part):
+    """(name, content) of an attachment from the Palm. MultiMail codes some kinds of files in base64 before it
+    encrypts them, with the 00h that it keeps after each file; others it sends as they are."""
     name = mailcipher.decrypt(key, part.get_filename().encode('ascii', 'replace')).rstrip(END)
     content = mailcipher.decrypt(key, part.get_payload(decode=True))
-    content = content[:-1] if content.endswith(END) else content
-    if version > 1:
-        try:
-            content = base64.b64decode(b''.join(content.split()), validate=True)
-        except binascii.Error:
-            pass
+    content = content.removesuffix(END)
+    with contextlib.suppress(binascii.Error):
+        content = base64.b64decode(b''.join(content.split()), validate=True).removesuffix(END)
     return mailfile.from_palm(name.decode('latin-1')), content
 
 
@@ -356,7 +355,7 @@ def control(key, content):
     for part in leaves:
         if part.get_filename():
             try:
-                files.append(_file(key, version, part))
+                files.append(_file(key, part))
             except mailcipher.CipherError:
                 damaged += 1
     return Control(kind, version, {} if kind == FILTERS else _fields(head), text if kind == FILTERS else rest,

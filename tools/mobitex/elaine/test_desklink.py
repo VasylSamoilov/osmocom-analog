@@ -449,6 +449,30 @@ class Sending(Desk):
         self.assertIn(b'Bcc: d@example.org', copy)
         self.assertEqual(self.orders(), [])
 
+    def test_attachment_in_base64(self):
+        """As MultiMail 1.0 sends a text file: base64 in lines, the file followed by 00h"""
+        coded = base64.encodebytes(b'Notes\r\n' * 20 + b'\0').replace(b'\n', b'\r\n') + b'\0'
+        self.order('E-N', ROM_SEND, [(mailcipher.encrypt(KEY, b'a.txt\0'),
+                                      mailcipher.encrypt(KEY, coded, lines=True))])
+        self.link.step()
+        (_, message), = self.sent()
+        attached, = message.iter_attachments()
+        self.assertEqual(attached.get_payload(decode=True), b'Notes\r\n' * 20)
+
+    def test_forward_with_the_file_of_the_palm(self):
+        """The file of the original goes out once, not the copy that the Palm changed"""
+        original = mail_of(Message_ID='<1@example.net>')
+        original.add_attachment(b'%PDF', maintype='application', subtype='pdf', filename='a.pdf')
+        self.imap.add(original.as_bytes())
+        self.look()
+        files = [(mailcipher.encrypt(KEY, name), mailcipher.encrypt(KEY, b'JVBERg0KAA==\0', lines=True))
+                 for name in (b'A.pdf\0', b'b.pdf\0')]
+        self.order('E-N', ROM_FORWARD, files)
+        self.link.step()
+        (_, message), = self.sent()
+        self.assertEqual([(x.get_filename(), x.get_content()) for x in message.iter_attachments()],
+                         [('a.pdf', b'%PDF'), ('b.pdf', b'%PDF\r\n')])
+
     def test_reply(self):
         self.imap.add(content(1).replace(b'\r\n\r\n', b'\r\nReferences: <0@example.net>\r\n\r\n', 1))
         self.look()
