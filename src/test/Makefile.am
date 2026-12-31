@@ -103,6 +103,7 @@ noinst_PROGRAMS = \
 	test_web \
 	test_console \
 	test_control \
+	test_pages_cap \
 	test_config_save \
 	test_stream \
 	test_squelch \
@@ -143,6 +144,7 @@ CHECK_RUNS = \
 	test_web \
 	test_console \
 	test_control \
+	test_pages_cap \
 	test_config_save \
 	test_stream \
 	test_squelch \
@@ -1230,6 +1232,17 @@ test_control_LDADD = \
 	$(COMMON_LA) \
 	$(top_builddir)/src/libcontrol/libcontrol.a \
 	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCORE_LIBS) \
+	-lm
+
+test_pages_cap_SOURCES = test_pages_cap.c
+
+test_pages_cap_LDADD = \
+	$(COMMON_LA) \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/libtime/libtime.a \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCORE_LIBS) \
 	-lm

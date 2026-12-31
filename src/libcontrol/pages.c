@@ -152,12 +152,48 @@ static control_event_t network_events[1 + EVENTS_MAX + 1] = {
 
 static control_component_t network_component = { .path = network, .help = "the pager system", .events = network_events };
 
+static void hold(page_t *page)
+{
+	pages_t *pages = page->in;
+
+	page->held = 1;
+	page->held_next = NULL;
+	page->held_prev = pages->held_tail;
+	if (pages->held_tail)
+		pages->held_tail->held_next = page;
+	else
+		pages->held_head = page;
+	pages->held_tail = page;
+}
+
+static void unhold(page_t *page)
+{
+	pages_t *pages = page->in;
+
+	if (!page->held)
+		return;
+	if (page->held_prev)
+		page->held_prev->held_next = page->held_next;
+	else
+		pages->held_head = page->held_next;
+	if (page->held_next)
+		page->held_next->held_prev = page->held_prev;
+	else
+		pages->held_tail = page->held_prev;
+	page->held = 0;
+	page->held_next = page->held_prev = NULL;
+}
+
 static void offer(page_t *page)
 {
 	pages_t *pages = page->in;
 
-	if (!pages->ops || page->offered || pages->offered == OFFERED_MAX)
+	if (!pages->ops || page->offered || page->held)
 		return;
+	if (pages->offered >= OFFERED_MAX) {
+		hold(page);	/* offered when a place is free */
+		return;
+	}
 	snprintf(page->path, sizeof(page->path), "%s/%d", pages->path, page->id);
 	page->c = (control_component_t){
 		.path = page->path, .help = "a message", .kind = "message", .obj = page,
@@ -170,11 +206,23 @@ static void offer(page_t *page)
 
 static void withdraw(page_t *page)
 {
+	unhold(page);
 	if (page->offered) {
 		control_remove(&page->c);
 		page->in->offered--;
 	}
 	page->offered = 0;
+}
+
+/* Offer the oldest messages that did not fit, as places are free */
+static void promote(pages_t *pages)
+{
+	page_t *page;
+
+	while (pages->ops && (page = pages->held_head) && pages->offered < OFFERED_MAX) {
+		unhold(page);
+		offer(page);
+	}
 }
 
 int pages_queue_open(pages_t *pages, const char *parent, const pages_ops_t *ops)
@@ -202,6 +250,8 @@ void pages_queue_close(pages_t *pages)
 {
 	if (!pages->ops)
 		return;
+	while (pages->held_head)
+		unhold(pages->held_head);
 	control_remove(&pages->c);
 	pages->ops = NULL;
 }
@@ -260,18 +310,42 @@ void pages_text(page_t *page, const char *text, int len)
 
 void pages_move(page_t *to, page_t *from, void *msg)
 {
+	pages_t *pages;
+	int was_held;
+
 	if (!from->id)
 		return;
-	withdraw(from);
-	to->in = from->in;
+	pages = from->in;
+	was_held = from->held;
+	to->in = pages;
 	to->id = from->id;
 	to->queued_at = from->queued_at;
 	to->due_at = from->due_at;
 	to->msg = msg;
 	to->text = from->text;
+	to->offered = to->held = 0;
+	to->held_next = to->held_prev = NULL;
+	if (was_held) {
+		/* it keeps its place in the line */
+		to->held = 1;
+		to->held_prev = from->held_prev;
+		to->held_next = from->held_next;
+		if (to->held_prev)
+			to->held_prev->held_next = to;
+		else
+			pages->held_head = to;
+		if (to->held_next)
+			to->held_next->held_prev = to;
+		else
+			pages->held_tail = to;
+		from->held = 0;
+		from->held_next = from->held_prev = NULL;
+	}
+	withdraw(from);
 	from->text = NULL;
 	from->id = 0;
 	offer(to);
+	promote(pages);
 }
 
 void pages_sent(page_t *page)
@@ -301,6 +375,7 @@ void pages_remove(page_t *page)
 	page->text = NULL;
 	page->id = 0;
 	page->in->waiting--;
+	promote(page->in);
 }
 
 void pages_received(const page_received_t *received)

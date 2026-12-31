@@ -45,6 +45,8 @@ typedef struct page_info {
 typedef struct page {
 	int			id;		/* > 0 in the queue */
 	int			offered;
+	int			held;		/* in the list of its queue of messages that wait for a free place on the socket */
+	struct page		*held_next, *held_prev;
 	struct pages		*in;		/* its queue */
 	void			*msg;
 	double			queued_at;	/* s since 1970 */
@@ -79,6 +81,8 @@ typedef struct pages {
 	int			last_id, offered;
 	int			waiting;
 	unsigned long		taken, sent, cancelled;
+	/* messages over the limit of the socket, oldest first; each is offered when a place is free */
+	struct page		*held_head, *held_tail;
 } pages_t;
 
 /* All of these run in the main loop. Without pages_open() messages only get their number. */
