@@ -588,7 +588,8 @@ def native_response(url, post, conversion, http_header, max_kb, part):
         body = lz77.compress(full)
     else:
         body = full
-    response = ctp.native_page(body, _native_extensions(mime, compressed, None))
+    page_url = url if conversion == ctp.CONV_NONE and not http_header else None
+    response = ctp.native_page(body, _native_extensions(mime, compressed, None), url=page_url)
     truncated = len(response) > limit
     if truncated:
         extensions = _native_extensions(mime, compressed, len(full))

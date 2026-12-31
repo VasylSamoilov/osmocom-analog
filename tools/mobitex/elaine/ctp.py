@@ -42,6 +42,7 @@ COMPRESS_LZ77_PRIMER1 = 0x04
 CONTENT_TYPE_MAX = 31         # bytes of a content type sent
 
 URL_SCHEMES = {0: 'http://', 1: 'https://', 2: 'ftp://'}
+SCHEME_OTHER = 7              # the URL is written with its scheme
 URL_CODES = {2: '.com', 3: 'www.', 4: '/', 5: '.'}   # 5-bit URL coding: 0 end, 1 an 8-bit character
 URL_CODE_CHAR = 1
 URL_LETTER_OFFSET = 0x5B
@@ -339,11 +340,24 @@ def secure_head(extensions=()):
     return writer.getvalue()
 
 
-def native_page(body, extensions, result=RESULT_OK):
-    """U rspSize, U result, F(1) no URL, F(1) extensions [(id, bytes)], ALIGN, the body in its own format"""
+def _put_url(writer, url):
+    """F(3) scheme, F(1) 0: 8-bit characters, the rest of the URL, a zero byte
+    (docs/mobitex/11-cml-clipper.md 1.1)"""
+    scheme, start = next(((code, text) for code, text in URL_SCHEMES.items() if url.startswith(text)),
+                         (SCHEME_OTHER, ''))
+    writer.put(scheme, SCHEME_BITS)
+    writer.put(0, 1)
+    writer.put_bytes(url[len(start):].encode('latin-1', 'replace') + b'\0')
+
+
+def native_page(body, extensions, result=RESULT_OK, url=None):
+    """U rspSize, U result, F(1) whether a URL follows, F(1) extensions [(id, bytes)], ALIGN, the body in its
+    own format. Palm OS 3.5 takes the name of a file from the URL and cannot store the file without it."""
     def build(size):
         writer = _head(size, result)
-        writer.put(0, 1)
+        writer.put(1 if url else 0, 1)
+        if url:
+            _put_url(writer, url)
         writer.put(1, 1)
         for ext_id, value in extensions:
             writer.put(ext_id, 8)

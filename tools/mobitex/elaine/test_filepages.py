@@ -61,17 +61,20 @@ def bits(text):
     return bytes(int(digits[at:at + 8], 2) for at in range(0, len(digits), 8))
 
 
-def expected(content_type, body, conversion_used=None):
-    """The reply that carries body, from the field list in docs/mobitex/11-cml-clipper.md section 2"""
+def expected(content_type, body, conversion_used=None, path=None):
+    """The reply that carries body, from the field list in docs/mobitex/11-cml-clipper.md section 2.
+    path: that of an http URL which the reply names"""
+    # F(1) a URL follows, F(3) scheme 0, F(1) 0: 8-bit characters up to a zero byte
+    named = '1 000 0' + ''.join('{:08b}'.format(byte) for byte in path + b'\0') if path else '0'
     extensions = '' if conversion_used is None else '10000101 00000001 {:08b}'.format(conversion_used)
     extensions += '10000000 {:08b}'.format(len(content_type))
     extensions += ''.join('{:08b}'.format(byte) for byte in content_type) + '00000000'
-    # U rspSize, U result 0, F(1) no URL, F(1) extensions; a UIntV below 64 is 110 + 6 bits, else 1110 + 16
+    # U rspSize, U result 0, the URL, F(1) extensions; a UIntV below 64 is 110 + 6 bits, else 1110 + 16
     for form in ('110{:06b}', '1110{:016b}'):
-        size = len(bits(form.format(0) + '0 0 1' + extensions)) + len(body)
+        size = len(bits(form.format(0) + '0' + named + '1' + extensions)) + len(body)
         if len(form.format(size)) == len(form.format(0)):
             break
-    return bits(form.format(size) + '0 0 1' + extensions) + body
+    return bits(form.format(size) + '0' + named + '1' + extensions) + body
 
 
 def links(page):
@@ -132,7 +135,8 @@ class WholeFile(Folder):
             with self.subTest(name=name):
                 # the Palm names a limit of 1 KB for every page; a cut file would be stored cut
                 self.assertEqual(ask('http://test.mobitex/files/' + name, ctp.CONV_NONE, max_kb=0),
-                                 expected(types[os.path.splitext(name)[1]], content))
+                                 expected(types[os.path.splitext(name)[1]], content,
+                                          path=b'test.mobitex/files/' + name.encode()))
 
     def test_palm_vii(self):
         """The Palm VII ignores the link flag and asks for CML: a page, as any other type is error 0x1A04"""
@@ -175,7 +179,7 @@ class Pieces(Folder):
     def test_ordinary_link(self):
         """Web clipping of Palm OS 4.1 asks with conversion 4 and needs CompressedWith, here 3 (none)"""
         self.assertEqual(ask('http://test.mobitex/files/User1.vcf', ctp.CONV_BEST, os41=True),
-                         expected(b'text/x-vcard', VCARD, 3))
+                         expected(b'text/x-vcard', VCARD, 3, b'test.mobitex/files/User1.vcf'))
 
 
 class List(Folder):

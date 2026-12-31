@@ -147,7 +147,8 @@ def file_response(url, extensions=()):
     if offset is not None:
         data = data[offset:offset + activation.DOWNLOAD_CHUNK]
     log.info('  file %s, %d of %d bytes from offset %d', name, len(data), file.size, offset or 0)
-    return ctp.native_page(data, [*extensions, (ctp.EXT_CONTENT_TYPE, file.mime.encode())])
+    return ctp.native_page(data, [*extensions, (ctp.EXT_CONTENT_TYPE, file.mime.encode())],
+                           url=url if offset is None else None)
 
 
 def unasked_file(url, conversion, os41):
