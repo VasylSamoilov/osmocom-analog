@@ -4,6 +4,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stdlib.h>
+#include <errno.h>
 #include <unistd.h>
 #include <sys/wait.h>
 #include "../libsample/sample.h"
@@ -47,9 +48,50 @@ static void check(const char *what, void (*set)(void))
 	printf("%s  %s: status %d\n", ok ? "ok  " : "FAIL", what, WIFEXITED(status) ? WEXITSTATUS(status) : -1);
 }
 
+/* A ppm option takes a finite number from -1000 to 1000 */
+static void check_ppm(void)
+{
+	static const int ids[] = { 1547, 1548, 1549 };	/* OPT_SDR_PPM, OPT_SDR_TX_PPM, OPT_SDR_RX_PPM of sdr_config.c */
+	static const char *const names[] = { "--sdr-ppm", "--sdr-tx-ppm", "--sdr-rx-ppm" };
+	static const char *const bad[] = { "", "abc", "1.5x", "1 ", "nan", "inf", "-inf", "1e999", "1000.5", "-1000.5", "1e4" };
+	static const struct { const char *arg; double v; } good[] = {
+		{ "0", 0.0 }, { "-0", 0.0 }, { "-2.5", -2.5 }, { "3.25", 3.25 }, { "1000", 1000.0 }, { "-1000", -1000.0 },
+	};
+	unsigned int i, j, k;
+
+	for (i = 0; i < 3; i++) {
+		for (j = 0; j < sizeof(bad) / sizeof(bad[0]); j++) {
+			char *argv[] = { (char *)bad[j] };
+			int ok;
+
+			sdr_config_init();
+			ok = sdr_config_handle_options(ids[i], 0, argv) == -EINVAL && !sdr_config->ppm_given
+			  && !sdr_config->tx_ppm_given && !sdr_config->rx_ppm_given
+			  && sdr_config->ppm == 0.0 && sdr_config->tx_ppm == 0.0 && sdr_config->rx_ppm == 0.0;
+			if (!ok)
+				fails++;
+			printf("%s  %s '%s' refused\n", ok ? "ok  " : "FAIL", names[i], bad[j]);
+		}
+		for (k = 0; k < sizeof(good) / sizeof(good[0]); k++) {
+			char *argv[] = { (char *)good[k].arg };
+			double got;
+			int ok;
+
+			sdr_config_init();
+			ok = sdr_config_handle_options(ids[i], 0, argv) == 1;
+			got = (i == 1) ? sdr_config->tx_ppm : (i == 2) ? sdr_config->rx_ppm : sdr_config->ppm;
+			ok = ok && got == good[k].v && ((i == 1) ? sdr_config->tx_ppm_given : sdr_config->rx_ppm_given);
+			if (!ok)
+				fails++;
+			printf("%s  %s '%s' taken\n", ok ? "ok  " : "FAIL", names[i], good[k].arg);
+		}
+	}
+}
+
 int main(void)
 {
 	sdr_config_init();
+	check_ppm();
 	check("two drivers", two_drivers);
 	check("TX only and RX only", tx_and_rx_only);
 	check("a backend and a driver", backend_driver);

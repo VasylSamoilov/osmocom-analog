@@ -587,6 +587,22 @@ static void note_rx_hw_option(int opt)
 	}
 }
 
+/* The parameter of a frequency correction (ppm): a finite number of at most SDR_MAX_PPM. 0 or -EINVAL */
+static int parse_ppm(const char *opt, const char *arg, double *ppm)
+{
+	char *end;
+	double v;
+
+	errno = 0;
+	v = strtod(arg, &end);
+	if (end == arg || *end || errno || !isfinite(v) || fabs(v) > SDR_MAX_PPM) {
+		fprintf(stderr, "%s: a number of ppm from -%.0f to %.0f, not '%s'\n", opt, SDR_MAX_PPM, SDR_MAX_PPM, arg);
+		return -EINVAL;
+	}
+	*ppm = v;
+	return 0;
+}
+
 int sdr_config_handle_options(int short_option, int argi, char **argv)
 {
 	note_rx_hw_option(short_option);
@@ -962,18 +978,21 @@ int sdr_config_handle_options(int short_option, int argi, char **argv)
 #endif
 	/* PPM frequency correction */
 	case OPT_SDR_PPM:
-		sdr_config->ppm = atof(argv[argi]);
+		if (parse_ppm("--sdr-ppm", argv[argi], &sdr_config->ppm))
+			return -EINVAL;
 		sdr_config->tx_ppm = sdr_config->ppm;
 		sdr_config->rx_ppm = sdr_config->ppm;
 		sdr_config->ppm_given = 1;
 		sdr_config->tx_ppm_given = sdr_config->rx_ppm_given = 1;
 		break;
 	case OPT_SDR_TX_PPM:
-		sdr_config->tx_ppm = atof(argv[argi]);
+		if (parse_ppm("--sdr-tx-ppm", argv[argi], &sdr_config->tx_ppm))
+			return -EINVAL;
 		sdr_config->tx_ppm_given = 1;
 		break;
 	case OPT_SDR_RX_PPM:
-		sdr_config->rx_ppm = atof(argv[argi]);
+		if (parse_ppm("--sdr-rx-ppm", argv[argi], &sdr_config->rx_ppm))
+			return -EINVAL;
 		sdr_config->ppm_given = 1;
 		sdr_config->rx_ppm_given = 1;
 		break;
