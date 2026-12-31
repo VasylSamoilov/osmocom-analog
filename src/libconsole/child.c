@@ -1,4 +1,4 @@
-/* The programs the bridge starts: child processes with their output kept */
+/* The programs that a client starts: child processes with their output kept */
 
 #define _GNU_SOURCE
 
@@ -12,7 +12,7 @@
 #include <sys/wait.h>
 #include "child.h"
 
-/* The programs the bridge may start, each with its directory in the source tree */
+/* The programs that may be started, each with its directory in the source tree */
 static const char *const programs[][2] = {
 	{ "osmo-sdr-list", "osmoweb" }, { "osmo-sdr-backend", "sdrbackend" }, { "recalibrate", "recalibrate" },
 	{ "pocsag", "pocsag" }, { "flexpager", "flex" }, { "golay", "golay" }, { "ermes", "ermes" },

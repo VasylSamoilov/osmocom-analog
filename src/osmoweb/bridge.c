@@ -5,9 +5,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
-#include <dirent.h>
+#include "../libconsole/child.h"
+#include "../libconsole/socket.h"
 #include "../libcontrol/json.h"
-#include "child.h"
 #include "store.h"
 #include "web.h"
 
@@ -69,23 +69,19 @@ static int program_connected(const char *name)
 static void write_programs(json_out_t *out)
 {
 	static char names[PROGRAMS_MAX][64];
-	struct dirent *entry;
-	size_t len;
-	int count = 0, i;
-	DIR *dir;
+	char **files;
+	int count = 0, i, n;
 
-	dir = opendir(web_config.dir);
-	while (dir && count < PROGRAMS_MAX && (entry = readdir(dir))) {
-		len = strlen(entry->d_name);
-		if (len <= 5 || len - 5 >= sizeof(names[0]) || strcmp(entry->d_name + len - 5, ".sock"))
+	n = socket_names(web_config.dir, &files);
+	for (i = 0; i < n && count < PROGRAMS_MAX; i++) {
+		if (strlen(files[i]) >= sizeof(names[0]))
 			continue;
-		memcpy(names[count], entry->d_name, len - 5);
-		names[count][len - 5] = '\0';
+		strcpy(names[count], files[i]);
 		if (program_connected(names[count]) || web_upstream_alive(names[count]))
 			count++;
 	}
-	if (dir)
-		closedir(dir);
+	if (n >= 0)
+		socket_names_free(files, n);
 	qsort(names, (size_t)count, sizeof(names[0]), compare_names);
 	json_open(out, "programs", '[');
 	for (i = 0; i < count; i++)

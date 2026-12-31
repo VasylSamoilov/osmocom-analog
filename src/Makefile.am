@@ -29,6 +29,7 @@ SUBDIRS = \
 	libcalibrate \
 	libsettings \
 	libcontrol \
+	libconsole \
 	libsubaudible \
 	libtxctl \
 	libmsgrec \

@@ -20,7 +20,7 @@
 #include <netinet/in.h>
 #include <arpa/inet.h>
 #include "../libcontrol/private.h"
-#include "child.h"
+#include "../libconsole/child.h"
 #include "store.h"
 #include "web.h"
 

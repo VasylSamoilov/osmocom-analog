@@ -17,7 +17,6 @@ libosmoweb_a_SOURCES = \
 
 noinst_HEADERS = \
 	web.h \
-	child.h \
 	http.h \
 	ws.h \
 	tls.h \
@@ -27,15 +26,14 @@ noinst_HEADERS = \
 
 osmo_web_SOURCES = \
 	main.c \
-	buffer.c \
 	client.c \
 	upstream.c \
 	bridge.c \
-	child.c \
 	store.c
 
 osmo_web_LDADD = \
 	libosmoweb.a \
+	$(top_builddir)/src/libconsole/libconsole.a \
 	$(top_builddir)/src/libcontrol/libcontrol.a \
 	-lm
 

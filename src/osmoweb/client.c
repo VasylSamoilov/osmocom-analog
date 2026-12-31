@@ -37,8 +37,8 @@ void web_client_close(web_client_t *client)
 		tls_close(client->tls, !client->failed);
 	client->tls = NULL;
 	close(client->fd);
-	web_buffer_free(&client->in);
-	web_buffer_free(&client->out);
+	buffer_free(&client->in);
+	buffer_free(&client->out);
 	client->fd = -1;
 }
 
@@ -133,7 +133,7 @@ static void client_out(web_client_t *client, const void *data, size_t len)
 {
 	if (client->failed)
 		return;
-	if (client->out.len + len > WEB_OUT_MAX || web_buffer_add(&client->out, data, len) < 0)
+	if (client->out.len + len > WEB_OUT_MAX || buffer_add(&client->out, data, len) < 0)
 		client->failed = 1;
 }
 
@@ -367,7 +367,7 @@ static void ws_input(web_client_t *client)
 			break;
 		}
 		ws_frame(client, &frame);
-		web_buffer_drop(&client->in, (size_t)used);
+		buffer_drop(&client->in, (size_t)used);
 	}
 }
 
@@ -385,14 +385,14 @@ static void http_input(web_client_t *client)
 		return;
 	}
 	http_request(client, &req);
-	web_buffer_drop(&client->in, (size_t)used);
+	buffer_drop(&client->in, (size_t)used);
 }
 
 /* Bytes that a browser has sent, as requests or frames */
 static void client_input(web_client_t *client, const char *data, size_t len)
 {
 	/* one byte more than the data, for the end of a text in place */
-	if (web_buffer_add(&client->in, data, len) < 0 || web_buffer_add(&client->in, "", 1) < 0) {
+	if (buffer_add(&client->in, data, len) < 0 || buffer_add(&client->in, "", 1) < 0) {
 		client->failed = 1;
 		return;
 	}
@@ -447,5 +447,5 @@ void web_client_writable(web_client_t *client)
 		client->failed = 1;
 		return;
 	}
-	web_buffer_drop(&client->out, (size_t)n);
+	buffer_drop(&client->out, (size_t)n);
 }

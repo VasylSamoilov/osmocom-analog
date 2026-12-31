@@ -1,7 +1,7 @@
-/* The programs the bridge starts: child processes with their output kept */
+/* The programs that a client starts: child processes with their output kept */
 
-#ifndef _OSMOWEB_CHILD_H
-#define _OSMOWEB_CHILD_H
+#ifndef _LIBCONSOLE_CHILD_H
+#define _LIBCONSOLE_CHILD_H
 
 #include <sys/types.h>
 #include <time.h>
@@ -26,7 +26,7 @@ typedef struct child {
 	size_t	output_len;
 } child_t;
 
-/* 1 if the bridge may start a program of this name */
+/* 1 if a program of this name may be started */
 int child_program_known(const char *program);
 
 /* Start <dir>/<program> with these arguments, without a shell. Returns the child, or NULL with
@@ -52,4 +52,4 @@ int child_poll(void);
 /* End all children and wait for them, at most CHILD_STOP_SEC, then SIGKILL */
 void child_stop_all(void);
 
-#endif /* _OSMOWEB_CHILD_H */
+#endif /* _LIBCONSOLE_CHILD_H */

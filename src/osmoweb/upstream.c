@@ -10,7 +10,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/socket.h>
-#include <sys/un.h>
+#include "../libconsole/socket.h"
 #include "../libcontrol/json.h"
 #include "web.h"
 
@@ -40,21 +40,10 @@ static int name_ok(const char *name)
 /* A connection to the socket of this name, or -errno */
 static int connect_program(const char *name)
 {
-	struct sockaddr_un addr = { .sun_family = AF_UNIX };
-	int fd, n;
+	int fd = socket_connect(web_config.dir, name, 0);
 
-	n = snprintf(addr.sun_path, sizeof(addr.sun_path), "%s/%s.sock", web_config.dir, name);
-	if (n < 0 || (size_t)n >= sizeof(addr.sun_path))
-		return -ENAMETOOLONG;
-	fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
-	if (fd < 0)
-		return -errno;
-	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) < 0) {
-		n = -errno;
-		close(fd);
-		return n;
-	}
-	fcntl(fd, F_SETFL, O_NONBLOCK);
+	if (fd >= 0)
+		fcntl(fd, F_SETFL, O_NONBLOCK);
 	return fd;
 }
 
@@ -102,8 +91,8 @@ void web_upstream_close(web_client_t *client, web_upstream_t *up, const char *re
 	if (up->passed_fd >= 0)
 		close(up->passed_fd);
 	close(up->fd);
-	web_buffer_free(&up->in);
-	web_buffer_free(&up->out);
+	buffer_free(&up->in);
+	buffer_free(&up->out);
 	if (reason)
 		tell(client, "disconnected", up->name, "reason", reason);
 	web_upstream_init(up);
@@ -178,8 +167,8 @@ void web_upstream_request(web_client_t *client, const char *name, char *json, si
 		return;
 	if (len >= 8 && memmem(json, len, "stream", 6))
 		note_stream_request(up, json, len);
-	if (up->out.len + len + 1 > WEB_OUT_MAX || web_buffer_add(&up->out, json, len) < 0
-	 || web_buffer_add(&up->out, "\n", 1) < 0)
+	if (up->out.len + len + 1 > WEB_OUT_MAX || buffer_add(&up->out, json, len) < 0
+	 || buffer_add(&up->out, "\n", 1) < 0)
 		web_upstream_close(client, up, "the program does not read");
 }
 
@@ -270,36 +259,29 @@ static void lines(web_client_t *client, web_upstream_t *up)
 	}
 	if (up->passed_fd >= 0)
 		up->passed_at -= start;
-	web_buffer_drop(&up->in, start);
+	buffer_drop(&up->in, start);
 }
 
 void web_upstream_readable(web_client_t *client, web_upstream_t *up)
 {
 	char data[16384];
-	union {
-		struct cmsghdr	header;
-		char		space[CMSG_SPACE(sizeof(int))];
-	} control;
-	struct iovec iov = { .iov_base = data, .iov_len = sizeof(data) };
-	struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = &control, .msg_controllen = sizeof(control) };
-	struct cmsghdr *c;
+	int fd = -1;
 	ssize_t n;
 
-	n = recvmsg(up->fd, &m, MSG_CMSG_CLOEXEC);
+	n = socket_receive(up->fd, data, sizeof(data), &fd);
 	if (n < 0 && (errno == EAGAIN || errno == EINTR))
 		return;
 	if (n <= 0) {
 		web_upstream_close(client, up, (n == 0) ? "the program has closed the connection" : strerror(errno));
 		return;
 	}
-	c = CMSG_FIRSTHDR(&m);
-	if (c && c->cmsg_level == SOL_SOCKET && c->cmsg_type == SCM_RIGHTS) {
+	if (fd >= 0) {
 		if (up->passed_fd >= 0)
 			close(up->passed_fd);
-		memcpy(&up->passed_fd, CMSG_DATA(c), sizeof(int));
+		up->passed_fd = fd;
 		up->passed_at = up->in.len;
 	}
-	if (up->in.len + (size_t)n > WEB_OUT_MAX || web_buffer_add(&up->in, data, (size_t)n) < 0) {
+	if (up->in.len + (size_t)n > WEB_OUT_MAX || buffer_add(&up->in, data, (size_t)n) < 0) {
 		web_upstream_close(client, up, "a line of the program is too long");
 		return;
 	}
@@ -319,7 +301,7 @@ void web_upstream_writable(web_client_t *client, web_upstream_t *up)
 		web_upstream_close(client, up, strerror(errno));
 		return;
 	}
-	web_buffer_drop(&up->out, (size_t)n);
+	buffer_drop(&up->out, (size_t)n);
 }
 
 /* Frames of one stream as binary messages: stream number, channels, then the values. A stream

@@ -5,6 +5,7 @@
 
 #include <stddef.h>
 #include <poll.h>
+#include "../libconsole/buffer.h"
 #include "../libcontrol/stream.h"
 #include "http.h"
 #include "tls.h"
@@ -25,11 +26,6 @@
 #define WEB_REQUEST_MS		30000		/* from the connection to the end of the request head */
 #define WEB_GONE_MS		30000		/* without any answer of the browser to what was sent */
 
-typedef struct web_buffer {
-	char	*data;
-	size_t	len, size;
-} web_buffer_t;
-
 typedef struct web_stream {
 	int		id;		/* from 1, 0: the place is free */
 	char		addr[128];
@@ -45,7 +41,7 @@ typedef struct web_pending {
 typedef struct web_upstream {
 	int		fd;		/* -1: the place is free */
 	char		name[64];
-	web_buffer_t	in, out;
+	buffer_t	in, out;
 	int		passed_fd;	/* a descriptor that came with the line at passed_at, -1: none */
 	size_t		passed_at;
 	web_pending_t	pending[WEB_PENDING_MAX];
@@ -60,7 +56,7 @@ typedef struct web_client {
 	int		finish;		/* close when all output is sent */
 	int		failed;		/* close now */
 	long long	since;		/* when it connected (ms, monotonic clock) */
-	web_buffer_t	in, out;
+	buffer_t	in, out;
 	web_upstream_t	up[WEB_UPSTREAM_MAX];
 } web_client_t;
 
@@ -75,11 +71,6 @@ typedef struct web_config {
 
 extern web_config_t web_config;
 extern web_client_t web_clients[WEB_CLIENT_MAX];
-
-/* buffer.c */
-int web_buffer_add(web_buffer_t *buffer, const void *data, size_t len);	/* 0 or -ENOMEM */
-void web_buffer_drop(web_buffer_t *buffer, size_t len);			/* from its start */
-void web_buffer_free(web_buffer_t *buffer);
 
 /* client.c */
 void web_clients_init(void);
