@@ -101,6 +101,7 @@ noinst_PROGRAMS = \
 	test_fir_window \
 	test_settings_list \
 	test_web \
+	test_console \
 	test_control \
 	test_config_save \
 	test_stream \
@@ -140,6 +141,7 @@ CHECK_RUNS = \
 	test_nmt_sms \
 	test_settings_list \
 	test_web \
+	test_console \
 	test_control \
 	test_config_save \
 	test_stream \
@@ -1162,6 +1164,14 @@ test_web_SOURCES = test_web.c
 
 test_web_LDADD = \
 	$(top_builddir)/src/osmoweb/libosmoweb.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	-lm
+
+test_console_SOURCES = test_console.c
+
+test_console_LDADD = \
+	$(top_builddir)/src/osmoconsole/libosmoconsole.a \
+	$(top_builddir)/src/libconsole/libconsole.a \
 	$(top_builddir)/src/libcontrol/libcontrol.a \
 	-lm
 

@@ -26,6 +26,8 @@ with `--sdr-iq-status on`.
 `--json` before the program's name prints the answers as they were sent. The exit status is 0 when
 it was done, 1 when the program refused, 2 without a connection or with a wrong command line.
 
+`osmo-console` (docs/CONSOLE.md) shows the same in a terminal, `osmo-web` (docs/WEB.md) in a browser.
+
 ## Where the socket is
 
 `$XDG_RUNTIME_DIR/osmocom/<program>.sock` (without that variable `/run/user/<user id>/osmocom/`, for root `/run/osmocom/`).

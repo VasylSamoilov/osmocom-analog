@@ -60,6 +60,7 @@ src/mobitex/mobitex
 src/recalibrate/recalibrate
 src/osmoconvert/osmoconvert
 src/osmoctl/osmo-ctl
+src/osmoconsole/osmo-console
 src/osmophone/osmo-phone
 src/osmoweb/osmo-web
 src/osmoweb/osmo-sdr-list

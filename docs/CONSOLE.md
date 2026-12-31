@@ -1,0 +1,66 @@
+# The running programs in a terminal
+
+`osmo-console` shows the programs that run, their values and events, changes their settings and runs
+their actions. It uses their control sockets (docs/CONTROL.md) as `osmo-ctl` and `osmo-web` do, so
+it works beside them, and it can be started and ended at any time: the programs go on running.
+
+    osmo-console                             the programs of this user
+    osmo-console tcp:127.0.0.1:4711          and one with a TCP control socket
+
+It does not start or stop programs, and it has no sound.
+
+| Option | Meaning |
+|---|---|
+| `--dir <directory>` | the directory of the control sockets, default the private one of docs/CONTROL.md |
+| `tcp:<address>:<port>` | a program on TCP, also several of them. The secret is read as `osmo-ctl` does it, from the file that `OSMO_CONTROL_SECRET` names, else from `control.secret` in the private directory. The console connects again when the connection ends. |
+
+## The pages
+
+**Overview** has a row for each program: version, process, start, state and driver of the radio, channels
+with their state, frequencies of the stations of `osmoradio`, waiting and sent messages, calls, and the
+number of settings that were changed and not saved. Below are the last events of all programs. A program
+that starts comes in by itself, one that ends is taken off. One that has not answered for 5 seconds
+is marked.
+
+**The page of a program** has its components at the left (above, in a terminal with less than 100
+columns) and what the selected one has at the right: settings, status, actions, streams and events
+as `osmo-ctl <program> list` tells them, with their values, and the last events of the component. Below
+is the selected row with its whole value, range and default.
+
+## Keys
+
+| Key | |
+|---|---|
+| `0`, `1` to `9` | the overview, the page of a program by the number in its tab |
+| Up, Down, PgUp, PgDn, Home, End | another row |
+| Tab | the other panel; the one with the double line has the keys |
+| Enter | open the program or the component; edit the setting; run the action; show the whole value |
+| `/` | show only the components, settings and so on with a text in their name |
+| `:` | a request in the words of `osmo-ctl`: `get`, `set`, `do`, `list`, `history`, `hello`, as `do pocsag.page to=1234567 text="Call the office"` |
+| `S` | save the changed settings in the configuration file (`config.save`) |
+| Esc | back, or leave a dialog without a change |
+| `?` | help |
+| `q`, Ctrl-C | end |
+| Ctrl-L, Ctrl-Z | write the screen anew; stop until `fg` |
+
+A new value is sent as it was typed, and the program decides whether it takes it. The page shows the
+value that the program answers, which a device may have rounded; a refusal is shown with its reason
+where the value was typed. A setting with `[at start]` counts only when the program starts and
+cannot be changed here.
+
+## The terminal
+
+- Any size works and may change at any time. In a narrow window columns are left out, the least
+  important ones first; below 40 columns or 10 rows only "too small" is shown.
+- With a UTF-8 locale lines and texts are shown as they are, else in ASCII with `?` for other
+  characters. Without colours when `NO_COLOR` is set to a text.
+- Texts of the programs, such as received messages, cannot control the terminal: a control character
+  is shown by its number (`<0x1B>`), CR and LF as `␍` and `␊`, a character that changes the direction of
+  the text as `<U+202E>`.
+- Times are shown as local time.
+
+A program is asked only for what the page shows: on the overview at most once a second, for
+the selected component twice a second; events come at once. Of each program the last 1000 events are
+kept, at most 1 MB.
+
+Exit code 0, 2 with a wrong command line or without a terminal.

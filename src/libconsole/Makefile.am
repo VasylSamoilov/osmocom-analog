@@ -5,15 +5,25 @@ noinst_LIBRARIES = libconsole.a
 libconsole_a_SOURCES = \
 	buffer.c \
 	child.c \
+	keys.c \
+	layout.c \
 	lines.c \
 	print.c \
 	request.c \
-	socket.c
+	screen.c \
+	socket.c \
+	term.c \
+	text.c
 
 noinst_HEADERS = \
 	buffer.h \
 	child.h \
+	keys.h \
+	layout.h \
 	lines.h \
 	print.h \
 	request.h \
-	socket.h
+	screen.h \
+	socket.h \
+	term.h \
+	text.h
