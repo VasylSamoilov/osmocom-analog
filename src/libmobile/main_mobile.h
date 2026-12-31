@@ -61,7 +61,7 @@ int main_mobile_handle_options(int short_option, int argi, char **argv);
 { \
 	if (num_name == MAX_SENDER) { \
 		fprintf(stderr, "Too many channels defined!\n"); \
-		exit(0); \
+		exit(EXIT_FAILURE); \
 	} \
 	name[num_name++] = value; \
 }
