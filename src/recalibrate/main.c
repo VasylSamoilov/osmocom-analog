@@ -1050,14 +1050,14 @@ int main(int argc, char *argv[])
 				print_cell_json(&result.cells[c], applied_ppm, c > 0);
 			printf("]}\n");
 		}
-		progress_end(&result, (rc == -EINVAL) ? "invalid setting" : (why) ? why : result.num_towers ? "towers disagree" : "no confirmed tower", "");
+		progress_end(&result, (rc == -EINVAL) ? "invalid setting" : (why) ? why : result.num_towers ? "towers disagree" : "no confirmed tower", "", NULL);
 		fflush(stdout);
 		fflush(stderr);
 		_exit(1);
 	}
 
 	double total_ppm = result.ppm_offset + applied_ppm;
-	char stored[800] = "", stored_path[700] = "";
+	char stored[800] = "", stored_path[700] = "", quoted[6 * 800 + 3];
 	sdr_clock_status_t clock;
 	/* the host's crystal, free: the SDR's sample clock (now known: total_ppm, + = slow) against
 	 * CLOCK_MONOTONIC_RAW over the run, and what NTP corrects of it (the kernel's frequency) */
@@ -1079,6 +1079,8 @@ int main(int argc, char *argv[])
 	if (json_output) {
 		printf("{\"success\": true, \"ppm\": %.6f, ", total_ppm);
 		printf("\"stored\": \"%s\", ", stored_path);
+		if (!stored_path[0] && progress_quote(quoted, sizeof(quoted), stored) == 0)
+			printf("\"not_stored\": %s, ", quoted);
 		printf("\"clock_source\": \"%s\", ", sdr_cal_clock(0));
 		if (sdr_clock_status(&clock) == 0 && !isnan(clock.temperature))
 			printf("\"temperature\": %.1f, ", clock.temperature);
@@ -1130,7 +1132,7 @@ int main(int argc, char *argv[])
 		printf("  %s\n", stored);
 	}
 
-	progress_end(&result, NULL, stored_path);
+	progress_end(&result, NULL, stored_path, stored);
 	fflush(stdout);
 	fflush(stderr);
 	_exit(0);

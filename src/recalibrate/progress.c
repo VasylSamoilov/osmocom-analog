@@ -4,6 +4,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <math.h>
+#include <errno.h>
 #include <time.h>
 #include "../libcontrol/control.h"
 #include "progress.h"
@@ -91,7 +92,7 @@ static const control_field_t carrier_fields[] = {
 typedef struct ended {
 	int		success;
 	double		ppm;
-	const char	*error, *stored;
+	const char	*error, *stored, *not_stored;
 } ended_t;
 
 static const control_field_t ended_fields[] = {
@@ -99,6 +100,7 @@ static const control_field_t ended_fields[] = {
 	FIELD(ended_t, ppm, CONTROL_DOUBLE, "ppm", "error of the device's clock, unknown: without success"),
 	FIELD(ended_t, error, CONTROL_TEXT, NULL, "why there is no result"),
 	FIELD(ended_t, stored, CONTROL_TEXT, NULL, "the file of the device's calibrations, unknown: the result is not stored"),
+	FIELD(ended_t, not_stored, CONTROL_TEXT, NULL, "why a valid result is not stored, unknown: it is stored, or there is no result"),
 	{ .name = NULL }
 };
 
@@ -151,9 +153,24 @@ int progress_poll(const calibrate_result_t *so_far, int band)
 	return stop_asked;
 }
 
-void progress_end(const calibrate_result_t *last, const char *error, const char *stored)
+int progress_quote(char *buf, size_t size, const char *text)
 {
-	ended_t e = { .success = !error, .error = error, .stored = stored[0] ? stored : NULL, .ppm = error ? NAN : last->ppm_offset + applied_ppm };
+	json_out_t out = { 0 };
+	int rc = -ENOSPC;
+
+	json_string(&out, NULL, text);
+	if (!out.nomem && out.len < size) {
+		memcpy(buf, out.text, out.len + 1);
+		rc = 0;
+	}
+	json_free(&out);
+	return rc;
+}
+
+void progress_end(const calibrate_result_t *last, const char *error, const char *stored, const char *not_stored)
+{
+	ended_t e = { .success = !error, .error = error, .stored = stored[0] ? stored : NULL, .ppm = error ? NAN : last->ppm_offset + applied_ppm,
+		.not_stored = (!error && !stored[0] && not_stored && not_stored[0]) ? not_stored : NULL };
 
 	result = last;
 	tell_carriers();
