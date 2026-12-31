@@ -35,6 +35,8 @@ static osmo_cc_session_t *net_session;
 static osmo_cc_session_codec_t *net_codec;
 /* the packets that came */
 static int net_packets, net_loud;
+static int16_t net_samples[16000];
+static int net_num;
 
 static double now = 1000.0;	/* the clock of the telephone (s) */
 
@@ -93,6 +95,10 @@ static void net_audio(struct osmo_cc_session_codec *codec, uint8_t marker, uint1
 	for (i = 0; i < len / 2; i++)
 		net_loud += abs(((const int16_t *)data)[i]) > 8;
 	net_loud += len != 320;
+	if (net_num + len / 2 <= (int)(sizeof(net_samples) / sizeof(net_samples[0]))) {
+		memcpy(net_samples + net_num, data, (size_t)len);
+		net_num += len / 2;
+	}
 	free(data);
 }
 
@@ -255,12 +261,17 @@ static double member(const char *line, const char *name)
 	return (value && strncmp(value + strlen(key), "null", 4)) ? atof(value + strlen(key)) : -1e9;
 }
 
-static double call_moment(int call, const char *field)
+static double call_value(int call, const char *field)
 {
 	char request[100];
 
 	snprintf(request, sizeof(request), "{\"op\":\"get\",\"addr\":\"phone/calls/%d.%s\"}", call, field);
-	return member(ask(request), "value") - (double)time(NULL);
+	return member(ask(request), "value");
+}
+
+static double call_moment(int call, const char *field)
+{
+	return call_value(call, field) - (double)time(NULL);
 }
 
 static const char *act(int call, const char *action, const char *args)
@@ -282,25 +293,56 @@ static int dial(const char *args)
 	return (call > 0.0) ? (int)call : 0;
 }
 
-/* Hold the received sound of a call and map it, 0: done */
-static int open_stream(int call, stream_reader_t *r)
+/* Hold a stream of a call: its descriptor, -1: refused */
+static int hold_stream(int call, const char *name)
 {
 	char request[100], text[1000], control[CMSG_SPACE(sizeof(int))];
 	struct iovec part = { text, sizeof(text) };
 	struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control) };
 	const struct cmsghdr *c;
-	int memory, rc;
+	int memory;
 
-	snprintf(request, sizeof(request), "{\"op\":\"stream\",\"addr\":\"phone/calls/%d.received\"}\n", call);
+	snprintf(request, sizeof(request), "{\"op\":\"stream\",\"addr\":\"phone/calls/%d.%s\"}\n", call, name);
 	if (send(fd, request, strlen(request), 0) < 0)
 		return -1;
 	work();
 	if (recvmsg(fd, &m, MSG_DONTWAIT) <= 0 || !(c = CMSG_FIRSTHDR(&m)))
 		return -1;
 	memcpy(&memory, CMSG_DATA(c), sizeof(int));
+	return memory;
+}
+
+/* Hold the received sound of a call and map it, 0: done */
+static int open_stream(int call, stream_reader_t *r)
+{
+	int memory = hold_stream(call, "received"), rc;
+
+	if (memory < 0)
+		return -1;
 	rc = stream_reader_open(r, memory);
 	close(memory);
 	return rc;
+}
+
+/* The same for the microphone */
+static int open_microphone(int call, stream_writer_t *w)
+{
+	int memory = hold_stream(call, "microphone"), rate = 0, rc;
+
+	if (memory < 0)
+		return -1;
+	rc = stream_writer_attach(w, memory, &rate);
+	close(memory);
+	return (rc == 0 && rate == 8000 && w->channels == 1) ? 0 : -1;
+}
+
+static void close_microphone(int call, stream_writer_t *w)
+{
+	char request[100];
+
+	snprintf(request, sizeof(request), "{\"op\":\"unstream\",\"addr\":\"phone/calls/%d.microphone\"}", call);
+	ask(request);
+	stream_writer_close(w);
 }
 
 /*
@@ -542,6 +584,159 @@ static void test_ring(void)
 	check(is(".now", "0"), "none is left");
 }
 
+/* Samples of a sine into the microphone, from number n on */
+static void speak(stream_writer_t *w, double amplitude, double freq, int n, int num)
+{
+	float samples[160];
+	int i;
+
+	for (i = 0; i < num; i++)
+		samples[i] = (float)(amplitude * sin(2.0 * M_PI * freq * (n + i) / 8000.0));
+	stream_write(w, samples, (size_t)num);
+}
+
+/* Some time of the telephone without waiting, its packets are taken */
+static void pass(double seconds)
+{
+	now += seconds;
+	phone_poll(now);
+	while (osmo_select_main(1))
+		;
+}
+
+/* What the phone got: num samples of the sine from number 1 on, silence before and after them */
+static int heard_sine(int num)
+{
+	static float samples[16000];
+	int i, begin, loud = 0;
+
+	/* the least step of A-law is 8 */
+	for (begin = 0; begin < net_num && abs(net_samples[begin]) <= 8; begin++)
+		;
+	if (begin + num > net_num)
+		return 0;
+	for (i = 0; i < num; i++)
+		samples[i] = (float)net_samples[begin + i] / 32768.0F;
+	for (i = begin + num; i < net_num; i++)
+		loud += abs(net_samples[i]) > 8;
+	return !loud && differing(samples, num, 0.1, 1000.0, 1) == 0;
+}
+
+/*
+ * The clock of the client is not the one of the telephone. Each sample is its number, so its age is known when the
+ * phone gets it.
+ */
+static void test_clock(int call, double speed, int block, int late, const char *what)
+{
+	const double length = 40.0;
+	double begun;
+	uint64_t written = 0, due, number, last = 0;
+	double age, longest = 0.0, shortest = 1.0;
+	double dropped, filled;
+	int k, gaps = 0, back = 0, missing = 0;
+	stream_writer_t w;
+	float samples[400];
+
+	if (open_microphone(call, &w) < 0) {
+		check(0, what);
+		return;
+	}
+	dropped = call_value(call, "microphone_dropped");
+	filled = call_value(call, "microphone_filled");
+	net_num = 0;
+	begun = now;
+	while (now - begun < length) {
+		/* late: each block comes up to so many samples after its time */
+		due = (uint64_t)((now - begun) * 8000.0 * speed);
+		while (written + (uint64_t)block + (late ? (uint64_t)(written / (uint64_t)block * 7919 % (uint64_t)late) : 0) <= due) {
+			for (k = 0; k < block; k++)
+				samples[k] = (float)((written + (uint64_t)k) % 32767 + 1) / 32768.0F;
+			stream_write(&w, samples, (size_t)block);
+			written += (uint64_t)block;
+		}
+		pass(0.005);
+		for (k = 0; k < net_num; k++) {
+			if (!net_samples[k]) {
+				gaps += last > 0;
+				continue;
+			}
+			number = written - 1 - (written - 1 + 32767 - (uint64_t)(net_samples[k] - 1)) % 32767;
+			/* from its own time to the one when its packet is sent (s) */
+			age = now - begun - (double)number / (8000.0 * speed);
+			longest = (age > longest) ? age : longest;
+			shortest = (age < shortest) ? age : shortest;
+			back += last && number + 1 <= last;
+			missing += last ? (int)(number - last) : 0;
+			last = number + 1;
+		}
+		net_num = 0;
+	}
+	/* released first: what is asked for takes time, in which nothing comes */
+	close_microphone(call, &w);
+	dropped = call_value(call, "microphone_dropped") - dropped;
+	filled = call_value(call, "microphone_filled") - filled;
+	printf("      speed %.2f, parts of %d ms%s, %.0f s: age of a sample %.0f to %.0f ms, %.0f dropped, %.0f filled; the phone misses %d, has %d of silence\n",
+	       speed, block / 8, late ? " that come late" : "", length, shortest * 1e3, longest * 1e3, dropped, filled, missing, gaps);
+	/* the buffer of 120 ms, a part and a packet */
+	check(longest <= 0.120 + block / 8000.0 + late / 8000.0 + 0.005 && !back && missing == (int)dropped && gaps == (int)filled
+	   && ((speed > 1.0) ? dropped > 0 : dropped == 0) && ((speed < 1.0) ? filled > 0 : filled == 0), what);
+	net_num = 0;
+}
+
+/* The sound of a client to the phone */
+static void test_microphone(struct osmo_cc_helper_audio_codecs *codecs, int call)
+{
+	const char *got;
+	stream_writer_t w;
+	uint32_t callref;
+	int i, n = 1;
+
+	printf("      %s\n", codecs->payload_name);
+	callref = net_setup("5550001", OSMO_CC_PRESENT_ALLOWED, codecs);
+	net_packets = net_num = net_loud = 0;
+	check(open_microphone(call, &w) == 0, "the microphone of a call that rings");
+	for (i = 0; i < 100; i++) {
+		speak(&w, 0.1, 1000.0, n, 160);
+		pass(0.020);
+	}
+	check(net_packets == 0, "nothing is sent before the answer");
+	act(call, "answer", "");
+	net_send(callref, osmo_cc_new_msg(OSMO_CC_MSG_SETUP_COMP_IND));
+	check(net_packets > 0 && net_loud == 0 && call_is(call, "microphone_dropped", "0") && call_is(call, "microphone_filled", "0"), "and nothing of it after the answer");
+
+	net_num = 0;
+	for (i = 0; i < 50; i++, n += 160) {
+		speak(&w, 0.1, 1000.0, n, 160);
+		pass(0.020);
+	}
+	close_microphone(call, &w);
+	work();
+	check(heard_sine(50 * 160), "a second of a tone: each sample as the codec makes it, all to the last one, then silence");
+	check(call_is(call, "microphone_dropped", "0") && call_is(call, "microphone_filled", "0"), "none dropped, none filled");
+
+	net_num = 0;
+	check(open_microphone(call, &w) == 0, "held again");
+	speak(&w, 0.1, 1000.0, 1, 160);
+	work();
+	check(!heard_sine(160), "less than the target waits");
+	close_microphone(call, &w);
+	check(heard_sine(160), "until the client goes, then it is sent");
+
+	if (codecs == codec_l16) {
+		test_clock(call, 1.00, 80, 0, "the same clock");
+		test_clock(call, 1.00, 160, 160, "the same clock, parts of 20 ms up to 20 ms late");
+		test_clock(call, 1.01, 80, 0, "a client that is 1 percent fast");
+		test_clock(call, 0.99, 80, 0, "a client that is 1 percent slow");
+	}
+
+	check(open_microphone(call, &w) == 0, "held at the end of the call");
+	got = act(call, "release", "");
+	check(strstr(got, "\"event\":\"stream_ended\"") && strstr(got, ".microphone\""), "the client is told");
+	stream_writer_close(&w);
+	net_end(callref, OSMO_CC_MSG_REL_IND, 16, 0);
+	net_forget_session();
+}
+
 /* More calls than there is room for */
 static void test_limit(void)
 {
@@ -599,6 +794,8 @@ int main(void)
 	test_dial();
 	test_dial_failure();
 	test_ring();
+	test_microphone(codec_l16, 12);
+	test_microphone(codec_alaw, 13);
 	test_limit();
 
 	phone_stop();

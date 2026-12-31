@@ -14,6 +14,7 @@
 #include <sys/time.h>
 #include <sys/un.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include "../libcontrol/control.h"
 #include "../libcontrol/json.h"
@@ -47,6 +48,8 @@ static void print_help(const char *name)
 	printf(" stream <component>.<stream> [<seconds>]\n");
 	printf("                                        the samples to standard output, float; the\n");
 	printf("                                        channels of a frame follow each other\n");
+	printf(" send <component>.<stream> <file>       a file of such samples to the program, at the\n");
+	printf("                                        rate of the stream\n");
 	printf(" raw                                    requests from standard input, answers as sent\n\n");
 	printf("<program> is the name of a socket in $XDG_RUNTIME_DIR/osmocom without .sock, the path\n");
 	printf("of a socket, or tcp:<address>:<port>. Over TCP the program asks for its secret: it is\n");
@@ -247,6 +250,12 @@ static const char *text_of(const json_node_t *object, const char *key)
 	return (n && n->text) ? n->text : "";
 }
 
+/* The samples of this stream go to the program */
+static int is_to_program(const json_node_t *stream)
+{
+	return !strcmp(text_of(stream, "direction"), "to_program");
+}
+
 /* A moment (seconds since 1970) as local date and time with ms; "-" if it is no number */
 static const char *moment_text(const char *seconds)
 {
@@ -379,8 +388,9 @@ static void print_list(const json_node_t *answer)
 		if ((part = json_get(c, "streams")))
 			printf(" streams\n");
 		for (n = part ? part->child : NULL; n; n = n->next) {
-			printf("  %s.%s  (%s channel%s, %s per second%s%s)\n", path, text_of(n, "name"), text_of(n, "channels"),
-			       strcmp(text_of(n, "channels"), "1") ? "s" : "", text_of(n, "rate"), text_of(n, "unit")[0] ? ", " : "", text_of(n, "unit"));
+			printf("  %s.%s  (%s channel%s, %s per second%s%s%s)\n", path, text_of(n, "name"), text_of(n, "channels"),
+			       strcmp(text_of(n, "channels"), "1") ? "s" : "", text_of(n, "rate"), text_of(n, "unit")[0] ? ", " : "", text_of(n, "unit"),
+			       is_to_program(n) ? ", to the program" : "");
 			print_help_text(n);
 		}
 	}
@@ -630,6 +640,159 @@ static int copy_chunks(const json_node_t *answer, double seconds)
 	return copy_result(all, lost, failed, ended && seconds > 0.0);
 }
 
+#define SEND_FRAMES	2048		/* at once at most */
+#define SEND_CHANNELS	7		/* of a stream at most: so many frames fit into a chunk */
+#define SEND_STEP	0.01		/* s */
+#define SEND_LATE	0.5		/* after a longer stop the pace starts anew (s) */
+#define NANOSECONDS	1e9		/* of a second */
+#define SEND_REST	0.05		/* the program looks at the memory this often at least (s) */
+
+/* Where the samples go: to the memory, or over TCP */
+typedef struct sink {
+	stream_writer_t	w;		/* without a header: over TCP */
+	uint64_t	number;		/* of the next frame */
+	int		channels, rate;
+} sink_t;
+
+/* 0 or -errno */
+static int put_frames(sink_t *sink, const float *frames, size_t n)
+{
+	char chunk[STREAM_CHUNK_MAX];
+
+	if (sink->w.header) {
+		stream_write(&sink->w, frames, n);
+		return 0;
+	}
+	n = stream_chunk_make(chunk, sink->number, frames, n, sink->channels);
+	return send_text(chunk, n);
+}
+
+/* 0 or -1: the answer has no stream to write to */
+static int open_sink(sink_t *sink, const json_node_t *stream, int tcp)
+{
+	int rc = -1;
+
+	memset(sink, 0, sizeof(*sink));
+	if (tcp) {
+		sink->channels = (int)strtol(text_of(stream, "channels"), NULL, 0);
+		sink->rate = (int)strtol(text_of(stream, "rate"), NULL, 0);
+	} else if (passed_fd >= 0) {
+		rc = stream_writer_attach(&sink->w, passed_fd, &sink->rate);
+		sink->channels = sink->w.channels;
+		close(passed_fd);
+		passed_fd = -1;
+		if (rc < 0)
+			return -1;
+	}
+	return (sink->rate > 0 && sink->channels > 0 && sink->channels <= SEND_CHANNELS) ? 0 : -1;
+}
+
+static double seconds_now(void)
+{
+	struct timespec time_now;
+
+	clock_gettime(CLOCK_MONOTONIC, &time_now);
+	return (double)time_now.tv_sec + (double)time_now.tv_nsec / NANOSECONDS;
+}
+
+/* The frames of the file at their pace. Returns the exit status */
+static int send_frames(sink_t *sink, FILE *file)
+{
+	const struct timespec pause = { 0, (long)(SEND_STEP * NANOSECONDS) }, rest = { 0, (long)(SEND_REST * NANOSECONDS) };
+	const size_t frame = sink->channels * sizeof(float);
+	float *frames = malloc(SEND_FRAMES * frame);
+	const long late = (long)(SEND_LATE * sink->rate);
+	double begun = seconds_now();
+	size_t n;
+	long due;
+	int ended = 0;
+
+	while (frames && !feof(file) && !ferror(file) && !stop && !ended) {
+		due = (long)((seconds_now() - begun) * sink->rate - (double)sink->number);
+		if (due > late) {
+			begun = seconds_now() - (double)sink->number / sink->rate;
+			due = 0;
+		}
+		if (due > 0) {
+			n = fread(frames, frame, (due < SEND_FRAMES) ? due : SEND_FRAMES, file);
+			ended = n && put_frames(sink, frames, n) < 0;
+			sink->number += n;
+		}
+		if (due <= SEND_FRAMES)
+			nanosleep(&pause, NULL);
+		ended |= stream_ended();
+	}
+	free(frames);
+	nanosleep(&rest, NULL);
+	fprintf(stderr, "%llu frames sent\n", (unsigned long long)sink->number);
+	if (ferror(file))
+		fprintf(stderr, "The file cannot be read.\n");
+	else if (ended)
+		fprintf(stderr, "The stream has ended before.\n");
+	return (ferror(file) || ended || !frames) ? 2 : 0;
+}
+
+static int send_stream(const json_node_t *stream, const char *name, int tcp)
+{
+	const struct timeval timeout = { TIMEOUT, 0 };
+	const int on = 1;
+	FILE *file;
+	sink_t sink;
+	int rc;
+
+	if (open_sink(&sink, stream, tcp) < 0) {
+		fprintf(stderr, "The answer has no stream that can be written.\n");
+		return 2;
+	}
+	file = fopen(name, "rb");
+	if (!file) {
+		fprintf(stderr, "%s: %s\n", name, strerror(errno));
+		stream_writer_close(&sink.w);
+		return 2;
+	}
+	print_format(stream, sink.channels);
+	setsockopt(sock, SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout));
+	/* a chunk does not wait for the acknowledgement of the one before */
+	if (tcp)
+		setsockopt(sock, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+	signal(SIGINT, on_signal);
+	signal(SIGTERM, on_signal);
+	rc = send_frames(&sink, file);
+	fclose(file);
+	stream_writer_close(&sink.w);
+	return rc;
+}
+
+/* End the connection and wait until the program has done so too: then another client can have the stream */
+static void give_back(void)
+{
+	char text[4096];
+
+	shutdown(sock, SHUT_WR);
+	while (recv(sock, text, sizeof(text), 0) > 0)
+		;
+}
+
+/* Samples to standard output, or from the file of this name. Returns the exit status */
+static int run_stream(const json_node_t *answer, const char *name, double seconds, int tcp)
+{
+	const json_node_t *stream = json_get(answer, "stream");
+	int rc = 2;
+
+	if (!stream || !is_to_program(stream)) {
+		if (!name)
+			return tcp ? copy_chunks(answer, seconds) : copy_stream(answer, seconds);
+		fprintf(stderr, "This stream comes from the program, see the command stream.\n");
+		return rc;
+	}
+	if (name)
+		rc = send_stream(stream, name, tcp);
+	else
+		fprintf(stderr, "This stream goes to the program, see the command send.\n");
+	give_back();
+	return rc;
+}
+
 /* Lines from standard input as requests, one answer for each */
 static int run_raw(void)
 {
@@ -715,6 +878,7 @@ int main(int argc, char *argv[])
 	json_out_t out = { 0 };
 	const json_node_t *answer;
 	const char *name = argv[0], *command, *addr;
+	const char *file = NULL;
 	char *end;
 	double every, seconds = 0.0;
 	int c, rc;
@@ -740,7 +904,7 @@ int main(int argc, char *argv[])
 	addr = (argc > 2) ? argv[2] : NULL;
 
 	json_open(&out, NULL, '{');
-	json_string(&out, "op", !strcmp(command, "watch") ? "subscribe" : command);
+	json_string(&out, "op", !strcmp(command, "watch") ? "subscribe" : !strcmp(command, "send") ? "stream" : command);
 	if (addr)
 		json_string(&out, "addr", addr);
 	rc = 0;
@@ -773,6 +937,8 @@ int main(int argc, char *argv[])
 			fprintf(stderr, "Standard output has the samples: send it to a file or a program, without --json.\n");
 			return 2;
 		}
+	} else if (!strcmp(command, "send") && argc == 4) {
+		file = argv[3];
 	} else {
 		rc = -EINVAL;
 	}
@@ -802,8 +968,8 @@ int main(int argc, char *argv[])
 			rc = print_answer(answer);
 		if (rc == 0 && !strcmp(command, "watch"))
 			rc = watch();
-		else if (rc == 0 && !strcmp(command, "stream"))
-			rc = strncmp(argv[0], "tcp:", 4) ? copy_stream(answer, seconds) : copy_chunks(answer, seconds);
+		else if (rc == 0 && (file || !strcmp(command, "stream")))
+			rc = run_stream(answer, file, seconds, !strncmp(argv[0], "tcp:", 4));
 	}
 	json_free(&out);
 	free(line);

@@ -1246,7 +1246,7 @@ test_calls_control_LDADD = \
 	$(LIBOSMOCC_LIBS) \
 	-lm
 
-test_phone_SOURCES = test_phone.c ../osmophone/phone.c
+test_phone_SOURCES = test_phone.c ../osmophone/phone.c ../osmophone/microphone.c
 
 test_phone_LDADD = \
 	$(COMMON_LA) \

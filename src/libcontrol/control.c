@@ -2,6 +2,7 @@
 
 #define _GNU_SOURCE
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 #include <errno.h>
@@ -25,6 +26,7 @@
 #include "control.h"
 #include "history.h"
 #include "private.h"
+#include "stream.h"
 
 #define MAX_CLIENTS	16
 #define MAX_LINE	65536		/* a request (bytes) */
@@ -98,6 +100,7 @@ typedef struct client {
 	int		feed_ended;	/* what is in the ring is still sent */
 	char		*chunk;		/* CHUNK_BYTES */
 	size_t		chunk_len, chunk_sent;
+	stream_writer_t	input;		/* the client sends the chunks of a stream to the program, they are written here */
 } client_t;
 
 static entry_t *entries;
@@ -790,6 +793,8 @@ static void list_component(json_out_t *out, const control_component_t *c)
 				json_string(out, "unit", st->unit);
 			json_integer(out, "channels", st->channels);
 			json_integer(out, "rate", st->rate);
+			if (st->to_program)
+				json_string(out, "direction", "to_program");
 			json_close(out, '}');
 		}
 		json_close(out, ']');
@@ -1723,13 +1728,37 @@ void control_stream_frames(control_stream_t *stream, const float *frames, int nu
 		stream_write(&stream->ring, frames, num);
 }
 
+size_t control_stream_read(control_stream_t *stream, float *frames, size_t max, uint64_t *lost)
+{
+	return stream->input.header ? stream_input_read(&stream->input, frames, max, lost) : 0;
+}
+
+/* 0 or -errno */
+static int open_memory(control_stream_t *stream)
+{
+	if (stream->to_program)
+		return stream_input_open(&stream->input, stream->channels, stream->rate, STREAM_SECONDS);
+	return stream_writer_open(&stream->ring, stream->channels, stream->rate, STREAM_SECONDS);
+}
+
+/* Without a holder it is not needed */
+static void close_memory(control_stream_t *stream)
+{
+	if (stream->holders)
+		return;
+	if (stream->to_program)
+		stream_input_close(&stream->input);
+	else
+		stream_writer_close(&stream->ring);
+}
+
 static void release_stream(client_t *client, int hold)
 {
 	control_stream_t *stream = client->holds[hold];
 
 	client->holds[hold] = NULL;
-	if (--stream->holders == 0)
-		stream_writer_close(&stream->ring);
+	stream->holders--;
+	close_memory(stream);
 }
 
 /* The place of a stream among those the client holds, NULL: a free place; -1: there is none */
@@ -1761,8 +1790,10 @@ static control_stream_t *find_stream(const char *addr)
 /* From its answer on the connection has only the chunks of this stream. 0 or -errno */
 static int start_feed(client_t *client, const control_stream_t *stream)
 {
-	int rc;
+	int rc, rate;
 
+	if (stream->to_program)
+		return stream_writer_attach(&client->input, stream->input.fd, &rate);
 	client->chunk = malloc(CHUNK_BYTES);
 	if (!client->chunk)
 		return -ENOMEM;
@@ -1789,6 +1820,10 @@ static void do_stream(client_t *client, const json_node_t *request, const char *
 		answer_error(out, request, EBUSY, "over TCP a stream has a connection of its own, this one has subscriptions");
 		return;
 	}
+	if (stream->to_program && stream->holders) {
+		answer_error(out, request, EBUSY, "a client sends this stream already");
+		return;
+	}
 	hold = find_hold(client, stream);
 	if (hold < 0)
 		hold = find_hold(client, NULL);
@@ -1797,17 +1832,16 @@ static void do_stream(client_t *client, const json_node_t *request, const char *
 		return;
 	}
 	if (!stream->holders) {
-		rc = stream_writer_open(&stream->ring, stream->channels, stream->rate, STREAM_SECONDS);
+		rc = open_memory(stream);
 		if (rc < 0) {
 			answer_error(out, request, rc, "no shared memory");
 			return;
 		}
 	}
-	fd = client->local ? fcntl(stream->ring.fd, F_DUPFD_CLOEXEC, 0) : -1;
+	fd = client->local ? fcntl(stream->to_program ? stream->input.fd : stream->ring.fd, F_DUPFD_CLOEXEC, 0) : -1;
 	rc = !client->local ? start_feed(client, stream) : (fd < 0) ? -errno : 0;
 	if (rc < 0) {
-		if (!stream->holders)
-			stream_writer_close(&stream->ring);
+		close_memory(stream);
 		answer_error(out, request, rc, "the shared memory cannot be passed on");
 		return;
 	}
@@ -1826,7 +1860,9 @@ static void do_stream(client_t *client, const json_node_t *request, const char *
 	json_integer(out, "rate", stream->rate);
 	if (stream->unit)
 		json_string(out, "unit", stream->unit);
-	json_integer(out, "frames", stream->ring.size);
+	json_integer(out, "frames", (long long)(stream->to_program ? stream->input.size : stream->ring.size));
+	if (stream->to_program)
+		json_string(out, "direction", "to_program");
 	json_close(out, '}');
 	answer_end(out);
 }
@@ -1845,6 +1881,12 @@ static void do_unstream(client_t *client, const json_node_t *request, const char
 	answer_end(&client->out);
 }
 
+/* Over TCP: the connection is that of a stream and carries no lines */
+static int is_feed(const client_t *client)
+{
+	return client->feed.header || client->input.header;
+}
+
 /* A component goes: its streams end */
 static void end_streams(const control_component_t *c)
 {
@@ -1858,7 +1900,7 @@ static void end_streams(const control_component_t *c)
 			if (clients[i].fd < 0 || (hold = find_hold(&clients[i], stream)) < 0)
 				continue;
 			release_stream(&clients[i], hold);
-			if (clients[i].feed.header) {
+			if (is_feed(&clients[i])) {
 				clients[i].feed_ended = 1;
 				continue;
 			}
@@ -1980,6 +2022,7 @@ static void close_client(client_t *client)
 	}
 	forget_seen(client);
 	stream_reader_close(&client->feed);
+	stream_writer_close(&client->input);
 	free(client->chunk);
 	free(client->in);
 	json_free(&client->out);
@@ -2150,6 +2193,31 @@ static int send_feed(client_t *client)
 	}
 }
 
+/* Write the chunks that are complete to the stream, from the byte at of the input on. The input is no longer than
+ * MAX_LINE, so is the work. Returns -1 when the client is gone or has sent something else. */
+static int take_chunks(client_t *client, size_t at)
+{
+	static float frames[STREAM_CHUNK_MAX / sizeof(float)];
+	const size_t frame = client->input.channels * sizeof(float);
+	stream_chunk_t head;
+
+	while (client->in_len - at >= sizeof(head)) {
+		memcpy(&head, client->in + at, sizeof(head));
+		if (!head.frames || head.bytes > STREAM_CHUNK_MAX - sizeof(head) || head.bytes % frame || head.bytes / frame != head.frames) {
+			LOGP(DCONTROL, LOGL_NOTICE, "Control socket: client %d is closed, it has sent a chunk that is not valid.\n", (int)(client - clients) + 1);
+			return -1;
+		}
+		if (client->in_len - at < sizeof(head) + head.bytes)
+			break;
+		memcpy(frames, client->in + at + sizeof(head), head.bytes);
+		stream_write(&client->input, frames, head.frames);
+		at += sizeof(head) + head.bytes;
+	}
+	client->in_len -= at;
+	memmove(client->in, client->in + at, client->in_len);
+	return (client->eof || client->feed_ended) ? -1 : 0;
+}
+
 /* Take the requests that have arrived. Returns -1 when the client is gone. */
 static int receive_input(client_t *client, double now)
 {
@@ -2168,7 +2236,7 @@ static int receive_input(client_t *client, double now)
 		if (n > 0)
 			client->in_len += n;
 	}
-	while (requests < MAX_REQUESTS && !client->closing && !client->feed.header && (end = memchr(line, '\n', client->in + client->in_len - line))) {
+	while (requests < MAX_REQUESTS && !client->closing && !is_feed(client) && (end = memchr(line, '\n', client->in + client->in_len - line))) {
 		*end = '\0';
 		if (end > line && end[-1] == '\r')
 			end[-1] = '\0';
@@ -2184,6 +2252,8 @@ static int receive_input(client_t *client, double now)
 		client->in_len = 0;
 		return client->eof ? -1 : 0;
 	}
+	if (client->input.header)
+		return take_chunks(client, line - client->in);
 	client->in_len -= line - client->in;
 	memmove(client->in, line, client->in_len);
 	if (client->in_len == MAX_LINE && !memchr(client->in, '\n', MAX_LINE)) {
@@ -2580,7 +2650,7 @@ void control_stop(void)
 		if (client->fd < 0)
 			continue;
 		/* a connection that has become a stream carries no lines */
-		if (!client->closing && !client->feed.header)
+		if (!client->closing && !is_feed(client))
 			write_closing(&client->out, "program ends");
 		client->closing = 1;
 	}
@@ -2591,7 +2661,7 @@ void control_stop(void)
 			client = &clients[i];
 			if (client->fd < 0)
 				continue;
-			if (send_output(client, end) < 0 || client->feed.header)
+			if (send_output(client, end) < 0 || is_feed(client))
 				close_client(client);
 			else
 				fds[n++] = (struct pollfd){ .fd = client->fd, .events = POLLOUT };

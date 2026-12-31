@@ -31,6 +31,7 @@
 #include "../libsettings/settings.h"
 #include "../libcontrol/control.h"
 #include "../libcontrol/json.h"
+#include "microphone.h"
 #include "phone.h"
 
 #define UNUSED		__attribute__((unused))
@@ -44,6 +45,8 @@
 #define LATE_MAX	0.2	/* packets that are later than this are left out (s) */
 #define GAP_MAX		RATE	/* a longer gap between two received packets is a new start (samples) */
 #define TONE_END	2.0	/* a tone after the disconnect is over when no packet has come for this time (s) */
+
+enum { STREAM_RECEIVED, STREAM_MICROPHONE, STREAMS };
 
 enum call_state {
 	STATE_SETUP,
@@ -69,7 +72,8 @@ typedef struct call {
 	int			packet;		/* one has come since the last poll */
 	double			quiet_since;	/* of a tone after the disconnect, 0: not looked at yet */
 	control_component_t	c;
-	control_stream_t	streams[2];
+	control_stream_t	streams[STREAMS + 1];
+	microphone_t		microphone;
 	char			path[PATH_SIZE];
 } call_t;
 
@@ -155,7 +159,7 @@ static void stream_samples(control_stream_t *stream, const int16_t *spl, int num
 static void receive_audio(struct osmo_cc_session_codec *codec, uint8_t UNUSED marker, uint16_t UNUSED sequence, uint32_t timestamp, uint32_t ssrc, uint8_t *payload, int payload_len)
 {
 	call_t *call = codec->media->session->priv;
-	control_stream_t *stream = &call->streams[0];
+	control_stream_t *stream = &call->streams[STREAM_RECEIVED];
 	uint8_t *data = NULL;
 	int len = 0;
 	int32_t gap;
@@ -186,12 +190,31 @@ static void receive_audio(struct osmo_cc_session_codec *codec, uint8_t UNUSED ma
 	call->next_timestamp = timestamp + len;
 }
 
-static void send_silence(call_t *call)
+static void take_microphone(call_t *call)
 {
+	control_stream_t *stream = &call->streams[STREAM_MICROPHONE];
+	float samples[MICROPHONE_MAX];
+	uint64_t lost = 0;
+	int num;
+
+	if (!stream->holders)
+		return;
+	num = (int)control_stream_read(stream, samples, MICROPHONE_MAX, &lost);
+	/* nobody hears it before the answer and after the end */
+	if (call->state == STATE_ACTIVE)
+		microphone_take(&call->microphone, samples, num, lost);
+}
+
+/* The microphone, silence without one */
+static void send_packet(call_t *call)
+{
+	const int held = call->streams[STREAM_MICROPHONE].holders > 0;
 	int16_t spl[FRAME] = { 0 };
 	uint8_t *payload = NULL;
 	int len = 0;
 
+	if (held || call->microphone.len || call->microphone.begun)
+		microphone_give(&call->microphone, spl, FRAME, held);
 	call->codec->encoder((uint8_t *)spl, sizeof(spl), &payload, &len, call);
 	if (!payload)
 		return;
@@ -206,7 +229,7 @@ static void send_sound(call_t *call, double now)
 	if (call->send_at == 0.0 || now - call->send_at > LATE_MAX)
 		call->send_at = now;
 	for (; now >= call->send_at; call->send_at += FRAME_SECONDS)
-		send_silence(call);
+		send_packet(call);
 }
 
 /*
@@ -268,6 +291,7 @@ typedef struct call_status {
 	int	state, from_phone;
 	char	caller[NUMBER_SIZE], called[NUMBER_SIZE];
 	double	started_at, answered_at;
+	unsigned long microphone_dropped, microphone_filled;
 } call_status_t;
 
 static const control_field_t call_fields[] = {
@@ -279,6 +303,8 @@ static const control_field_t call_fields[] = {
 	FIELD(call_status_t, called, CONTROL_STRING, NULL, "number"),
 	FIELD(call_status_t, started_at, CONTROL_TIME, NULL, "when it was set up"),
 	FIELD(call_status_t, answered_at, CONTROL_TIME, NULL, "when it was answered, unknown: not yet"),
+	FIELD(call_status_t, microphone_dropped, CONTROL_ULONG, "samples", "left out, more came than the phone takes"),
+	FIELD(call_status_t, microphone_filled, CONTROL_ULONG, "samples", "of silence sent, nothing had come in time"),
 	{ .name = NULL }
 };
 
@@ -293,6 +319,8 @@ static void call_get_status(void *obj, void *status)
 	memcpy(info->called, call->called, sizeof(info->called));
 	info->started_at = call->started_at;
 	info->answered_at = call->answered_at;
+	info->microphone_dropped = call->microphone.dropped;
+	info->microphone_filled = call->microphone.filled;
 }
 
 static void set_state(call_t *call, enum call_state state)
@@ -405,7 +433,8 @@ static void call_offer(call_t *call)
 	else
 		counters.to_phones++;
 	snprintf(call->path, sizeof(call->path), "phone/calls/%d", call->number);
-	call->streams[0] = (control_stream_t){ .name = "received", .help = "what the other side says, 1 is full scale", .channels = 1, .rate = RATE };
+	call->streams[STREAM_RECEIVED] = (control_stream_t){ .name = "received", .help = "what the other side says, 1 is full scale", .channels = 1, .rate = RATE };
+	call->streams[STREAM_MICROPHONE] = (control_stream_t){ .name = "microphone", .help = "what the phone hears, 1 is full scale; silence without it", .channels = 1, .rate = RATE, .to_program = 1 };
 	call->c = (control_component_t){
 		.path = call->path, .help = "a call", .kind = "call", .obj = call,
 		.status = call_fields, .status_size = sizeof(call_status_t), .get_status = call_get_status, .actions = call_actions,
@@ -646,6 +675,7 @@ int phone_poll(double now)
 		call = &calls[i];
 		if (!call->number)
 			continue;
+		take_microphone(call);
 		if (call->state == STATE_ACTIVE)
 			send_sound(call, now);
 		else if (call->state == STATE_DISCONNECT)

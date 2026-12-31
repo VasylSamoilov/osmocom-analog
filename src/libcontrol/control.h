@@ -73,14 +73,16 @@ typedef struct control_event {
 	const control_field_t	*fields;	/* what is told with it, NULL: nothing */
 } control_event_t;
 
-/* Samples that a client reads from shared memory (stream.h), over TCP from a connection of its own. A struct for each stream,
- * with holders and ring empty at the start. */
+/* Samples that a client reads from shared memory (stream.h), over TCP from a connection of its own; or that one client
+ * writes there for the program. A struct for each stream, with holders, ring and input empty at the start. */
 typedef struct control_stream {
 	const char		*name, *help, *unit;
 	int			channels, rate;
+	int			to_program;	/* a client writes it, control_stream_read() gives the samples; 1 is full scale */
 	double			scale;		/* of the samples given to control_stream_samples() to the unit, 0: 1 */
-	int			holders;	/* clients that read it; 0: nothing has to be done for it */
+	int			holders;	/* clients that read or write it; 0: nothing has to be done for it */
 	stream_writer_t		ring;
+	stream_input_t		input;		/* to_program */
 } control_stream_t;
 
 /* The command line option with the same value as a setting: it is written into the config file */
@@ -154,6 +156,9 @@ void control_event(const control_component_t *component, const char *name, const
 void control_stream_samples(control_stream_t *stream, double *const *samples, int num);
 /* the same with whole frames, in the unit already */
 void control_stream_frames(control_stream_t *stream, const float *frames, int num);
+/* What the client has written to a stream to the program since the last call: the newest frames, max at most, with values
+ * of -1..1. Those that were left out are added to lost. 0 without a holder. */
+size_t control_stream_read(control_stream_t *stream, float *frames, size_t max, uint64_t *lost);
 
 /* The settings that are not as they were at control_start(), or when the component was added later,
  * or at control_setting_saved(): calls give() for each and returns their number; cfg has the

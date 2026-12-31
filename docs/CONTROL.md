@@ -21,6 +21,7 @@ with `--sdr-iq-status on`.
     osmo-ctl nmt history nmt/sms           what has happened there, the last 100 of each kind
     osmo-ctl nmt do sdr/bias.calibrate     an action
     osmo-ctl nmt stream nmt/ch0.wave 10 >f the samples of 10 s, float
+    osmo-ctl osmo-phone send phone/calls/1.microphone f    such samples to the program
 
 `--json` before the program's name prints the answers as they were sent. The exit status is 0 when
 it was done, 1 when the program refused, 2 without a connection or with a wrong command line.
@@ -173,8 +174,9 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `<network>/calls/echo`, `<network>/calls/<n>/echo` | AMPS, TACS, JTACS and NMT: the echo suppressor: settings for calls to come, and of one call while it goes on: `on`, `threshold`, `attenuation`, `hangover`, `double_talk`, `auto_delay`, `delay`; with a call the levels of both sides, gain, the delay measured, how much was suppressed |
 | `phone.call` | `osmo-phone`: dial `to`, with `from` as the caller if it is given; the result `call` is its number in the list. Refused with `EBUSY` when there are 8 calls |
 | `phone/calls` | `osmo-phone`: calls at present, from and to phones and answered since the start, cause of the last end; event `ended` with numbers, `started_at`, `answered_at`, `duration` and cause, as with a network |
-| `phone/calls/<n>` | `osmo-phone`: a call: state (`setup`, `alerting`, `active`, `disconnect`), direction, `caller`, `called`, `started_at`, `answered_at` (not known: not yet); `answer` for a call that rings here, `release` with `cause` (16 without it) ends or refuses it |
+| `phone/calls/<n>` | `osmo-phone`: a call: state (`setup`, `alerting`, `active`, `disconnect`), direction, `caller`, `called`, `started_at`, `answered_at` (not known: not yet), `microphone_dropped` and `microphone_filled` (samples, see below); `answer` for a call that rings here, `release` with `cause` (16 without it) ends or refuses it |
 | `phone/calls/<n>.received` | a stream of `osmo-phone`: what the other side says, and the tones of the network, 8000 per second, 1 is full scale |
+| `phone/calls/<n>.microphone` | a stream to `osmo-phone`: what the other side hears, 8000 per second, 1 is full scale; one client at a time |
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
 | `<pager>.received` | the same programs: an event for each message the receiver decodes, with the pager (`to`), type, text, `whole` or only a `part`, codewords corrected and lost, details as in the log |
 | `sdr/rx/ch<n>/rds.received` | an event for each RDS paging message a station's receiver gets, with the pager (`to`), the text in UTF-8 |
@@ -267,6 +269,7 @@ it dials phones and answers their calls over its control socket.
     osmo-ctl osmo-phone do phone/calls/1.answer
     osmo-ctl osmo-phone do phone/calls/1.release cause=17
     osmo-ctl osmo-phone stream phone/calls/1.received 10 >sound.f32
+    osmo-ctl osmo-phone send phone/calls/1.microphone sound.f32
 
 The network must offer its calls on Osmo-CC: `--headless` or `-o`. A program takes the first free port from
 4200 on, and looks for the other one at 4201 if it has 4200 itself, else at 4200. So when a network and
@@ -290,10 +293,16 @@ Without a network behind the socket a call ends at once with cause 41.
 - `disconnect`: the other side has ended the call and a tone or an announcement can still be heard. The
   call ends when no packet of sound has come for 2 s, or with `release`. Its cause is that of the disconnect.
 - A call from a phone rings until it is answered, refused or given up; nothing answers it by itself.
-- There are 8 calls at most, as many as a client can hold streams. A further call from a phone is refused
+- There are 8 calls at most. A client can hold 8 streams, so both directions of 4 calls. A further call from a phone is refused
   with cause 17 (busy).
-- The other side gets silence: sound from a client cannot be sent yet.
-- The stream has the time of the sender: silence stands for packets that were lost. PCMA, PCMU and L16 are
+- The other side gets silence as long as no client sends to `microphone`. What comes before the answer is not
+  sent later.
+- `osmo-phone` sends a packet of 20 ms by its own clock and keeps some samples of the client in between. The sound
+  begins when 60 ms are there: two parts of 20 ms from the client and one packet. With more than 120 ms the oldest
+  samples go until 60 ms are left; `microphone_dropped` counts them. When nothing is left, silence is sent until
+  60 ms are there again; `microphone_filled` counts it, also at the end of a sound while the client keeps the
+  stream. A client whose clock is 1 percent fast or slow has 80 samples dropped or filled in a second.
+- `received` has the time of the sender: silence stands for packets that were lost. PCMA, PCMU and L16 are
   understood.
 
 ## Keeping changes
@@ -438,6 +447,9 @@ event that comes both ways has the same number.
 
 ### Streams
 
+A stream goes from the program to its clients, or from one client to the program. The second kind has
+`"direction":"to_program"` in `list` and in the answer to `stream`, and is described at the end of this section.
+
 Samples do not go through the socket: a program writes them into shared memory, and any number of
 clients read it there. `list` shows the `streams` of a component with channels, rate and unit. The
 answer to `stream` carries a file descriptor (`SCM_RIGHTS`) with its first byte, so a client that
@@ -462,6 +474,21 @@ and the bytes that follow (32 bits); then come the frames. All have the byte ord
 runs on, little endian on PCs and the Raspberry Pi. A client that is too slow finds a number
 that is higher than expected, the frames between are lost. The program closes the connection when the
 component is gone. Each stream counts as one of the 16 clients.
+
+A stream to the program is asked for with `stream` as well, and it ends in the same ways. Only one client can hold it,
+any further request is refused with `EBUSY`. The samples are float, 1 is full scale; the program limits them to
+-1..1 and takes a value that is no number, or infinite, as 0.
+
+- The descriptor can be written here: the client maps the memory and writes the ring and the two counts, as the
+  program does for its own streams; `stream_writer_attach()` and `stream_write()` do it. The size of the memory
+  cannot be changed. The program reads only the counts and the frames, never the size or the format.
+- Over TCP the client sends chunks after the answer: the head of 16 bytes in the byte order of the program's
+  computer, then the frames; `stream_chunk_make()` writes one. A chunk has 65536 bytes at most with its head. The number
+  of the first frame is not used. A chunk without frames, a longer one, or one whose bytes are not those of its frames
+  closes the connection.
+- The client sends at the rate of the stream. The memory holds one second, how much of it is used is up to the
+  program. What the program has not read when the client gives the stream back is lost, so a client
+  waits 50 ms after its last samples.
 
 Limits: 16 clients, 65536 bytes in a request, 30 s until the first request. A client that leaves more than 4 MB of answers unread
 is disconnected with `closing`. `protocol` in `hello` is counted up when something is removed or changes its

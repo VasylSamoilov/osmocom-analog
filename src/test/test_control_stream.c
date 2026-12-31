@@ -8,11 +8,16 @@
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
+#include <math.h>
+#include <signal.h>
+#include <time.h>
 #include <unistd.h>
+#include <sys/wait.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <netinet/in.h>
+#include <netinet/tcp.h>
 #include <arpa/inet.h>
 #include "../liblogging/logging.h"
 #include "../libcontrol/control.h"
@@ -36,6 +41,7 @@ static void check(int ok, const char *what)
 static control_stream_t streams[] = {
 	{ .name = "audio", .help = "received", .unit = "Hz", .channels = 1, .rate = RATE },
 	{ .name = "iq", .channels = 2, .rate = 2 * RATE },
+	{ .name = "microphone", .channels = 1, .rate = RATE, .to_program = 1 },
 	{ .name = NULL }
 };
 
@@ -235,6 +241,249 @@ static void test_backlog(void)
 	check(!streams[0].holders && !streams[1].holders, "gone while holding both");
 }
 
+/*
+ * A stream to the program
+ */
+
+#define GUARD	12345.0F
+
+/* What the program gets of the microphone, max at most; -1: more than that, or a value that is none */
+static long get_frames(float *frames, size_t max, uint64_t *lost)
+{
+	size_t n, i;
+
+	frames[max] = GUARD;
+	n = control_stream_read(&streams[2], frames, max, lost);
+	if (n > max || frames[max] != GUARD)
+		return -1;
+	for (i = 0; i < n; i++) {
+		if (!(frames[i] >= -1.0F && frames[i] <= 1.0F))
+			return -1;
+	}
+	return (long)n;
+}
+
+/* A value of 0..1 for each frame number, exact as a float */
+static float value_of(uint64_t number)
+{
+	return (float)(number % 4096) / 4096.0F;
+}
+
+static void put_values(stream_writer_t *w, int num)
+{
+	float frames[4096];
+	int i;
+
+	for (i = 0; i < num; i++)
+		frames[i] = value_of(w->count + (uint64_t)i);
+	stream_write(w, frames, (size_t)num);
+}
+
+static int hold_microphone(int client, stream_writer_t *w)
+{
+	size_t with;
+	int fd, rate = 0, rc;
+
+	request(client, "stream", "rx.microphone");
+	receive(client, &fd, &with);
+	rc = (fd >= 0) ? stream_writer_attach(w, fd, &rate) : -1;
+	if (fd >= 0)
+		close(fd);
+	return (rc == 0 && rate == RATE) ? 0 : -1;
+}
+
+/* Numbers that come one after the other, from first on */
+static int in_order(const float *frames, long n, uint64_t first)
+{
+	long i;
+
+	for (i = 0; i < n && frames[i] == value_of(first + (uint64_t)i); i++)
+		;
+	return i == n;
+}
+
+static void test_input(void)
+{
+	static float frames[8001];
+	int before = descriptors(), a = connect_client(), b = connect_client(), fd, i, good = 1;
+	uint64_t lost = 0, next = 0;
+	stream_writer_t w, old;
+	float odd[6] = { NAN, INFINITY, -INFINITY, 1e30F, -1e30F, 0.5F };
+	size_t with;
+	long n;
+
+	request(a, "list", "rx");
+	receive(a, &fd, &with);
+	check(strstr(got, "{\"name\":\"microphone\",\"channels\":1,\"rate\":8000,\"direction\":\"to_program\"}") && strstr(got, "\"rate\":16000}"), "the list tells the direction, only of this one");
+	check(get_frames(frames, 8000, &lost) == 0 && !streams[2].input.header, "nothing is made while nobody sends");
+
+	request(a, "stream", "rx.microphone");
+	receive(a, &fd, &with);
+	check(strstr(got, "\"frames\":8000,\"direction\":\"to_program\"}") && fd >= 0, "the answer with a descriptor");
+	check(ftruncate(fd, 4096) < 0 && ftruncate(fd, 1 << 20) < 0 && fcntl(fd, F_ADD_SEALS, F_SEAL_WRITE) < 0, "the client cannot change the size of the memory, nor seal it");
+	check(stream_writer_attach(&w, fd, &i) == 0 && i == RATE && w.channels == 1, "it can write");
+	close(fd);
+	for (i = 0; i < 100; i++) {
+		put_values(&w, 77 + i);
+		n = get_frames(frames, 8000, &lost);
+		good &= n == 77 + i && in_order(frames, n, next);
+		next += (uint64_t)n;
+	}
+	check(good && !lost && next > 12000, "all samples arrive as they were sent, over the end of the ring");
+
+	request(b, "stream", "rx.microphone");
+	receive(b, &fd, &with);
+	check(strstr(got, "EBUSY") && fd < 0 && streams[2].holders == 1, "a second client is refused");
+	request(a, "stream", "rx.microphone");
+	receive(a, &fd, &with);
+	check(strstr(got, "EBUSY") && fd < 0 && streams[2].holders == 1, "and a second request of the first one");
+
+	stream_write(&w, odd, 6);
+	n = get_frames(frames, 8000, &lost);
+	check(n == 6 && frames[0] == 0.0F && frames[1] == 0.0F && frames[2] == 0.0F && frames[3] == 1.0F && frames[4] == -1.0F && frames[5] == 0.5F,
+	      "what is no number is 0, the rest is limited");
+	for (i = 0; i < 5; i++)
+		put_values(&w, 4000);
+	lost = 0;
+	n = get_frames(frames, 960, &lost);
+	check(n == 960 && lost == 20000 - 960 && in_order(frames, n, w.count - 960), "too much at once: the newest, the others are counted");
+	check(get_frames(frames, 960, &lost) == 0, "and nothing is left behind");
+
+	old = w;
+	request(a, "unstream", "rx.microphone");
+	receive(a, &fd, &with);
+	check(strstr(got, "\"ok\":true") && !streams[2].holders && !streams[2].input.header, "given back");
+	check(hold_microphone(b, &w) == 0, "now the second client can have it");
+	put_values(&old, 100);
+	check(get_frames(frames, 960, &lost) == 0, "the first one can no longer send");
+	stream_writer_close(&old);
+	put_values(&w, 100);
+	close(b);
+	check(get_frames(frames, 960, &lost) == 100, "the last samples of a client that goes");
+	poll_program(2);
+	check(!streams[2].holders && !streams[2].input.header, "gone: released");
+	stream_writer_close(&w);
+
+	check(hold_microphone(a, &w) == 0, "held again");
+	control_remove(&receiver);
+	receive(a, &fd, &with);
+	check(strstr(got, "\"event\":\"stream_ended\",\"addr\":\"rx.microphone\"") && !streams[2].holders, "the component goes: the client is told");
+	control_add(&receiver);
+	put_values(&w, 100);
+	check(get_frames(frames, 960, &lost) == 0, "and its samples go nowhere");
+	stream_writer_close(&w);
+	close(a);
+	poll_program(2);
+	check(descriptors() == before, "no descriptor is left");
+}
+
+static double cpu_time(void)
+{
+	struct timespec t;
+
+	clock_gettime(CLOCK_THREAD_CPUTIME_ID, &t);
+	return (double)t.tv_sec + (double)t.tv_nsec / 1e9;
+}
+
+/* Another process that holds the microphone: it writes without a pause, with spoil it also overwrites the header */
+static pid_t start_client(int spoil)
+{
+	static const uint64_t values[] = { 0, 1, 1000, 8000, 8001, 1ULL << 31, 1ULL << 32, 1ULL << 62, 1ULL << 63, ~0ULL };
+	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = SOCKET };
+	char text[1000], control[CMSG_SPACE(sizeof(int))];
+	struct iovec part = { text, sizeof(text) };
+	struct msghdr m = { .msg_iov = &part, .msg_iovlen = 1, .msg_control = control, .msg_controllen = sizeof(control) };
+	pid_t pid = fork();
+	stream_writer_t w;
+	uint64_t *header;
+	int client, fd, rate, i;
+
+	if (pid)
+		return pid;
+	alarm(30);
+	client = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (connect(client, (struct sockaddr *)&a, sizeof(a)) < 0)
+		_exit(1);
+	request(client, "stream", "rx.microphone");
+	if (recvmsg(client, &m, 0) <= 0 || !CMSG_FIRSTHDR(&m))
+		_exit(1);
+	memcpy(&fd, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof(int));
+	if (stream_writer_attach(&w, fd, &rate) < 0)
+		_exit(1);
+	header = (uint64_t *)w.header;
+	for (;;) {
+		put_values(&w, 160);
+		for (i = 0; spoil && i < 10; i++)
+			header[random() % (long)(sizeof(stream_header_t) / sizeof(uint64_t))] = (random() & 1) ? values[random() % 10] : w.count + (uint64_t)(random() % 20000) - 10000;
+	}
+}
+
+/* Read from such a client for a second, then it is killed */
+static void test_other_process(int spoil)
+{
+	static float frames[961];
+	pid_t pid = start_client(spoil);
+	long reads = 0, bad = 0, all = 0, wrong = 0, n, i;
+	double begin, took, whole = 0.0, longest = 0.0, end = control_time() + 1.0;
+	uint64_t lost = 0;
+
+	while (control_time() < end) {
+		poll_program(1);
+		begin = cpu_time();
+		n = get_frames(frames, 960, &lost);
+		took = cpu_time() - begin;
+		longest = (took > longest) ? took : longest;
+		whole += took;
+		reads++;
+		if (n < 0) {
+			bad++;
+			continue;
+		}
+		all += n;
+		for (i = 1; i < n; i++)
+			wrong += frames[i] != value_of((uint64_t)(frames[i - 1] * 4096.0F) + 1);
+	}
+	kill(pid, SIGKILL);
+	waitpid(pid, NULL, 0);
+	printf("      %ld reads, %ld frames, %ld not in order, a read takes %.1f us, the longest %.0f us\n", reads, all, wrong, whole / (double)reads * 1e6, longest * 1e6);
+	check(!bad && all > 960 && (spoil || !wrong), spoil ? "a header that is overwritten at any time: never more than asked for, all values valid" : "a client that writes without a pause: all in order");
+	poll_program(3);
+	check(!streams[2].holders && !streams[2].input.header, "it dies while it writes: released");
+}
+
+/* Each field of the header with each value, one after the other */
+static void test_header(void)
+{
+	static const uint64_t values[] = { 0, 1, 7999, 8000, 8001, 1ULL << 31, 1ULL << 32, 1ULL << 40, 1ULL << 63, ~0ULL };
+	static float frames[961];
+	int client = connect_client(), field, i, good = 1;
+	stream_header_t kept;
+	uint64_t lost = 0;
+	stream_writer_t w;
+
+	if (hold_microphone(client, &w) < 0) {
+		check(0, "held");
+		return;
+	}
+	for (field = 0; field < (int)(sizeof(kept) / sizeof(uint64_t)); field++) {
+		for (i = 0; i < 20; i++) {
+			put_values(&w, 100);
+			memcpy(&kept, w.header, sizeof(kept));
+			/* the value itself, then so far behind the right one */
+			((uint64_t *)w.header)[field] = (i < 10) ? values[i] : ((uint64_t *)&kept)[field] - values[i - 10];
+			good &= get_frames(frames, 960, &lost) >= 0 && get_frames(frames, 960, &lost) >= 0;
+			memcpy(w.header, &kept, sizeof(kept));
+			get_frames(frames, 960, &lost);
+			put_values(&w, 100);
+			good &= get_frames(frames, 960, &lost) == 100 && in_order(frames, 100, w.count - 100);
+		}
+	}
+	check(good, "size, begun, written and the others with 20 values each: nothing invalid, afterwards all is right again");
+	stream_writer_close(&w);
+	close(client);
+	poll_program(2);
+}
+
 /* what a page in a browser sends, with a request as its body */
 #define HTTP_POST "POST / HTTP/1.1\r\nHost: 127.0.0.1:47113\r\nContent-Type: text/plain\r\nContent-Length: 15\r\n\r\n{\"op\":\"hello\"}\n"
 
@@ -360,6 +609,166 @@ static long read_chunks(size_t at, size_t len, uint64_t *first, uint64_t *gaps)
 	return all;
 }
 
+/* A connection that has become the microphone, its answer is taken; -1: refused */
+static int tcp_microphone(void)
+{
+	int client = connect_tcp(), fd, on = 1;
+	size_t with;
+
+	setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+	request(client, "stream", "rx.microphone");
+	usleep(5000);
+	receive(client, &fd, &with);
+	if (strstr(got, "\"direction\":\"to_program\"") && fd < 0)
+		return client;
+	close(client);
+	return -1;
+}
+
+static int send_all(int client, const void *data, size_t len)
+{
+	return send(client, data, len, MSG_NOSIGNAL) == (ssize_t)len;
+}
+
+/* The program has closed the connection and released the microphone */
+static int is_closed(int client)
+{
+	size_t len = 0;
+	int closed = take(client, &len);
+
+	close(client);
+	return closed && !streams[2].holders && !streams[2].input.header;
+}
+
+static const struct {
+	stream_chunk_t	head;
+	const char	*what;
+} wrong_chunks[] = {
+	{ { 0, 0, 0 }, "a chunk without frames: closed" },
+	{ { 0, 0xffffffff, 0xffffffff }, "the largest numbers: closed" },
+	{ { 0, 0x40000000, 0 }, "frames whose bytes do not fit into 32 bits: closed" },
+	{ { 0, 0x40000001, 4 }, "the same with the bytes of one frame: closed" },
+	{ { 0, (STREAM_CHUNK_MAX - sizeof(stream_chunk_t)) / 4 + 1, STREAM_CHUNK_MAX - sizeof(stream_chunk_t) + 4 }, "one frame too long: closed" },
+	{ { 0, 2, 7 }, "not a multiple of a frame: closed" },
+	{ { 0, 3, 8 }, "frames and bytes that do not agree: closed" },
+};
+
+static void test_wrong_chunks(void)
+{
+	static float frames[961];
+	char chunk[1000];
+	uint64_t lost = 0;
+	int client, i, good;
+
+	for (i = 0; i < (int)(sizeof(wrong_chunks) / sizeof(wrong_chunks[0])); i++) {
+		client = tcp_microphone();
+		memset(chunk, 0, sizeof(chunk));
+		memcpy(chunk, &wrong_chunks[i].head, sizeof(stream_chunk_t));
+		good = send_all(client, chunk, sizeof(chunk));
+		check(good && is_closed(client), wrong_chunks[i].what);
+	}
+	client = tcp_microphone();
+	stream_chunk_make(chunk, 0, frames, 200, 1);
+	good = send_all(client, chunk, 400);
+	usleep(2000);
+	poll_program(2);
+	check(good && get_frames(frames, 960, &lost) == 0 && streams[2].holders == 1, "half a chunk: the rest is waited for");
+	close(client);
+	usleep(2000);
+	poll_program(3);
+	check(!streams[2].holders && !streams[2].input.header, "it goes in the middle of a chunk: released");
+}
+
+/* The shortest chunks without a pause */
+static void test_flood(int client)
+{
+	static float frames[16385];
+	static char flood[1 << 20];
+	const size_t len = sizeof(flood) - sizeof(flood) % 20;
+	double begin, took, longest = 0.0;
+	uint64_t lost = 0;
+	long n, most = 0, all = 0;
+	ssize_t sent;
+	size_t at;
+	int i;
+
+	for (at = 0; at < len; at += 20)
+		stream_chunk_make(flood + at, 0, frames, 1, 1);
+	for (i = 0, at = 0; i < 1000 && all < (long)len / 20; i++) {
+		sent = (at < len) ? send(client, flood + at, len - at, MSG_NOSIGNAL) : 0;
+		at += (sent > 0) ? (size_t)sent : 0;
+		begin = cpu_time();
+		poll_program(1);
+		took = cpu_time() - begin;
+		longest = (took > longest) ? took : longest;
+		n = get_frames(frames, 16384, &lost);
+		most = (n > most) ? n : most;
+		all += n;
+	}
+	printf("      %ld chunks of one frame in %d passes, at most %ld in one, the longest %.0f us\n", all, i, most, longest * 1e6);
+	check(all == (long)len / 20 && !lost && most <= 65536 / 20 + 1, "a client without a pause: a pass takes 64 KB at most");
+	close(client);
+	usleep(2000);
+	poll_program(25);
+	check(!streams[2].holders && !streams[2].input.header, "gone: released");
+}
+
+static void test_tcp_input(void)
+{
+	static float frames[16385], values[16384];
+	static char chunk[STREAM_CHUNK_MAX];
+	const int sizes[] = { 1, 80, 2048, (STREAM_CHUNK_MAX - sizeof(stream_chunk_t)) / sizeof(float) };
+	const float odd[4] = { NAN, INFINITY, 1e30F, -1e30F };
+	uint64_t lost = 0, number = 0;
+	int client, second, i, k, good = 1;
+	size_t len, at, part;
+	long n;
+
+	client = tcp_microphone();
+	check(client >= 0 && streams[2].holders == 1, "a microphone over TCP: the answer, no descriptor");
+	second = connect_tcp();
+	request(second, "stream", "rx.microphone");
+	usleep(5000);
+	receive(second, &i, &len);
+	check(strstr(got, "EBUSY") && streams[2].holders == 1, "a second client is refused");
+	close(second);
+	for (i = 0; i < 4; i++) {
+		for (k = 0; k < sizes[i]; k++)
+			values[k] = value_of(number + (uint64_t)k);
+		len = stream_chunk_make(chunk, number, values, (size_t)sizes[i], 1);
+		/* in pieces that end anywhere */
+		for (at = 0; at < len; at += part) {
+			part = (len - at < 6001) ? len - at : 6001;
+			good &= send_all(client, chunk + at, part);
+			usleep(500);
+			poll_program(1);
+		}
+		poll_program(2);
+		n = get_frames(frames, 16384, &lost);
+		good &= n == ((sizes[i] < 8000) ? sizes[i] : 8000) && in_order(frames, n, number + (uint64_t)(sizes[i] - n));
+		number += (uint64_t)sizes[i];
+	}
+	check(good && lost == (uint64_t)sizes[3] - 8000, "chunks of 1 to 16380 frames in pieces: exact samples, the ring keeps the newest second");
+	len = stream_chunk_make(chunk, 0, odd, 4, 1);
+	good = send_all(client, chunk, len);
+	usleep(2000);
+	poll_program(1);
+	check(good && get_frames(frames, 960, &lost) == 4 && frames[0] == 0.0F && frames[1] == 0.0F && frames[2] == 1.0F && frames[3] == -1.0F, "what is no number is 0, the rest is limited");
+	test_flood(client);
+	test_wrong_chunks();
+
+	client = tcp_microphone();
+	control_remove(&receiver);
+	check(client >= 0 && is_closed(client), "the component goes: closed");
+	control_add(&receiver);
+	client = tcp_microphone();
+	check(client >= 0 && streams[2].holders == 1, "and it can be held again");
+	control_stop();
+	check(!streams[2].holders && !streams[2].input.header, "the end of the program: released");
+	close(client);
+	check(control_start("test", "1", "tcp:127.0.0.1:47113") == 0, "started again");
+}
+
 static void test_tcp(void)
 {
 	char dir[] = "control-stream-test-XXXXXX", cwd[200], full[256], file[400], sub[300], again[CONTROL_SECRET_LEN + 1] = "";
@@ -483,6 +892,7 @@ static void test_tcp(void)
 	usleep(20000);
 	poll_program(3);
 	check(!streams[1].holders && !streams[1].ring.header, "a client that goes");
+	test_tcp_input();
 	unlink(file);
 	rmdir(sub);
 	rmdir(full);
@@ -500,6 +910,10 @@ int main(void)
 	test_one();
 	test_two();
 	test_backlog();
+	test_input();
+	test_header();
+	test_other_process(0);
+	test_other_process(1);
 	close(connect_client());
 	test_tcp();
 	control_stop();

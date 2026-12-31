@@ -45,7 +45,8 @@ static void print_help(const char *arg0)
 	printf("  osmo-ctl osmo-phone do phone.call to=5550101 from=100\n");
 	printf("  osmo-ctl osmo-phone do phone/calls/1.answer\n");
 	printf("  osmo-ctl osmo-phone do phone/calls/1.release cause=17\n");
-	printf("  osmo-ctl osmo-phone stream phone/calls/1.received 10 >sound.f32\n\n");
+	printf("  osmo-ctl osmo-phone stream phone/calls/1.received 10 >sound.f32\n");
+	printf("  osmo-ctl osmo-phone send phone/calls/1.microphone sound.f32\n\n");
 	printf("The network runs with --headless (or -o). When it and osmo-phone are the only\n");
 	printf("Osmo-CC programs of the computer, they find each other without options, in any\n");
 	printf("order: the first takes port 4200, the second 4201. With more programs both get\n");
