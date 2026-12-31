@@ -1,12 +1,12 @@
 """iMessenger's mail exchange (docs/mobitex/10-ctp.md section 9): each request carries the Palm's outgoing
 mails and asks for what waits; nothing is lost with a lost reply (9.3)."""
-import datetime
+import functools
 import logging
 import os
-import time
 from typing import NamedTuple
 
 import ctp
+import mailfile
 import mailstore
 import mailtext
 import settings
@@ -15,6 +15,8 @@ REPLY_MAILS_MAX = 50          # new mails in one reply
 REPLY_TEXT_MAX = 5000         # bytes of mail text in one reply
 ERR_UNKNOWN_RECIPIENT = 0x02260309     # docs/mobitex/13-errors.md 3.4 variant: the mail stays in the Outbox
 ERR_TOO_BIG = 0x02280808               # 13-errors.md 3.5: "Request too big"
+REFUSED_RECIPIENT, REFUSED_SIZE = 'recipient', 'size'
+REFUSAL_CODES = {REFUSED_RECIPIENT: ERR_UNKNOWN_RECIPIENT, REFUSED_SIZE: ERR_TOO_BIG}
 ERR_MESSAGE_UNAVAILABLE = 0x01F40006   # class 6: "Message Unavailable" (13-errors.md)
 ERR_AUTHENTICATION = 0x02260503        # 13-errors.md 3.4
 GET_NEXT, GET_REST = 0, 1     # GetMore.choice; any other value: that many characters
@@ -29,6 +31,7 @@ class Outgoing(NamedTuple):
     """A mail to the Palm, as it goes into a reply"""
     data: bytes
     record: ctp.NewMail
+    fields: list
 
 
 def _confirmed(state, msgid_word, msgid_long):
@@ -44,63 +47,51 @@ def _confirmed(state, msgid_word, msgid_long):
     return resend
 
 
-def store_for_user(man, number, values, recipients):
-    """A mail to one of our users: into that Palm's inbox"""
-    for recipient in recipients:
-        target = mailstore.local_man(recipient)
-        if target is None:
-            continue
-        name = time.strftime('%Y%m%d-%H%M%S') + '-from-%06X-%d.txt' % (man, number)
-        account = mailstore.account_of(man)
-        sender = account['user'] if account else '%06X' % man
-        with open(os.path.join(mailstore.inbox(target), name), 'w') as mail:
-            mail.write('From: %s@%s\nSubject: %s\n\n%s\n' % (sender, settings.DOMAIN, values.get('s', ''),
-                                                            values.get('b', '')))
-        log.info('  mail to our user %s: into the inbox of MAN %06X', recipient.strip(), target)
-
-
-def store_sent(man, number, fields):
-    values = dict(fields)
-    name = time.strftime('%Y%m%d-%H%M%S') + '-%06X-%d.txt' % (man, number)
-    with open(os.path.join(mailstore.directory('sent'), name), 'w') as mail:
-        mail.write('From: %06X@%s\nTo: %s\nSubject: %s\n\n%s\n' % (
-            man, settings.DOMAIN, values.get('t', '').replace('\n', ', '), values.get('s', ''),
-            values.get('b', '')))
-    log.info('  mail from the Palm stored: %s  %s', name, fields)
-
-
-def _refusal(values):
-    """The error code for an outgoing mail that is refused, else None"""
-    recipients = [x for x in values.get('t', '').replace(',', '\n').split('\n') if x.strip()]
-    unknown = [x for x in recipients if '@' not in x and mailstore.local_man(x) is None]
-    if not recipients or unknown:
-        log.info('  mail from the Palm refused: unknown recipient %r', unknown or recipients)
-        return ERR_UNKNOWN_RECIPIENT
-    if len(values.get('b', '')) > settings.SEND_MAX:
-        log.info('  mail from the Palm refused: %d characters, more than %d', len(values.get('b', '')),
-                 settings.SEND_MAX)
-        return ERR_TOO_BIG
+def refusal(text, recipients):
+    """Why a mail from a Palm is not accepted: REFUSED_RECIPIENT, REFUSED_SIZE, or None. One recipient that
+    cannot be reached refuses the whole mail: it stays on the Palm, and nobody gets it twice when it is sent
+    again."""
+    unknown = [x for x in recipients if mailstore.local_man(x) is None]
+    if unknown or not recipients:
+        log.info('  mail from the Palm refused: unknown recipient %s', ', '.join(unknown) or '(none)')
+        return REFUSED_RECIPIENT
+    if len(text) > settings.SEND_MAX:
+        log.info('  mail from the Palm refused: %d characters, more than %d', len(text), settings.SEND_MAX)
+        return REFUSED_SIZE
     return None
+
+
+def store(man, number, values, recipients):
+    """An accepted mail from a Palm, its text as received: into the inbox of each recipient and into sent/"""
+    subject, text = (mailfile.from_palm(values.get(tag, '')) for tag in 'sb')
+    content = mailfile.compose([('From', '%s@%s' % (mailstore.user_name(man), settings.DOMAIN)),
+                                ('Subject', subject)], text)
+    origin = '%06X-%d' % (man, number)
+    for target, recipient in {mailstore.local_man(x): x for x in recipients}.items():
+        mailstore.put(target, content, 'from-' + origin)
+        log.info('  mail to our user %s: into the inbox of MAN %06X', recipient, target)
+    headers = [('From', '%06X@%s' % (man, settings.DOMAIN)), ('To', ', '.join(recipients)),
+               ('Subject', subject)]
+    name = mailstore.put_sent(mailfile.compose(headers, text), origin)
+    log.info('  mail from the Palm stored: %s%s', name, mailstore.contents(list(values.items())))
 
 
 def _take_sends(man, sends, repeats):
     """The Palm's outgoing mails: stored once each, one ack each in order; (acks, hashes of the accepted)"""
     acks, accepted = [], []
     for number, cml_text in enumerate(sends):
-        fields = mailtext.fields(mailtext.decode(cml_text))
-        values = dict(fields)
+        values = dict(mailtext.fields(mailtext.decode(cml_text)))
         digest = mailstore.mail_hash(cml_text)
         if digest in repeats:
             accepted.append(digest)
             log.info('  mail from the Palm again (our ack was lost): acked, not stored twice')
         else:
-            code = _refusal(values)
-            if code is not None:
-                acks.append(ctp.MailAck(code))
+            recipients = mailstore.recipients(values.get('t', ''))
+            refused = refusal(values.get('b', ''), recipients)
+            if refused:
+                acks.append(ctp.MailAck(REFUSAL_CODES[refused]))
                 continue
-            recipients = [x for x in values.get('t', '').replace(',', '\n').split('\n') if x.strip()]
-            store_for_user(man, number, values, recipients)
-            store_sent(man, number, fields)
+            store(man, number, values, recipients)
             accepted.append(digest)
         acks.append(ctp.MailAck(0))
     return acks, accepted
@@ -111,11 +102,12 @@ def _get_more(man, request):
     server_data = dict(mailtext.fields(mailtext.decode(request.server_data))).get('z', '') \
         if request.server_data else ''
     path = os.path.join(mailstore.delivered(man), os.path.basename(server_data)) if server_data else ''
-    if not server_data or not os.path.isfile(path):
+    fields = mailstore.usable(man, path, mailstore.read_mail) if os.path.isfile(path) else None
+    if fields is None:
         log.info('  Get More for id %d/%d at %d: no such message (server data %r)',
                  request.id_word, request.id_long, request.cursor, server_data)
         return [ctp.MailAck(ERR_MESSAGE_UNAVAILABLE, ctp.ACK_GET_MORE)]
-    body = dict(mailstore.read_mail(path)).get('b', '')
+    body = dict(fields)['b']
     cursor, choice = request.cursor, request.choice
     if choice == GET_NEXT:
         end = cursor + settings.BODY_MAX
@@ -134,21 +126,21 @@ def _get_more(man, request):
             ctp.MailUpdate(request.id_word, request.id_long, following, data)]
 
 
-def _outgoing(message_id, fields, name=None, path=None):
-    """A mail as a reply carries it. A body longer than BODY_MAX goes in parts: the first now, the rest on
-    Get More; the cursor says how much was sent, 'z' (server data, sent back with Get More) names the
-    file. The total is that of every field the Palm gets, the whole body and 'z' included: the Palm
-    counts what it holds against it."""
+def _outgoing(message_id, name, path):
+    """The mail in the file path as a reply carries it. A body longer than BODY_MAX goes in parts: the first
+    now, the rest on Get More; the cursor says how much was sent, 'z' (server data, sent back with Get More)
+    is the file's name in delivered/. The total is that of every field the Palm gets, the whole body and 'z'
+    included: the Palm counts what it holds against it."""
     cursor = 0
-    body = dict(fields).get('b', '')
+    fields = mailstore.read_mail(path)
     total = sum(len(v) for _, v in fields)
-    if name and len(body) > settings.BODY_MAX:
+    if len(dict(fields)['b']) > settings.BODY_MAX:
         fields = [(t, v[:settings.BODY_MAX] if t == 'b' else v) for t, v in fields] + [('z', name)]
         cursor = settings.BODY_MAX
         total += len(name)
     data = mailtext.encode(mailtext.join(fields))
-    date = mailstore.mail_date(path) if path else datetime.datetime.now()
-    return Outgoing(data, ctp.NewMail(message_id, 1, mailstore.palm_seconds(date), total, data, cursor))
+    date = mailstore.palm_seconds(mailstore.mail_date(path))
+    return Outgoing(data, ctp.NewMail(message_id, 1, date, total, data, cursor), fields)
 
 
 def _reply_full(count, size, data):
@@ -157,47 +149,52 @@ def _reply_full(count, size, data):
 
 def _deliver(man, resend):
     """The mails for this reply: those of the last reply again, then new ones from the inbox while they
-    fit; (records, a Pending for each, whether more wait)"""
-    records, sent, size = [], [], 0
-    delivered = mailstore.delivered(man)
+    fit; (records, a Pending for each, those of the last reply that are lost, whether more wait)"""
+    records, sent, lost, size = [], [], [], 0
     for message_id, name in resend:
-        out = _outgoing(message_id, mailstore.read_mail(os.path.join(delivered, name)), name,
-                        os.path.join(delivered, name))
+        path = os.path.join(mailstore.delivered(man), name)
+        out = mailstore.usable(man, path, functools.partial(_outgoing, message_id, name))
+        if out is None:
+            lost.append(message_id)
+            continue
         if _reply_full(len(records), size, out.data):
             break
         records.append(out.record)
         size += len(out.data)
         sent.append(mailstore.Pending(message_id, name))
         log.info('  mail to the Palm again: %s id %d', name, message_id)
-    left = len(resend) - len(sent)
+    left = len(resend) - len(sent) - len(lost)
     inbox = mailstore.inbox(man)
     for name in sorted(os.listdir(inbox)) if not left else []:
-        fields = mailstore.read_mail(os.path.join(inbox, name))
-        if _reply_full(len(records), size, _outgoing(0, fields).data):
-            break
         message_id = mailstore.next_message_id(man)
-        out = _outgoing(message_id, fields, name, os.path.join(inbox, name))
+        path = os.path.join(inbox, name)
+        out = mailstore.usable(man, path, functools.partial(_outgoing, message_id,
+                                                            mailstore.delivered_name(name, message_id)))
+        if out is None:
+            continue
+        if _reply_full(len(records), size, out.data):
+            break
         records.append(out.record)
         size += len(out.data)
-        sent.append(mailstore.Pending(message_id, name))
-        os.replace(os.path.join(inbox, name), os.path.join(delivered, name))
-        log.info('  mail to the Palm: %s id %d  %s', name, message_id, fields)
-    return records, sent, bool(left or os.listdir(inbox))
+        sent.append(mailstore.Pending(message_id, mailstore.deliver(man, name, message_id)))
+        log.info('  mail to the Palm: %s id %d%s', name, message_id, mailstore.contents(out.fields))
+    return records, sent, lost, bool(left or os.listdir(inbox))
 
 
 def answer(man, request):
     """The reply to a mail request: the Palm's mails stored and acked (one ack each, in order), the
     Get More parts, the mails waiting. What a reply carries is pending until the Palm confirms it;
     older unconfirmed mails not sent again this time stay pending too."""
+    mailstore.note_request(man, 'iMessenger')
     state = mailstore.load_state(man)
     complete = (request.msgid_word, request.msgid_long) == COMPLETE
     resend = _confirmed(state, request.msgid_word, request.msgid_long)
     acks, accepted = _take_sends(man, request.sends, set(state.last_sends) if not complete else set())
     for get_more in request.get_more:
         acks += _get_more(man, get_more)
-    new, sent, more = _deliver(man, resend)
+    new, sent, lost, more = _deliver(man, resend)
     sent_ids = {e.message_id for e in sent}
-    state.pending = sorted([e for e in state.pending if e.message_id not in sent_ids] + sent)
+    state.pending = sorted([e for e in state.pending if e.message_id not in sent_ids | set(lost)] + sent)
     state.last_max = max(sent_ids) if sent_ids else state.last_max
     state.last_sends = accepted
     mailstore.save_state(man, state)

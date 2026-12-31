@@ -20,8 +20,10 @@ each level must not be empty. The whole answer stays within the 10000 bytes the 
 The account data m: <number><client id> 0x01 <account type> 0x01 <user name> 0x01 <password> 0x01
 <e-mail address> 0x01 <display name> 0x01 <mail server> 0x01, the address and the name in base64.
 
-The client never confirms a fetch: a mail given to it stays listed by its id (state/<MAN>.mm.json) and is
-sent again until the client names that id in its bound or deletes it. The account is the MAN's (Elaine's
+The client never confirms a fetch: a mail given to it is sent again at each Get Mail until the client names
+its id in the bound or deletes it. state/<MAN>.mm.json keeps for each id the file in delivered/ and three
+times in Unix seconds: "announced" (the notice was given to the base), "fetched" (first given to the Palm)
+and "confirmed" (named or deleted by the Palm). The account is the MAN's (Elaine's
 activation); of the client's own account data only the sender of a send is logged.
 
 MultiMail sends only from an account that has an e-mail address (its account setting 11); without one it
@@ -36,10 +38,12 @@ most 512 bytes after the MIME type and does not check the length.
 """
 import base64
 import binascii
-import json
+import functools
+import hashlib
 import logging
 import os
 import re
+import time
 from urllib.parse import parse_qsl
 
 import mail
@@ -56,12 +60,19 @@ ERR_PROTOCOL = 1005           # "Email protocol error"
 ERR_NO_RECIPIENT = 5001       # "No acceptable recipients"
 MESSAGE_TYPE_PALM = 2         # what a Palm.com account reads
 PART_PLAIN = 2
+ERR_SEND = 5002               # "SMTP error while sending email"
+REFUSAL_CODES = {mail.REFUSED_RECIPIENT: ERR_NO_RECIPIENT, mail.REFUSED_SIZE: ERR_SEND}
 ANSWER_MAX = 9500             # the client reads at most 10000 bytes
+FIELD_MAX = 500               # characters of the sender, the copies and the subject in a fetch answer
+NUMBERS_ROOM = 60             # bytes for the two message ids and the sizes of the text
+CONFIRMED_KEPT = 20           # mails the Palm holds that stay in the state, for mbxmail.py status
+REPEAT_S = 600                # the same mail from the Palm within this time is a repeat after a lost answer
 FETCH_MAX_DEFAULT = 30
 ACTION_KEY = re.compile(r'^(\d+)([nsdc])$')
 BOUND_IDS = re.compile(r'(\d+);')
 BOUND_ONLY = re.compile(r'2\x035\x041\x042\x04\d+\x04((?:\d+;)+)$')     # criteria 2: only these ids
 STATE_FILE = re.compile(r'^([0-9A-F]{6})\.mm\.json$')
+REQUEST_FILE = re.compile(r'^([0-9A-F]{6})-(\d+)$')      # in announce/: MAN and message id
 NOTICE_TYPE = b'\x02rfc822/message\0'
 NOTICE_FIELD_MAX = 100        # characters of the sender and of the subject in a notice
 NOTICE_DATE = '%b %d, %Y %H:%M:%S'
@@ -78,20 +89,22 @@ def _clean(text):
 
 
 def _state_path(man):
-    return os.path.join(mailstore.directory('state'), '%06X.mm.json' % man)
+    return mailstore.state_path(man, 'mm.json')
 
 
-def _load(man):
-    try:
-        with open(_state_path(man)) as stored:
-            return {int(k): v for k, v in json.load(stored).items()}
-    except (OSError, ValueError):
-        return {}
+def load(man):
+    """The state of a Palm: 'mails', {id: {'file', 'announced', 'fetched', 'confirmed'}} without the times of
+    what has not happened, and 'last_sent', [hash, time] of the last mail from it"""
+    state = mailstore.load_json(_state_path(man))
+    return {'mails': {int(uid): entry for uid, entry in state.get('mails', {}).items()},
+            'last_sent': state.get('last_sent', ['', 0])}
 
 
-def _save(man, given):
-    with open(_state_path(man), 'w') as stored:
-        json.dump(given, stored)
+def _save(man, state):
+    mails = state['mails']
+    for uid in sorted(uid for uid in mails if 'confirmed' in mails[uid])[:-CONFIRMED_KEPT]:
+        del mails[uid]
+    mailstore.save_json(_state_path(man), state)
 
 
 def units():
@@ -102,82 +115,159 @@ def units():
 def add_unit(man):
     """The Palm of this MAN uses MultiMail"""
     if not os.path.exists(_state_path(man)):
-        _save(man, {})
+        _save(man, load(man))
 
 
-def notice(man, name):
-    """The text of the new mail notice for a file of the inbox; the mail gets its id and counts as given"""
-    values = dict(mailstore.read_mail(os.path.join(mailstore.inbox(man), name)))
-    date = mailstore.mail_date(os.path.join(mailstore.inbox(man), name))
+def _notice(uid, path):
+    """The text of the new mail notice for a mail file"""
+    values = dict(mailstore.read_mail(path))
+    sender, subject = (_clean(values[tag])[:NOTICE_FIELD_MAX] for tag in 'fs')
+    fields = [str(uid), '', '', sender, subject, mailstore.mail_date(path).strftime(NOTICE_DATE)]
+    return NOTICE_TYPE + b''.join((field or '\0').encode(TEXT_ENCODING) + b'\0' for field in fields)
+
+
+def announce(man, name, send):
+    """A notice for a file of the inbox: send(MAN, text) gives it to the base, then the mail has its id and is
+    in delivered/. When send fails the mail stays in the inbox."""
     uid = mailstore.next_message_id(man)
-    os.replace(os.path.join(mailstore.inbox(man), name), os.path.join(mailstore.delivered(man), name))
-    _save(man, {**_load(man), uid: name})
+    text = mailstore.usable(man, os.path.join(mailstore.inbox(man), name), functools.partial(_notice, uid))
+    if text is None:
+        return
+    send(man, text)
+    state = load(man)
+    state['mails'][uid] = {'file': mailstore.deliver(man, name, uid), 'announced': int(time.time())}
+    _save(man, state)
     log.info('  MultiMail: new mail notice to MAN %06X: %s id %d', man, name, uid)
-    fields = [str(uid), '', '', _clean(values.get('f', ''))[:NOTICE_FIELD_MAX],
-              _clean(values.get('s', ''))[:NOTICE_FIELD_MAX], date.strftime(NOTICE_DATE)]
-    return NOTICE_TYPE + b''.join(field.encode(TEXT_ENCODING, 'replace') + b'\0' if field else b'\0\0'
-                                  for field in fields)
+
+
+def request_path(man, uid):
+    """The file that asks for another notice of a mail (mbxmail.py announce); it is gone when that is done"""
+    return os.path.join(mailstore.directory('announce'), '%06X-%d' % (man, uid))
+
+
+def requests():
+    """[(MAN, message id)] of the notices asked for"""
+    found = map(REQUEST_FILE.match, os.listdir(mailstore.directory('announce')))
+    return [(int(m.group(1), 16), int(m.group(2))) for m in found if m]
+
+
+def announce_again(man, uid, send):
+    """Another notice with the id the mail has: a Palm that holds the mail ignores it"""
+    state = load(man)
+    entry = state['mails'].get(uid)
+    if entry:
+        path = os.path.join(mailstore.delivered(man), entry['file'])
+        text = mailstore.usable(man, path, functools.partial(_notice, uid))
+        if text is None:
+            del state['mails'][uid]
+        else:
+            send(man, text)
+            entry['announced'] = int(time.time())
+            entry.pop('fetched', None)
+            log.info('  MultiMail: new mail notice again to MAN %06X: id %d', man, uid)
+        _save(man, state)
+    os.unlink(request_path(man, uid))
 
 
 def _address(man):
-    account = mailstore.account_of(man)
-    return '%s@%s' % (account['user'] if account else '%06X' % man, settings.DOMAIN)
+    return '%s@%s' % (mailstore.user_name(man), settings.DOMAIN)
 
 
-def _message(man, uid, path):
-    """One message of a fetch answer"""
+def _message(man, path):
+    """One message of a fetch answer after its two ids. A text too long for an answer is cut and ends in
+    '[<characters sent> of <all> characters]'."""
     values = dict(mailstore.read_mail(path))
-    text = _clean(values.get('b', ' ')) or ' '
-    size = str(len(text.encode(TEXT_ENCODING, 'replace')))
-    part = SEP_PART.join([str(PART_PLAIN), size, size, '0', '0', '', text, '0'])
-    date = mailstore.palm_seconds(mailstore.mail_date(path))
-    subject = _clean(values.get('s', '')) or ' '
-    return SEP_MESSAGE.join([str(uid), str(uid), '1', _clean(values.get('f', '')), '', _address(man),
-                             _clean(values.get('c', '')), str(date), subject, part])
+    sender, copies, subject = (_clean(values.get(tag, ''))[:FIELD_MAX] for tag in 'fcs')
+    head = SEP_MESSAGE.join(['', '1', sender, '', _address(man), copies,
+                             str(mailstore.palm_seconds(mailstore.mail_date(path))), subject or ' ', ''])
+    text = _clean(values['b'])
+    room = ANSWER_MAX - NUMBERS_ROOM - len(head)
+    if len(text) > room:
+        mark = '\n[%d of %d characters]'
+        cut = room - len(mark % (room, len(text)))
+        text = text[:cut] + mark % (cut, len(text))
+    size = str(len(text))
+    return head + SEP_PART.join([str(PART_PLAIN), size, size, '0', '0', '', text, '0'])
 
 
-def _fetch_only(man, uids):
+class _Answer:
+    """The messages of a fetch answer, at most a number of them and ANSWER_MAX bytes"""
+
+    def __init__(self, man, state, most):
+        self.man, self.state, self.most = man, state, most
+        self.messages = []
+        self.size = 0
+
+    def add(self, uid, message):
+        """False when the message does not fit any more"""
+        text = SEP_MESSAGE.join([str(uid), str(uid)]) + message
+        if len(self.messages) >= self.most or self.size + len(text) > ANSWER_MAX:
+            return False
+        self.messages.append(text)
+        self.size += len(text) + 1
+        return True
+
+    def add_given(self, uid):
+        """A mail of the state; one whose file cannot be read is dropped from it"""
+        entry = self.state['mails'][uid]
+        path = os.path.join(mailstore.delivered(self.man), entry['file'])
+        message = mailstore.usable(self.man, path, functools.partial(_message, self.man))
+        if message is None:
+            del self.state['mails'][uid]
+        elif self.add(uid, message):
+            entry.setdefault('fetched', int(time.time()))
+            log.info('  MultiMail: mail to the Palm: %s id %d', entry['file'], uid)
+        else:
+            return False
+        return True
+
+    def text(self):
+        return SEP_ACTION.join([str(OK), str(MESSAGE_TYPE_PALM), str(len(self.messages))] + self.messages)
+
+
+def _fetch_only(man, state, uids):
     """The mails with these ids"""
-    given = _load(man)
-    found = [uid for uid in uids if uid in given]
-    log.info('  MultiMail: asks for id %s only: %d found', ', '.join(map(str, uids)), len(found))
-    messages = [_message(man, uid, os.path.join(mailstore.delivered(man), given[uid])) for uid in found]
-    return SEP_ACTION.join([str(OK), str(MESSAGE_TYPE_PALM), str(len(messages))] + messages)
+    found = _Answer(man, state, len(uids))
+    for uid in uids:
+        if uid in state['mails'] and not found.add_given(uid):
+            break
+    log.info('  MultiMail: asks for id %s only: %d found', ', '.join(map(str, uids)), len(found.messages))
+    return found.text()
 
 
-def _fetch(man, value):
-    """Mails the client does not have yet: those given before and not named in its bound, then new ones"""
+def _fetch_new(man, state, most, has):
+    """At most this many mails the client does not have: those given before that are not in has, the ids it
+    names, then those of the inbox"""
+    for uid in has & set(state['mails']):
+        state['mails'][uid].setdefault('confirmed', int(time.time()))
+    found = _Answer(man, state, most)
+    for uid in sorted(uid for uid, entry in state['mails'].items() if 'confirmed' not in entry):
+        if not found.add_given(uid):
+            return found.text()
+    for name in sorted(os.listdir(mailstore.inbox(man))):
+        path = os.path.join(mailstore.inbox(man), name)
+        message = mailstore.usable(man, path, functools.partial(_message, man))
+        if message is None:
+            continue
+        uid = mailstore.next_message_id(man)
+        if not found.add(uid, message):
+            break
+        state['mails'][uid] = {'file': mailstore.deliver(man, name, uid), 'fetched': int(time.time())}
+        log.info('  MultiMail: mail to the Palm: %s id %d', name, uid)
+    return found.text()
+
+
+def _fetch(man, state, value):
     fields = value.split(SEP_ACTION)
-    only = BOUND_ONLY.match(fields[1]) if len(fields) > 1 else None
+    bound = fields[1] if len(fields) > 1 else ''
+    only = BOUND_ONLY.match(bound)
     if only:
-        return _fetch_only(man, [int(x) for x in BOUND_IDS.findall(only.group(1))])
+        return _fetch_only(man, state, [int(x) for x in BOUND_IDS.findall(only.group(1))])
     try:
         most = max(1, int(fields[0]))
     except ValueError:
         most = FETCH_MAX_DEFAULT
-    has = {int(x) for x in BOUND_IDS.findall(fields[1])} if len(fields) > 1 else set()
-    given = {uid: name for uid, name in _load(man).items() if uid not in has}
-    delivered, inbox = mailstore.delivered(man), mailstore.inbox(man)
-    messages, size = [], 0
-    for uid, name in sorted(given.items()):
-        text = _message(man, uid, os.path.join(delivered, name))
-        if len(messages) >= most or size + len(text) > ANSWER_MAX:
-            break
-        messages.append(text)
-        size += len(text)
-        log.info('  MultiMail: mail to the Palm again: %s id %d', name, uid)
-    for name in sorted(os.listdir(inbox)):
-        uid = mailstore.next_message_id(man)
-        text = _message(man, uid, os.path.join(inbox, name))
-        if len(messages) >= most or size + len(text) > ANSWER_MAX:
-            break
-        os.replace(os.path.join(inbox, name), os.path.join(delivered, name))
-        given[uid] = name
-        messages.append(text)
-        size += len(text)
-        log.info('  MultiMail: mail to the Palm: %s id %d', name, uid)
-    _save(man, given)
-    return SEP_ACTION.join([str(OK), str(MESSAGE_TYPE_PALM), str(len(messages))] + messages)
+    return _fetch_new(man, state, most, {int(x) for x in BOUND_IDS.findall(bound)})
 
 
 def _base64_text(field):
@@ -195,30 +285,35 @@ def _sender(account):
     return ('%s <%s>' % (name, address)) if name else '<%s>' % address
 
 
-def _send(man, value):
+def _send(man, state, value):
     fields = value.split(SEP_ACTION)
     if len(fields) < SEND_FIELDS:
         return str(ERR_PROTOCOL)
     part = fields[5].split(SEP_PART)
     text = part[PART_TEXT_AT] if len(part) > PART_TEXT_AT else ''
-    recipients = [x for x in re.split('[;,]', ';'.join(fields[1:4])) if x.strip()]
-    if not recipients:
-        return str(ERR_NO_RECIPIENT)
-    number = mailstore.next_message_id(man)
-    mail.store_sent(man, number, [('t', '\n'.join(recipients)), ('s', fields[4]), ('b', text)])
-    mail.store_for_user(man, number, {'s': fields[4], 'b': text}, recipients)
+    recipients = mailstore.recipients(';'.join(fields[1:4]))
+    refused = mail.refusal(text, recipients)
+    if refused:
+        return str(REFUSAL_CODES[refused])
+    digest, now = hashlib.sha1(value.encode(TEXT_ENCODING)).hexdigest(), int(time.time())
+    last_digest, last_time = state['last_sent']
+    if digest == last_digest and now - last_time < REPEAT_S:
+        log.info('  MultiMail: the same mail from the Palm again: not stored twice')
+        return str(OK)
+    values = {'t': '\n'.join(recipients), 's': fields[4], 'b': text}
+    mail.store(man, mailstore.next_message_id(man), values, recipients)
+    state['last_sent'] = [digest, now]
     return str(OK)
 
 
-def _delete(man, value):
-    given = _load(man)
+def _delete(_man, state, value):
     try:
         uid = int(value[1:])
     except ValueError:
         return str(ERR_PROTOCOL)
-    if given.pop(uid, None) is not None:
+    if uid in state['mails']:
+        state['mails'][uid].setdefault('confirmed', int(time.time()))
         log.info('  MultiMail: id %d deleted', uid)
-    _save(man, given)
     return str(OK)
 
 
@@ -233,9 +328,11 @@ def answer(man, post):
     log.info('  MultiMail gateway, MAN %06X: %s', man, ' '.join('%d%s' % (n, a) for n, a, _ in actions))
     if any(letter == 's' for _, letter, _ in actions):
         log.info('  MultiMail: mail from the Palm, sender %s', _sender(dict(form).get('m', '')))
+    mailstore.note_request(man, 'MultiMail')
     out = [str(OK)]
     for _, letter, value in actions:
-        data = ACTIONS[letter](man, value) if letter in ACTIONS else str(ERR_PROTOCOL)
-        data = data.encode(TEXT_ENCODING, 'replace').decode(TEXT_ENCODING)
-        out += [str(len(data.encode(TEXT_ENCODING))), data]
+        state = load(man)
+        data = ACTIONS[letter](man, state, value) if letter in ACTIONS else str(ERR_PROTOCOL)
+        _save(man, state)
+        out += [str(len(data)), data]
     return (SEP_TOP.join(out) + SEP_TOP).encode(TEXT_ENCODING)

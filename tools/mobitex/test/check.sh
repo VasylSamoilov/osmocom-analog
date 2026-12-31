@@ -47,6 +47,7 @@ BACKUP_WAIT_S=4			# until the backup file is complete; the bridge stops about 5 
 BASE_PATTERN='RX Frame: [A-Z]+|TX (MRM|ACK|NACK|REB|ATD|ATL|LIVE|GROUPLIST|BORN|AKT|BKD)\b|Access request [A-Z]+|acknowledged|no ACK|short ACK|bad blocks|CRC (error|fail)|Gateway: [A-Za-z]+'
 SETS_PATTERN='RX Frame: [A-Z]+|TX (MRM|ACK|NACK|REB|RES|ATD|ATL|LIVE|GROUPLIST|BORN|AKT|BKD)\b|Access request [A-Z]+|acknowledged|short ACK|Gateway: [A-Za-z]+'
 ELAINE_PATTERN='mail (to|from)|GET |url='
+export ELAINE_DEBUG=1		# the summary has the contents of the mails
 
 slot_setup "$SLOT"
 RUN=$MBX_TEST_OUT/run-$SLOT

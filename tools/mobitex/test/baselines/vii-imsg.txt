@@ -9,5 +9,7 @@ TX ATD
 TX GROUPLIST
 TX LIVE
 TX MRM
-mail from the Palm stored: H-T-01B001-0.txt  [('t', 'bob@example.org'), ('s', 'Test subject'), ('b', 'Short body from the Palm')]
+mail from the Palm stored: H-T-01B001-0-01.txt  [('t', '01B001'), ('s', 'Test subject'), ('b', 'Short body from the Palm')]
+mail to our user 01B001: into the inbox of MAN 01B001
+mail to the Palm: H-T-from-01B001-0-01.txt id N  [('f', '01B001@mobitex.local'), ('s', 'Test subject'), ('b', 'Short body from the Palm')]
 mail to the Palm: spool1.txt id N  [('f', 'alice@example.org'), ('s', 'Hello from the spool'), ('b', 'This mail waited in the Elaine spool.')]

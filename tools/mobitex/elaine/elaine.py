@@ -14,12 +14,12 @@ reply, as for unknown commands (13-errors.md).
 Activation (activation.py): datagrams 0x40 | sender (3) | addressee (3) | HPDATA payload, both ways, for the
 activation MAN; returned ones 0xC0 | ...; and the activation page .../cgi-bin/activation.cgi.
 New mail notices for the Palm i705 (mmgateway.py): with ELAINE_BASE_FIFO, the base's --fifo.
+Mail contents and datagrams in hex are logged only with ELAINE_DEBUG=1.
 """
 import logging
 import os
 import socket
 import sys
-import time
 from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -73,6 +73,11 @@ class Keys:
 KEYS = Keys()
 
 
+def hex_text(data):
+    """Bytes in hex for the end of a log line, only with ELAINE_DEBUG"""
+    return ': ' + data.hex() if settings.DEBUG else ''
+
+
 def test_command(request):
     """Echo: the request's data back; MsgGen: dataSize bytes 0, 1, 2, ...; Discard: no data"""
     size = request.test.data_size
@@ -102,13 +107,16 @@ def secure_answer(request):
     except ValueError as e:
         log.info('  https request not decrypted: %s', e)
         return ctp.url_error('Secure request not readable here: %s.' % e)
-    log.info('  https, key version %d, seq %d, plaintext %s', session.version, session.seq, plain.hex())
+    log.info('  https, key version %d, seq %d%s', session.version, session.seq, hex_text(plain))
     try:
         body = ctp.decode_url_body(BitReader(plain))
     except EndOfData:
         log.info('  https request too short to decode')
         return ctp.url_error('Secure request not readable here: too short.')
-    log.info('  %s', ' '.join('%s=%s' % item for item in vars(body).items() if item[1] is not None))
+    if settings.DEBUG:
+        log.info('  %s', ' '.join('%s=%s' % item for item in vars(body).items() if item[1] is not None))
+    else:
+        log.info('  url=%s', body.url.partition('?')[0])
     result = pages.url_result(body.url, body.post)
     if isinstance(result, pages.ErrorReply):
         return result.response
@@ -192,7 +200,10 @@ def answer(man, request_bytes):
     except EndOfData:
         log.info('  request too short to decode')
         return None
-    log.info('  %s', request.describe())
+    if settings.DEBUG:
+        log.info('  %s', request.describe())
+    elif request.url:
+        log.info('  url=%s', request.url.url)
     if request.version != ctp.VERSION:
         return None
     return settings.CTP_PORT, rmp.split(ctp_answer(man, request))
@@ -216,10 +227,10 @@ def log_returned(data):
     state = TRAFFIC_STATES[data[0] & RETURNED_STATE]
     posack = ' (positive acknowledgement)' if data[0] & RETURNED_POSACK else ''
     if data[0] & TYPE_ACTIVATION:
-        log.info('%s returned: activation reply to MAN=%06X, traffic state %s%s', time.strftime('%H:%M:%S'),
+        log.info('returned: activation reply to MAN=%06X, traffic state %s%s',
                  int.from_bytes(data[1:4], 'big'), state, posack)
     else:
-        log.info('%s returned: MAN=%06X port %d, traffic state %s%s, %d bytes', time.strftime('%H:%M:%S'),
+        log.info('returned: MAN=%06X port %d, traffic state %s%s, %d bytes',
                  int.from_bytes(data[1:4], 'big'), int.from_bytes(data[4:6], 'big'), state, posack,
                  len(data) - HEADER_BYTES)
 
@@ -252,34 +263,40 @@ class Server:
             self.waiting_told = True
 
     def send_notices(self):
-        """A notice for each mail waiting for a Palm that uses MultiMail, as a line to the base's FIFO.
-        Without a base that reads it the mail stays in the inbox."""
+        """A notice for each mail waiting for a Palm that uses MultiMail and those mbxmail.py asks for, as
+        lines to the base's FIFO. Without a base that reads it the mail stays in the inbox."""
         waiting = [(man, name) for man in mmgateway.units() for name in mailstore.settled(man)]
-        if not waiting:
+        again = mmgateway.requests()
+        if not waiting and not again:
             return
         try:
             fifo = os.open(settings.BASE_FIFO, os.O_WRONLY | os.O_NONBLOCK)
+            try:
+                def send(man, text):
+                    os.write(fifo, b'TEXTHEX %06X %s\n' % (man, text.hex().encode()))
+                for man, name in waiting:
+                    mmgateway.announce(man, name, send)
+                for man, uid in again:
+                    mmgateway.announce_again(man, uid, send)
+            finally:
+                os.close(fifo)
+            self.fifo_told = False
         except OSError as e:
             if not self.fifo_told:
                 log.info('elaine: mail waits, no new mail notice: %s', e)
                 self.fifo_told = True
-            return
-        self.fifo_told = False
-        with os.fdopen(fifo, 'w') as lines:
-            for man, name in waiting:
-                lines.write('TEXTHEX %06X %s\n' % (man, mmgateway.notice(man, name).hex()))
 
     def activation(self, data, peer):
         reply = activation.handle(data, KEYS.get(), settings.SPOOL)
         if reply is not None:
             self.sock.sendto(reply, peer)
-            log.info('  activation reply, %d bytes: %s', len(reply) - ACTIVATION_HEADER_BYTES,
-                     reply[ACTIVATION_HEADER_BYTES:].hex())
+            log.info('  activation reply, %d bytes%s', len(reply) - ACTIVATION_HEADER_BYTES,
+                     hex_text(reply[ACTIVATION_HEADER_BYTES:]))
 
     def request(self, data, peer):
         datagram = parse_datagram(data)
-        log.info('%s request MAN=%06X port %d -> %d: %s', time.strftime('%H:%M:%S'), datagram.man,
-                 datagram.palm_port, datagram.server_port, datagram.payload.hex())
+        log.info('request MAN=%06X port %d -> %d, %d bytes%s', datagram.man, datagram.palm_port,
+                 datagram.server_port, len(datagram.payload), hex_text(datagram.payload))
         try:
             whole = self.reassembly.collect(datagram.man, datagram.palm_port, datagram.payload)
         except EndOfData:
@@ -293,7 +310,7 @@ class Server:
         server_port, datagrams = reply
         for part in datagrams:
             self.sock.sendto(data[0:6] + server_port.to_bytes(2, 'big') + part, peer)
-            log.info('  response from port %d, %d bytes: %s', server_port, len(part), part.hex())
+            log.info('  response from port %d, %d bytes%s', server_port, len(part), hex_text(part))
 
     def receive(self, data, peer):
         """One datagram from the base; one from another address is dropped, logged once per address"""
@@ -312,20 +329,28 @@ class Server:
         else:
             self.request(data, peer)
 
+    def attempt(self, what, step, *arguments):
+        """One step of the server: an error in it is logged with its trace and costs only this step"""
+        try:
+            step(*arguments)
+        except Exception:  # noqa: BLE001
+            log.exception('elaine: %s failed', what)
+
     def run(self):
         while True:
-            self.send_deactivations()
+            self.attempt('deactivation', self.send_deactivations)
             if settings.BASE_FIFO:
-                self.send_notices()
+                self.attempt('new mail notice', self.send_notices)
             try:
                 data, peer = self.sock.recvfrom(DATAGRAM_MAX)
             except socket.timeout:
                 continue
-            self.receive(data, peer)
+            self.attempt('request', self.receive, data, peer)
 
 
 def main():
-    logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stdout)
+    logging.basicConfig(level=logging.INFO, format='%(asctime)s %(message)s', datefmt='%H:%M:%S',
+                        stream=sys.stdout)
     Server().run()
 
 

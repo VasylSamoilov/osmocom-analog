@@ -130,6 +130,39 @@ in tests on 2026-12-15, and what Elaine does about it.
 - Elaine answers Get Next with the next part (`ELAINE_BODY_MAX` characters) and Get Rest with all of the rest,
   appended to the message, until it ends in iMessenger's own `<Message Complete>`.
 
+## Sending a mail to a Palm (`mbxmail.py`)
+
+`tools/mobitex/elaine/mbxmail.py` works on Elaine's spool; give it the same `ELAINE_SPOOL` and `ELAINE_DOMAIN`. The
+Palm is named by its user name, its address or its MAN; an unknown one gives an error and the list of users.
+
+```
+mbxmail.py send user2 -s "Lunch" "At one?"        a short mail; -f sets the sender
+mbxmail.py deliver user2 < mail.eml               a complete mail from any mail program
+mbxmail.py status                                 the Palms and what became of their mails
+mbxmail.py announce user2 7                       another notice to an i705 for the mail with id 7
+```
+
+- `status` shows for each Palm its last request, the mails waiting in the inbox and those announced but not fetched,
+  then a line for each mail given to MultiMail:
+
+  ```
+  MAN     User   Mail program  Last request      Waiting  Not fetched
+  01B001  user1  iMessenger    12:31             2        0
+  01B002  user2  MultiMail     10:27             0        1
+
+  01B002 id 7   announced 10:02, not fetched
+  01B002 id 8   announced 10:13, fetched 10:14 (45 s)
+  ```
+
+- A mail that was announced and not fetched is not lost: Get Mail brings it. It is not announced again by itself.
+- Of a mail with several forms the plain text is shown, else the HTML as text; each attachment becomes a line with its
+  name and size. A file with only `From:`, `Subject:`, an empty line and the text (UTF-8) also works.
+- The Palm shows the characters of code page 1252. Ukrainian text is written in Latin letters for it (the official
+  transliteration, resolution 55 of 2010); the stored mail keeps the original.
+- MultiMail gets at most about 9500 characters of a mail, ending in `[<sent> of <all> characters]`.
+- A mail file that cannot be read goes to `spool/failed/<MAN>/`; the others are delivered.
+- Elaine's log has the time on each line. `ELAINE_DEBUG=1` adds mail contents and the datagrams in hex.
+
 ## Mail accounts and errors
 
 - On the Mobitex network iMessenger sends **no user name or password** (its Preferences have none): a Palm is known by
@@ -138,9 +171,10 @@ in tests on 2026-12-15, and what Elaine does about it.
   shows *Authentication Error, Suggested Action: Check your username and password*, and in Details
   `Server Error:(0x00000226) (Server Error Text: No account for this handheld.)`. When a request does carry a user name
   or password (other network configurations), they must be the account's.
-- A sent mail to an address without `@` that is not one of our users is refused: *Some of your messages were not able
-  to be sent and are still in the Outbox*; it stays there. A mail longer than `ELAINE_SEND_MAX` (default 20000
-  characters) is refused the same way ("Request too big").
+- Mail goes to our own users only. A sent mail with a recipient that is not one of them, an Internet address included,
+  is refused as a whole, so nobody gets it twice when it is sent again. iMessenger: *Some of your messages were not able
+  to be sent and are still in the Outbox*; it stays there. The i705's MultiMail: *No acceptable recipients 5001*. A mail
+  longer than `ELAINE_SEND_MAX` (default 20000 characters) is refused the same way ("Request too big", MultiMail 5002).
 - **Mail between Palms:** a mail to one of our users (`user`, `user@<ELAINE_DOMAIN>`) also goes into that Palm's inbox,
   from `<sender's user>@<ELAINE_DOMAIN>`.
 
@@ -158,10 +192,12 @@ each new file in `spool/inbox/<MAN>/` to the base's message FIFO, and the base s
 - The base's mailbox (on by default, `--mailbox 0` turns it off) keeps a notice for a Palm that is off the air.
 - The Palm fetches the mail about 40 s after the notice. On a real i705, radio Always On, three in a row were fetched
   43 or 44 s after it (2026-12-31).
-- The 40 s are an alarm on the Palm. With the clock in December 1999 after a loss of power, it did not run in time:
-  set the date and time (`palm-ident.py set-clock`).
+- The 40 s are an alarm on the Palm. On a real i705 with the clock in December 1999 after a loss of power the alarms
+  did not run until the date and time were set (`palm-ident.py set-clock`). The cause is not known: on the emulated one
+  they run with that date too.
 - **Known fault:** now and then the Palm asks for airtime, gets it and sends nothing (5 of about 50 requests on
-  2026-12-31, cause not known). The mail then stays on the server until Get Mail.
+  2026-12-31, cause not known). The mail then stays on the server until Get Mail
+  (`mbxmail.py status`: "not fetched").
 
 ## Diagnostics tests
 

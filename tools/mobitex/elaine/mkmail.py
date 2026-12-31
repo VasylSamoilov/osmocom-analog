@@ -1,15 +1,16 @@
 #!/usr/bin/env python3
 """Fill Elaine's inbox (spool/inbox/<MAN>/) with test mails for the emulated Palm VIIx's iMessenger.
 
-usage: mkmail.py [-m MAN] [case ...]       (no case: list them; 'all': every case)
+usage: mkmail.py -m MAN case ...       ('all': every case; without arguments: list them)
 
-Each file is 'From: ...\\nSubject: ...\\n\\nbody' (UTF-8), as mailstore.parse_mail_file() reads it.
+A mail with a text of your own: mbxmail.py send. Each file is 'From: ...\\nSubject: ...\\n\\nbody' (UTF-8).
 Elaine delivers the inbox in file name order at the next Check & Send: at most 50 messages and
 5000 bytes of CML text per reply, then flags bit 0 ("more waiting"). What each case should do,
 by the format rules in docs/mobitex/10-ctp.md section 9, is in CASES below and printed when it is made.
 All cases checked on the emulated Palm VIIx (2026-12-15): every one shows as expected.
 """
 import os
+import re
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -43,7 +44,7 @@ def mail(subject, body, sender='test@mobitex.local'):
 # name: (explanation, [(file name, content)])
 CASES = {
     'empty': (
-        'Empty body. Elaine sends the body field as one space (parse_mail_file), so the NewMsg '
+        'Empty body. Elaine sends the body field as one space (mailstore.read_mail), so the NewMsg '
         'record still has f, s and b fields and dataLen > 0 (with dataLen 0 iMessenger fails with '
         '"Invalid Params", 10-ctp 9.2). Expect: the message with From and Subj and an empty body.',
         [('empty', mail('empty body', ''))]),
@@ -74,7 +75,7 @@ CASES = {
     'latin1': (
         'Latin-1 accented characters. Values are Palm Latin-1 bytes [inf]; Elaine encodes them to '
         'Latin-1 and the CML text carries them as 8-bit characters (code 2, or a 0x70 run for 4 '
-        'and more in a row). Characters outside Latin-1 become "?". Expect: the accents as typed, '
+        'and more in a row). Expect: the accents as typed, '
         'in Subject and body.',
         [('latin1', mail('Grüße à la française',
                          'café crème brûlée, naïve señor, Ångström, '
@@ -106,14 +107,14 @@ CASES = {
 
 def main():
     args = sys.argv[1:]
-    man = '01ABCD'
-    if args[:1] == ['-m']:
-        man, args = args[1].upper(), args[2:]
     if not args:
         print(__doc__)
         for k, (why, files) in CASES.items():
             print('%-8s %2d file(s)  %s' % (k, len(files), why.split('.')[0]))
         return
+    if args[0] != '-m' or not args[2:] or not re.fullmatch('[0-9A-Fa-f]{6}', args[1]):
+        sys.exit('usage: mkmail.py -m MAN case ...')
+    man, args = args[1].upper(), args[2:]
     if args == ['all']:
         args = list(CASES)
     inbox = os.path.join(SPOOL, 'inbox', man)

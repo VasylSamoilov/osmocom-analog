@@ -186,9 +186,17 @@ TCP connection and datagram with the Palm's address (10.<its MAN>).
    gets its test index, "Mobitex tests". It has the test pages, the sample applications, "secure page (https)"
    (shows "Secure test" with our key) and, unless `ELAINE_WEB=0`, the Web section at its end (links, Open URL,
    Wikipedia search). Details: `web-clipping-pages.md`, `web-clipping-and-mail.md`.
-4. **Mail:** iMessenger → Check & Send. Sent mail lands in `tools/mobitex/elaine/spool/sent/`; mail for the Palm
-   goes in `spool/inbox/<MAN>/`. Test mails: `python3 tools/mobitex/elaine/mkmail.py -m 01B001 <case>` (no case:
-   lists them). Details: `web-clipping-and-mail.md`.
+4. **Mail:** send one to the Palm by its user name or MAN, then iMessenger → Check & Send:
+
+   ```
+   python3 tools/mobitex/elaine/mbxmail.py send 01B001 -s "Lunch" "At one?"
+   python3 tools/mobitex/elaine/mbxmail.py status
+   ```
+
+   `status` shows the Palms and what became of their mails. From the Palm mail goes to the users of our network only;
+   another address stays in the Outbox with an error. A copy of each sent mail is in
+   `tools/mobitex/elaine/spool/sent/`. Test mails: `mkmail.py -m 01B001 <case>` (without arguments: lists them).
+   Details: `web-clipping-and-mail.md`.
 5. **MbxTest** (TCP, UDP, ping, CTP, web, mail): build it (`cd tools/mobitex/palm-test && make`, toolchain in its
    README §1), install it over HotSync, then tap its icon and **All** (a few minutes; `8 of 8 passed`):
 
@@ -208,10 +216,12 @@ It connects over USB: `palm-ident.py -p usb`, then the HotSync button on the cra
 2. Soft-reset the Palm.
 3. Activate on the Palm, with that key. It gets a MAN, downloads a small application from Elaine with its user id,
    address and mail settings, and offers **Run MultiMail**: tap it, MultiMail takes the settings over.
-4. Mail: Get Mail in MultiMail fetches what is in `spool/inbox/<MAN>/`. With the radio Always On (Wireless
-   preferences) a new mail is announced to the Palm, which fetches it by itself about 45 s later.
+   The activation also sets the radio to Always On.
+4. Mail: a new mail (`mbxmail.py send`) is announced to the Palm, which fetches it by itself about 45 s later; Get
+   Mail in MultiMail fetches what waits.
 
-After a loss of power: `set-clock`, and the mail settings again from `http://setup.mobitex/`. "Download Error" in
+After a loss of power: `set-clock`, the radio Always On again (Preferences, Wireless), and the mail settings again from
+`http://setup.mobitex/`. "Download Error" in
 Activate: `del-download`. Details: `activation-workflow.md` §2 and §10, `web-clipping-and-mail.md`.
 
 ## 5. Stopping

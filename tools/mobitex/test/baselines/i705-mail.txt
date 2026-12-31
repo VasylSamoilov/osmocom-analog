@@ -7,7 +7,8 @@ RX Frame: MRM
 TX ACK
 TX ATD
 TX MRM
-mail from the Palm stored: H-T-01C705-2.txt  [('t', 'bob@example.org'), ('s', 'Test from the i705'), ('b', '\nShort body from the Palm i705\n\n\n\n\n---\nThis email was sent from my Palm(TM) i705 handheld (www.palm.com)')]
+mail from the Palm stored: H-T-01C705-2-01.txt  [('t', '01C705'), ('s', 'Test from the i705'), ('b', '\nShort body from the Palm i705\n\n\n\n\n---\nThis email was sent from my Palm(TM) i705 handheld (www.palm.com)')]
+mail to our user 01C705: into the inbox of MAN 01C705
 MultiMail: mail from the Palm, sender Test User <user@example.org>
 MultiMail: mail to the Palm: spool1.txt id N
 url=http://mailgateway.glb.palm.net:81

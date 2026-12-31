@@ -20,8 +20,8 @@ I705_LIST="i705-web i705-pages i705-mail"
 
 LONG_TEXT="The~quick~brown~fox~jumps~over~the~lazy~dog.~Pack~my~box~with~five~dozen~liquor~jugs.~How~vexingly~quick~daft~zebras~jump!~Sphinx~of~black~quartz,~judge~my~vow.~The~five~boxing~wizards~jump~quickly.~Amazingly~few~discotheques~provide~jukeboxes."
 # Palm VII iMessenger: Check & Send (the mail from the spool arrives), then New: To, Subject, Body, Check & Send.
-VII_MAIL="35:393,578 25:215,578 3:t=300,192,bob@example.org 2:t=300,225,Test~subject 2:t=300,260,Short~body~from~the~Palm 2:260,578"
-VII_LONG_MAIL="35:215,578 3:t=300,192,bob@example.org 2:t=300,225,Long~mail 2:t=300,260,$LONG_TEXT 2:260,578"
+VII_MAIL="35:393,578 25:215,578 3:t=300,192,01B001 2:t=300,225,Test~subject 2:t=300,260,Short~body~from~the~Palm 2:260,578"
+VII_LONG_MAIL="35:215,578 3:t=300,192,01B001 2:t=300,225,Long~mail 2:t=300,260,$LONG_TEXT 2:260,578"
 # Palm VIIx: Launcher, ABCNEWS, US (the test index).
 VIIX_INDEX="35:232,225 25:212,332"
 # Scroll the index to its end, open the missing page, OK on its error, then the secure page (the two rows
@@ -49,7 +49,7 @@ I705_MAIL="35:350,578 3:505,495 2:232,563"
 # outgoing mail, More... (the gateway it goes to), OK on the three forms.
 I705_SMTP="35:385,566 3:200,730 3:398,140 3:400,180 4:352,566 4:t=400,405,user@example.org 2:t=490,510,Test~User 2:348,566 4:225,566 3:225,566 3:222,566"
 # MultiMail: New, To, Subject, body, Send; then the Sent folder.
-I705_SEND="3:208,578 4:t=400,190,bob@example.org 2:t=400,308,Test~from~the~i705 2:t=380,400,Short~body~from~the~Palm~i705 2:210,578 20:580,138 2:480,275"
+I705_SEND="3:208,578 4:t=400,190,01C705 2:t=400,308,Test~from~the~i705 2:t=380,400,Short~body~from~the~Palm~i705 2:210,578 20:580,138 2:480,275"
 
 MAIL_CMDS='reset-soft;launch WMessaging'
 LAUNCHER_CMDS='reset-soft;launch Launcher'
