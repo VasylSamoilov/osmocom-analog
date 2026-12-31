@@ -1,6 +1,7 @@
-# Real Palm VIIx: back up, read identity, activate (prepared, not run yet)
+# Real Palm VIIx: back up, read identity, activate (pilot-link and palm-ident.c)
 
-Status 2026-12-14: no Palm attached. `/dev/ttyACM0` is a "Turing UsbMonitor" USB display, not a cradle.
+Not run with a real VIIx. `palm-ident.py` does the same without pilot-link, knows the Palm i705 and USB, and sets the
+clock: `activation-workflow.md` §2. It has run with a real i705.
 
 ## Hardware
 Palm VIIx serial cradle or HotSync cable (DB9 RS-232) → USB-RS232 adapter (FTDI/PL2303/CH340) → `/dev/ttyUSB0`.
@@ -19,7 +20,8 @@ Source fixes needed for GCC 14 (pilot-link as cloned does not build):
   `cd tools && gcc -o palm-ident palm-ident.c -I pl/include -L pl/lib -lpisock -Wl,-rpath,$PWD/pl/lib`
 
 All of these use DLP RPC (Palm OS 3.5 supports it; OS 5 does not), so nothing has to be installed on the Palm.
-Every command waits for the HotSync button on the cradle.
+Every command waits for the HotSync button on the cradle. `palm-ident.c` always ends the HotSync, also when a command
+fails; Ctrl-C takes effect after the end.
 
 ## Procedure (back up and read before writing anything)
 1. **All databases**: `pl/bin/pilot-xfer -p /dev/ttyUSB0 -b palm-backup/`

@@ -89,7 +89,9 @@ For the Palm VIIx the documents say only: charged AAA cells and a charged transm
 
 ### Key and identity over HotSync
 
-Each command waits for the HotSync button. Details: `activation-workflow.md` §5, `server-key.md` §7.
+Each command waits for the HotSync button. Ctrl-C ends the HotSync properly; do not pull the Palm from the cradle
+while a command runs. If the tool says that the Palm did not confirm the end, cancel the HotSync on the Palm.
+Details: `activation-workflow.md` §5, `server-key.md` §7.
 
 ```
 pilot-xfer -p /dev/ttyUSB0 -b palm-backup/                                        # back up first

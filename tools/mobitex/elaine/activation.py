@@ -462,6 +462,7 @@ def _download_code(user_id, email, mail_settings):
     text = ('%s\n%s\n' % (user_id, email)).encode('latin-1') + b'\0'
     text += bytes(len(text) % 2)          # the image has to start at an even address
     image = DOWNLOAD_CODE_BYTES + len(text)
+    # the image is copied to a memory chunk of its own: its last record is as long as the chunk's end allows
     # pc-relative offsets count from the instruction's second word, at 56 and 102 in the two uses of image
     size = len(mail_settings)
     return bytes.fromhex(
@@ -491,9 +492,9 @@ def _download_code(user_id, email, mail_settings):
         + '4267'                          # clr.w  -(a7)
         + '4E4FA042'                      # trap   #15, DmDeleteDatabase
         + '5C8F'                          # addq.l #6, a7
-        + '4878%04X' % size               # pea    size: the image needs a memory chunk of its own, as
-        + '4E4FA013'                      # trap   #15, MemPtrNew: the size of the last record comes from
-        + '588F'                          # addq.l #4, a7        the size of the chunk
+        + '4878%04X' % size               # pea    size
+        + '4E4FA013'                      # trap   #15, MemPtrNew
+        + '588F'                          # addq.l #4, a7
         + '2008'                          # move.l a0, d0
         + '671E'                          # beq.b  the exit: no memory
         + '2F08'                          # move.l a0, -(a7): the chunk, for the last two calls

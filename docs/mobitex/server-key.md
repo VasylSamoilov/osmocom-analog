@@ -321,6 +321,7 @@ If two key files have the same version, the one listed last in `ELAINE_KEYS` win
 ## 12. Undo
 
 - `palm-ident.py del-key` empties `'SECU','PK'` and deletes the cache. The Palm is back on its built-in Palm.Net key.
+- The tool ends each HotSync properly, also after an error and after Ctrl-C (`activation-workflow.md` §2).
 - `palm-ident.py deactivate` sets MAN 0 and no user name (VII, VIIx), so Activate runs again.
 - Or restore the `pilot-xfer` backup.
 

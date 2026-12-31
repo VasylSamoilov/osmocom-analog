@@ -392,7 +392,7 @@ NET_WRITE_CHUNK = 4096        # the header and each such part of the data are wr
 NET_HELLO = 0x90
 NET_HELLO_BYTES = 22
 NET_LAST_TXID = 0xFE
-# the desktop's two answers of the handshake, as Palm's own desktop software sends them
+# the computer's two messages of the handshake; the Palm answers each
 NET_ANSWER_1 = bytes.fromhex('12010000000000000020000000' '24ffffffff3c003c000000000000000000c0a8a51f04270000'
                              '000000000000000000000000')
 NET_ANSWER_2 = bytes.fromhex('13010000000000000020000000' '20ffffffff003c003c00000000000000010000000000000000'

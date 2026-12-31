@@ -303,7 +303,8 @@ int main(int argc, char **argv)
 		rc = -1;
 	}
 	if (dlp_EndOfSync(sd, rc < 0 ? dlpEndCodeOther : dlpEndCodeNormal) < 0) {
-		fprintf(stderr, "the Palm did not confirm the end of the HotSync: if it still shows HotSync, cancel it there\n");
+		fprintf(stderr, "the Palm did not confirm the end of the HotSync: "
+			"if it still shows HotSync, cancel it there\n");
 		rc = -1;
 	}
 	pi_close(sd);
