@@ -249,6 +249,8 @@ only the user can write to them, as with the socket: `pocsag_msg_send`, `flex_ms
 `golay_msg_send`, `ermes_msg_send`, `nmt_sms_deliver`, `nmt_cmd`, `mpt1327_cmd`, `amps_control` and
 `rds_paging_send` in `$XDG_RUNTIME_DIR/osmocom/`. A path given with the option of the FIFO is
 used as it is, and that FIFO gets the mode that the mask of the process leaves of 0666.
+A FIFO that another program reads stays with it: the program started later says so and runs without one, unless
+it gets another path. A FIFO that nobody reads is replaced. A path with a file that is no FIFO is refused.
 
 A call between two phones of the network (`-x`) is two calls, one for each phone.
 

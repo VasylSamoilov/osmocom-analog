@@ -4,6 +4,7 @@
 #include <string.h>
 #include <unistd.h>
 #include <fcntl.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include "../libmobile/msg_fifo.h"
@@ -75,6 +76,42 @@ static void test_place(const char *given)
 	expect(msg_fifo_open(&own, NULL, NULL, NULL) < 0, "no path and no name: refused");
 }
 
+/* A pipe that is read by another program, a leftover, and a path with something else */
+static void test_taken(void)
+{
+	static msg_fifo_t first, second;
+	const char *path = "test_msg_fifo.taken";
+	struct stat st;
+	int fd;
+
+	unlink(path);
+	expect(msg_fifo_open(&first, path, "name", NULL) == 0 && first.fd >= 0, "the first program opens the pipe");
+	expect(msg_fifo_open(&second, path, "name", NULL) == 0 && second.fd < 0, "a second one runs without it");
+	msg_fifo_read(&second);
+	expect(msg_fifo_line(&second) == NULL, "and reads nothing");
+	msg_fifo_close(&second);
+	fd = open(path, O_WRONLY | O_NONBLOCK);
+	expect(fd >= 0 && write(fd, "still\n", 6) == 6, "the pipe is there after the end of the second one");
+	msg_fifo_read(&first);
+	expect(!strcmp(msg_fifo_line(&first) ? : "", "still"), "and the first one reads it");
+	if (fd >= 0)
+		close(fd);
+	/* the end of a program without its clean-up */
+	close(first.fd);
+	expect(msg_fifo_open(&second, path, "name", NULL) == 0 && second.fd >= 0, "a pipe that nobody reads is replaced");
+	msg_fifo_close(&second);
+	expect(stat(path, &st) < 0, "and removed at the end");
+
+	fd = open(path, O_WRONLY | O_CREAT, 0600);
+	expect(fd >= 0 && write(fd, "text", 4) == 4, "a file at the path");
+	if (fd >= 0)
+		close(fd);
+	expect(msg_fifo_open(&second, path, "name", NULL) == -EEXIST, "it is refused");
+	msg_fifo_close(&second);
+	expect(stat(path, &st) == 0 && st.st_size == 4, "and stays as it is");
+	unlink(path);
+}
+
 int main(void)
 {
 	static char text[MSG_FIFO_BUFFER + 1000];
@@ -116,6 +153,7 @@ int main(void)
 
 	close(fd);
 	test_place(path);
+	test_taken();
 	msg_fifo_close(&fifo);
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;

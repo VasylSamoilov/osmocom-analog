@@ -62,6 +62,7 @@ enum paging_signal;
 #include "../libtime/get_time.h"
 
 #include "../libcontrol/private.h"
+#include "../libcontrol/control_fifo.h"
 
 /* the default place of the paging FIFO: its name in the directory of the control sockets, and the
  * path as the help names it */
@@ -87,7 +88,7 @@ typedef struct station {
 	const char *rds_paging_pipe_path;
 	char paging_pipe_own[512];	/* the path at the default place */
 	int paging_pipe_fd;
-	int paging_pipe_made;	/* this station made the FIFO (it removes it at exit) */
+	struct stat paging_pipe_made;	/* the FIFO that this station made */
 	char paging_buf[4096];	/* paging FIFO: the partial line */
 	int paging_buf_len;
 
@@ -2485,38 +2486,30 @@ static void station_init_paging(station_t *s)
 		rc = 0;
 		if (s->rds_paging_pipe_path == rds_paging_pipe_default)
 			rc = control_private_path(s->paging_pipe_own, sizeof(s->paging_pipe_own), RDS_PAGING_PIPE_NAME);
-		if (rc < 0) {
-			errno = -rc;
-		} else {
+		if (rc >= 0) {
 			if (s->rds_paging_pipe_path == rds_paging_pipe_default)
 				s->rds_paging_pipe_path = s->paging_pipe_own;
-			unlink(s->rds_paging_pipe_path);
-			rc = mkfifo(s->rds_paging_pipe_path, (s->rds_paging_pipe_path == s->paging_pipe_own) ? 0600 : 0666);
+			rc = control_fifo_open(s->rds_paging_pipe_path, (s->rds_paging_pipe_path == s->paging_pipe_own) ? 0600 : 0666, &s->paging_pipe_made);
 		}
 		if (rc < 0) {
-			station_eprintf("Failed to create paging FIFO '%s': %s\n",
-				s->rds_paging_pipe_path, strerror(errno));
+			station_eprintf("Failed to create paging FIFO '%s': %s\n", s->rds_paging_pipe_path,
+				(rc == -EBUSY) ? "in use by another program" : (rc == -EEXIST) ? "a file that is no FIFO is there" : strerror(-rc));
 		} else {
-			s->paging_pipe_made = 1;
-			s->paging_pipe_fd = open(s->rds_paging_pipe_path, O_RDWR | O_NONBLOCK);
-			if (s->paging_pipe_fd < 0)
-				station_eprintf("Failed to open paging FIFO '%s': %s\n",
-					s->rds_paging_pipe_path, strerror(errno));
-			else {
-				char rpc_buf[80];
-				station_printf("RDS Paging enabled: %s, OPC=%d%s, PAC=%d%s",
-				       rds_paging_rpc_desc(s->rds_paging_rpc, rpc_buf, sizeof(rpc_buf)),
-				       s->rds_paging_opc,
-				       s->rds_paging_opc ? "" : " (no enhanced paging)",
-				       s->rds_paging_pac,
-				       s->rds_paging_pac ? "" : " (all areas)");
-				if (s->rds_paging_cc) {
-					const char *cname = mcc_name(s->rds_paging_cc);
-					printf(", intl MCC=%d (%s)",
-					       s->rds_paging_cc, cname ? cname : "unknown");
-				}
-				printf(", pipe: %s\n", s->rds_paging_pipe_path);
+			char rpc_buf[80];
+
+			s->paging_pipe_fd = rc;
+			station_printf("RDS Paging enabled: %s, OPC=%d%s, PAC=%d%s",
+			       rds_paging_rpc_desc(s->rds_paging_rpc, rpc_buf, sizeof(rpc_buf)),
+			       s->rds_paging_opc,
+			       s->rds_paging_opc ? "" : " (no enhanced paging)",
+			       s->rds_paging_pac,
+			       s->rds_paging_pac ? "" : " (all areas)");
+			if (s->rds_paging_cc) {
+				const char *cname = mcc_name(s->rds_paging_cc);
+				printf(", intl MCC=%d (%s)",
+				       s->rds_paging_cc, cname ? cname : "unknown");
 			}
+			printf(", pipe: %s\n", s->rds_paging_pipe_path);
 		}
 	}
 
@@ -2936,13 +2929,8 @@ static void station_exit(station_t *s)
 	signal_meter_free(s->meter);
 	s->meter = NULL;
 	/* Clean up paging pipe */
-	if (s->paging_pipe_fd >= 0)
-		close(s->paging_pipe_fd);
+	control_fifo_close(s->paging_pipe_fd, s->rds_paging_pipe_path, &s->paging_pipe_made);
 	s->paging_pipe_fd = -1;
-	/* only the FIFO this station made (another station's may be there) */
-	if (s->paging_pipe_made)
-		unlink(s->rds_paging_pipe_path);
-	s->paging_pipe_made = 0;
 
 	/* Clean up protocol servers */
 	if (s->xdr_enabled)

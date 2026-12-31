@@ -42,7 +42,8 @@
 #include "frame.h"
 #include "stations.h"
 #include "main.h"
-#include "control_fifo.h"
+#include "../libcontrol/control_fifo.h"
+#include "../libcontrol/private.h"
 #include "amps_control.h"
 
 /* ============================================================
@@ -160,6 +161,9 @@
  *   echo "power,5551234567,3" > $XDG_RUNTIME_DIR/osmocom/amps_control
  *   echo "flash,5551234567,Hello World,0,3" > $XDG_RUNTIME_DIR/osmocom/amps_control
  * ============================================================ */
+/* the default place of the control FIFO: its name in the directory of the control sockets */
+#define AMPS_CONTROL_FIFO_NAME		"amps_control"
+#define AMPS_CONTROL_FIFO_DEFAULT	CONTROL_PRIVATE_DIR "/" AMPS_CONTROL_FIFO_NAME
 static const char control_fifo_default[] = AMPS_CONTROL_FIFO_DEFAULT;
 static char control_fifo_own[512];	/* the path at the default place */
 static const char *control_fifo = control_fifo_default;	/* --control-fifo, NULL: none */
@@ -1448,7 +1452,7 @@ int main_amps_tacs(const char *name, int argc, char *argv[], const char *toneset
 	if (control_fifo) {
 		rc = control_fifo_open(control_fifo, (control_fifo == control_fifo_own) ? 0600 : 0666, &control_fifo_stat);
 		if (rc == -EBUSY) {
-			fprintf(stderr, "Control FIFO '%s' is in use by another amps: this one runs without a FIFO (give --control-fifo <path>).\n", control_fifo);
+			fprintf(stderr, "Control FIFO '%s' is in use by another program: this one runs without a FIFO (give --control-fifo <path>).\n", control_fifo);
 		} else if (rc < 0) {
 			fprintf(stderr, "Failed to create Control FIFO '%s': %s!\n", control_fifo, strerror(-rc));
 			goto fail;

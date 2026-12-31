@@ -18,7 +18,6 @@ libamps_a_SOURCES = \
 	sysinfo.c \
 	auth.c \
 	esn.c \
-	control_fifo.c \
 	amps_control.c
 
 amps_SOURCES = \

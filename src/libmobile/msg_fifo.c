@@ -26,11 +26,13 @@
 #include <sys/stat.h>
 #include "../liblogging/logging.h"
 #include "../libtime/get_time.h"
+#include "../libcontrol/control_fifo.h"
 #include "msg_fifo.h"
 
 /* The named pipe at fifo_path, or the file of command lines (read as the
  * pipe is, in order; no pipe is made). Without a path the pipe is <name> in
- * the directory of the control sockets, with mode 0600. */
+ * the directory of the control sockets, with mode 0600. A pipe that another
+ * program reads stays with it: 0, and there is nothing to read here. */
 int msg_fifo_open(msg_fifo_t *fifo, const char *fifo_path, const char *name, const char *file)
 {
 	mode_t mode = 0666;
@@ -58,17 +60,17 @@ int msg_fifo_open(msg_fifo_t *fifo, const char *fifo_path, const char *name, con
 		fifo_path = fifo->own_path;
 		mode = 0600;
 	}
-	unlink(fifo_path);
-	if (mkfifo(fifo_path, mode) < 0) {
-		fprintf(stderr, "Failed to create message send FIFO '%s'!\n", fifo_path);
-		return -errno;
+	rc = control_fifo_open(fifo_path, mode, &fifo->made);
+	if (rc == -EBUSY) {
+		fprintf(stderr, "FIFO '%s' is in use by another program: this one runs without it (another path can be given).\n", fifo_path);
+		return 0;
+	}
+	if (rc < 0) {
+		fprintf(stderr, "Failed to create FIFO '%s' (%s)!\n", fifo_path, (rc == -EEXIST) ? "a file that is no FIFO is there" : strerror(-rc));
+		return rc;
 	}
 	fifo->fifo_path = fifo_path;
-	fifo->fd = open(fifo_path, O_RDWR | O_NONBLOCK);
-	if (fifo->fd < 0) {
-		fprintf(stderr, "Failed to open message send FIFO '%s'!\n", fifo_path);
-		return -errno;
-	}
+	fifo->fd = rc;
 
 	return 0;
 }
@@ -76,11 +78,11 @@ int msg_fifo_open(msg_fifo_t *fifo, const char *fifo_path, const char *name, con
 /* (also on a fifo never opened: static, all zero) */
 void msg_fifo_close(msg_fifo_t *fifo)
 {
-	if (fifo->fd > 0)
+	if (fifo->fifo_path)
+		control_fifo_close(fifo->fd, fifo->fifo_path, &fifo->made);
+	else if (fifo->fd > 0)
 		close(fifo->fd);
 	fifo->fd = -1;
-	if (fifo->fifo_path)
-		unlink(fifo->fifo_path);
 	fifo->fifo_path = NULL;
 }
 

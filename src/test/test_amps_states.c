@@ -23,7 +23,7 @@
 #include "../amps/frame.h"
 #include "../amps/dsp.h"
 #include "../libtime/get_time.h"
-#include "../amps/control_fifo.h"
+#include "../libcontrol/control_fifo.h"
 #include "../amps/amps_control.h"
 #include "../libcontrol/control.h"
 #include <osmocom/cc/g711.h>
