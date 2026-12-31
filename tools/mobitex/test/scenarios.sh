@@ -25,12 +25,12 @@ VII_LONG_MAIL="35:215,578 3:t=300,192,01B001 2:t=300,225,Long~mail 2:t=300,260,$
 # Palm VIIx: Launcher, ABCNEWS, US (the test index).
 VIIX_INDEX="35:232,225 25:212,332"
 # Scroll the index to its end, open the missing page, OK on its error, then the secure page (the two rows
-# above the last one, "sample applications").
-VIIX_WEB="$VIIX_INDEX 15:627,553 2:627,553 2:627,553 2:627,553 2:627,553 2:270,510 20:237,560 3:260,545"
+# above the last two, "sample applications" and "files for the Palm").
+VIIX_WEB="$VIIX_INDEX 15:627,553 2:627,553 2:627,553 2:627,553 2:627,553 2:270,477 20:237,560 3:260,512"
 # Palm VII: Launcher, ABCNEWS, US (the test index), scroll to its end, the sample applications, Weather,
 # Back, scroll the applications down, Photo.
 VII_DOWN=$(printf '1:626,553 %.0s' {1..7})
-VII_APPS="35:242,232 5:215,337 24:626,553 $VII_DOWN 1:251,571 30:236,301 30:464,139 3:626,553 $VII_DOWN 1:392,490"
+VII_APPS="35:242,232 5:215,337 24:626,553 $VII_DOWN 1:251,538 30:236,301 30:464,139 3:626,553 $VII_DOWN 1:392,490"
 # Open each test page of the index in turn, going back to the index once it has arrived: a 512-byte
 # MPAK takes about 1.4 s on air, the 4 KB page 9 of them and the 8 KB page 17.
 VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 25:472,140 6:220,482 35:472,140 6:220,515 12:472,140 6:220,548 15:472,140 6:220,581 15:472,140"
@@ -39,7 +39,7 @@ VIIX_PAGES="$VIIX_INDEX 15:220,316 15:472,140 6:220,449 25:472,140 6:220,482 35:
 I705_INDEX="22:233,560 3:265,395"
 # Page the index down to its end (the pen held on the scroll bar below its thumb), open the missing
 # page, OK on its error, then the secure page.
-I705_WEB="$I705_INDEX 25:p=627,530 3:260,503 25:233,560 3:260,536"
+I705_WEB="$I705_INDEX 25:p=627,530 3:260,470 25:233,560 3:260,503"
 # Open test pages of the index in turn (minimal, 1024, 4096 and 8192 bytes, images, error reply),
 # going back to the index after each; OK on the error reply.
 I705_PAGES="$I705_INDEX 25:220,251 25:472,138 6:220,383 25:472,138 6:220,449 30:472,138 6:220,482 40:472,138 6:220,515 45:472,138 6:220,548 25:233,560"
