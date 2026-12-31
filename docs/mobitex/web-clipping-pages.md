@@ -202,10 +202,10 @@ Screenshots (emulated Palm VII, 2026-12-20):
 | ![](palm-vii/app-history.png) History list | ![](palm-vii/app-chart.png) quote, chart view | ![](palm-vii/app-section.png) news section |
 | ![](palm-vii/app-booked.png) booked (https POST) | ![](palm-vii/app-listbox.png) list box: two items highlighted | |
 
-## Pages from the web (ELAINE_WEB=1)
+## Pages from the web
 
-With `ELAINE_WEB=1` Elaine fetches a page it has no page for from the Internet and converts it to CML
-(`tools/mobitex/elaine/web.py`). Without it, such a URL gets the test index.
+Elaine fetches a page it has no page for from the Internet and converts it to CML
+(`tools/mobitex/elaine/web.py`). With `ELAINE_WEB=0`, such a URL gets the test index.
 
 ### Which URLs go to the web
 
@@ -277,7 +277,7 @@ for a Wikipedia article that does not exist. A failed Wikipedia search shows "Wi
 
 ### The test index's Web section
 
-With `ELAINE_WEB=1` the test index (`http://test.mobitex/`) ends with a Web section:
+Without `ELAINE_WEB=0` the test index (`http://test.mobitex/`) ends with a Web section:
 
 - Links: FrogFind search, 68k.news, wiby.me search, DuckDuckGo lite, Legible News, CNN lite, BBC News
   (with pictures), NPR News (with pictures), TheOldNet. The two news links are RSS feeds.
@@ -293,7 +293,7 @@ With `ELAINE_WEB=1` the test index (`http://test.mobitex/`) ends with a Web sect
 
 | variable | default | what |
 |---|---|---|
-| `ELAINE_WEB` | off | `1`: pages Elaine does not have are fetched from the web |
+| `ELAINE_WEB` | `1` | pages Elaine does not have are fetched from the web; `0`: they are not |
 | `ELAINE_WEB_TIMEOUT` | 60 | seconds a fetch may take |
 | `ELAINE_WEB_HTML_MAX` | 2000000 | bytes of HTML read at most |
 | `ELAINE_WEB_CML_MAX` | 8000 | bytes of CML per part of a page |

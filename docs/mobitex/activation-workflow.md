@@ -49,18 +49,43 @@ keeps its radio identity, proxy address, user name and server key in non-volatil
 and write.
 
 ```
-palm-ident.py [-p /dev/ttyUSB0] [-b 57600] [-d] COMMAND
+palm-ident.py [-p /dev/ttyUSB0 | -p usb] [-b 57600] [-d] COMMAND
   info                everything: ROM version, HotSync user, ROM tokens (snum, mbtx), identity, key, batteries
-  read                radio identity ('rdio' #3: MAN, network id), 'inet' IP / UN / it
+  read                radio identity ('rdio' #3: MAN, network id), 'inet' IP / UN / it; i705: also the user number,
+                      the address and the activation key
   read-key            the server key 'SECU' 'PK'
   set-key HEX|FILE    install our key (Key2 record as hex, or the palmsec.py key file); clears the key cache
   del-key             remove it: back to the built-in Palm.Net key; clears the key cache
-  set-man MAN [USER]  write a MAN directly, without Activate (test shortcut, VIIx only)
-  deactivate          MAN 0 and no user name: the unit counts as not activated again
+  activate MAN [USER] VII, VIIx: write a MAN directly, without Activate (test shortcut)
+  activate MAN ADDRESS
+                      i705: the MAN, the user number ('sofp' 'SP', the MAN in 16 digits) and the address
+                      ('skyw' 'EM')
+  deactivate          MAN 0 and no user name, on the i705 also no user number and no address: the unit counts as
+                      not activated again
+  restore FILE        write back an activation saved by activate or deactivate
+  del-download        i705: delete the "Activation Download" database an interrupted activation leaves
+                      ("Download Error" in Activate). The Palm opens it at each soft reset and then cannot
+                      delete it: hold the scroll-up button during a reset, run this, then soft-reset
   battery             transmitter (NiCd) and AAA voltages
+  clock               the Palm's date and time, the difference to this computer's, and its time zone
+  set-clock [TIME [ZONE]]
+                      set them. TIME: now (default) or "2026-12-31 16:20"; ZONE: Europe/Kyiv or GMT+02:00
+                      (default: this computer's). Palm OS 3 keeps no time zone: only the date and time are set
 ```
 Every command waits for the HotSync button and ends the session itself. `-d` prints every packet.
-Tested against a simulated Palm (all commands), not yet against a real unit.
+`activate` and `deactivate` first save the unit's records into `activation-<MAN>-<time>.json` in the current
+directory; `restore` accepts the file only on the same unit (ROM serial number). Soft-reset the Palm afterwards.
+On a real i705 `read`, `set-key`, `deactivate`, `clock` and `set-clock` work
+(2026-12-31); `activate` and `restore` are tested against a simulated Palm only.
+
+`set-key` and `activate` also set the clock and time zone to this computer's. A Palm whose battery was empty starts
+with a wrong date. On a real i705 with its clock in December 1999 the Clock alarm did not ring, and pushed mail, which
+MMNotify fetches from a 40 s alarm, was fetched minutes late or only after a program that sets an alarm was opened.
+With the date and time set, three mails in a row were fetched 43 or 44 s after the notice, the last one after
+`set-clock` (2026-12-31). Why the alarms fail before that is not known.
+
+The time is set with DLP SetSysDateTime (0x14), whose handler calls `TimSetSeconds` as the Date & Time panel does; the
+time zone with `PrefSetPreference`, preferences 43 (minutes east of GMT) and 44 (minutes of summer time).
 
 ## 3. What you need
 
@@ -88,7 +113,8 @@ python3 tools/mobitex/elaine/palmsec.py pub ~/osmocom-key.json         # the Pal
    - Note the transmitter voltage: if Diagnostics says the charge is low, let it charge first.
 3. **Install our key**: `python3 tools/mobitex/palm-dlp/palm-ident.py -p /dev/ttyUSB0 set-key ~/osmocom-key.json`
    It writes `'SECU','PK'` and deletes "Local Security Database", the RAM database where the Palm keeps the key it used
-   last (otherwise it would go on with the old one). Check: `palm-ident.py read-key` shows `Key2 record, key version 100`.
+   last (otherwise it would go on with the old one). It also sets the Palm's clock and time zone.
+   Check: `palm-ident.py read-key` shows `Key2 record, key version 100`.
 4. Leave the proxy address at the default 10.1.134.165 (`'inet','IP'`; Prefs → Wireless → Proxy → Default): our
    network answers on it.
 
@@ -188,7 +214,17 @@ PALM_NVPREFS=/tmp/nv.txt PALM_DIR=<palm dir> EMU_CMDS=reset-hard python3 bridge/
 
 The i705 checks its activation key on the unit and sends a request without registration fields (type 3); after
 the grant its Activate downloads "additional activation components" and **runs** them. This section is read from
-the ROM's code, and the download was run on the emulated i705.
+the ROM's code, and the download was run on the emulated i705. On a real i705 the whole activation works over the
+air (2026-12-31): `deactivate` over USB, soft-reset, Activate with the key, a new MAN from the server, the download;
+the Palm then says that it is activated and sends its new user id with its requests.
+
+**The activation key.** Five digits, a check number over the radio serial number and its extension (the last two
+longs of the ROM token `'mbtx'`); it does not depend on the MAN. `palm-ident.py read` shows it. Checked on the
+emulated i705: the same value as the ROM's `PrvGetVerificationKeyValue`.
+
+**A unit activated before.** `palm-ident.py deactivate`, soft-reset, then Activate with the key. The server knows
+a unit by serial number and extension: an account with the same identity in `spool/accounts.json` gets its MAN
+again, a new unit gets the next free MAN and the user name `palm<MAN>`.
 
 **The download.** `http://<host>/PrcDL?...&offset=<bytes so far>` (conversion 3), in responses of 4096 bytes:
 a response of exactly 4096 bytes makes Activate ask for the next one, any other length ends the download.
@@ -210,8 +246,17 @@ Its parameter block:
 | +0xC | 4 | 0 |
 | +0x10 | 1 | 0 |
 
-The application may call system traps (an NV preference write from it worked); NetLib and database writes are
-not tested.
+The application may call system traps: an NV preference write and creating a database work; NetLib is not tested.
+
+**Mail settings.** Our application also creates the database `__MMDevice` with the mail settings (`mailsetup.py`).
+Activate then shows "To apply your email settings, the MultiMail Deluxe email application will now be run" and the
+button Run MultiMail; MultiMail takes the settings over when it starts. Tested on the emulated i705: a mail was sent
+after the activation with no settings entered. `DmCreateDatabaseFromImage` gets a memory chunk of its own: called with
+an address inside the application's code it ended in a Fatal Exception. The settings are in RAM: after a loss of power
+fetch them again from `http://setup.mobitex/`.
+
+**New mail notices** (push) need a unit that has these settings: `web-clipping-and-mail.md`, "Palm i705: new mail
+notices".
 
 **Outputs.**
 
@@ -226,4 +271,6 @@ not tested.
 Both line ends must lie within the buffer's first 512 bytes. Activate reads nothing else after the launch. It
 deletes the `gafu` application afterwards; a downloaded database of another type stays installed. Our download
 (`activation.py`, `download`) is one `gafu` code resource that returns the MAN in decimal as the user id and
-`<user name>@<domain>` as the address.
+`<user name>@<domain>` as the address. `tools/mobitex/elaine/activation-download.prc` is that application for
+MAN 01B001, `palm01b001@mobitex.local`; the server builds one for each unit. To write one to a file:
+`python3 activation.py prc MAN USER DOMAIN FILE`. Its 68000 code is in `_download_code`, instruction by instruction.

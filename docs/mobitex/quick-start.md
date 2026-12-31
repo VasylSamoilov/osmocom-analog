@@ -2,8 +2,8 @@
 
 From a built tree and a USRP B210 to an activated Palm doing web clipping, mail and IP tests. Each step points to the
 document with the details. On air this has been done with a real Palm VII (Palm OS 3.2,
-`real-palm-run-2026-12-19.md`); the Palm VIIx and the Palm i705 have so far run only in the patched emulator. The
-steps are the same for a real VIIx, but that is not tested.
+`real-palm-run-2026-12-19.md`) and a real Palm i705 (Palm OS 4.1, section 4a); the Palm VIIx has so far run only in
+the patched emulator. The steps are the same for a real VIIx, but that is not tested.
 
 Transmit only with the operator's OK and a licence for the band.
 
@@ -14,7 +14,7 @@ tree unless a step says otherwise.
 
 The tree built as in the top `README` (Installation), with UHD found by configure (`libuhd-dev uhd-host`), so that
 `src/mobitex/mobitex` and `src/recalibrate/recalibrate` exist. Elaine needs Python 3, Pillow and PyCryptodome;
-`ELAINE_WEB=1` also wants `python3-readability`; MbxTest needs prc-tools-remix and pilrc, `mbxremote.py` needs
+web pages also want `python3-readability`; MbxTest needs prc-tools-remix and pilrc, `mbxremote.py` needs
 `python3-serial`. The full list: `tools/mobitex/README.md`, "Prerequisites". For the Palm: a HotSync cradle or
 serial cable and a USB-serial adapter (`/dev/ttyUSB0`, your user in `dialout`), and pilot-link for `pilot-xfer`
 (build notes in `real-palm-dlp-tools.md`).
@@ -100,7 +100,9 @@ python3 tools/mobitex/palm-dlp/palm-ident.py -p /dev/ttyUSB0 read-key           
 
 - `info` shows `temporary MAN: not activated` for a unit ready for Activate. A unit activated before (MAN 0x30 or
   more and a user name) needs `palm-ident.py deactivate` and a soft reset first.
-- `set-key` also deletes "Local Security Database", the Palm's cache of the key it used last.
+- `set-key` also deletes "Local Security Database", the Palm's cache of the key it used last, and sets the Palm's
+  clock and time zone to this computer's. `clock` shows them, `set-clock` sets them alone. Set the clock of a Palm
+  that lost power: with a wrong date its alarms and pushed mail can stall.
 - Leave the proxy address at the default, 10.1.134.165 (Prefs → Wireless → Proxy → Default): our network answers
   on it.
 - `pilot-xfer` is pilot-link's; if you built it as in `real-palm-dlp-tools.md`, it is `pl/bin/pilot-xfer` there.
@@ -120,11 +122,13 @@ Three programs, each in its own terminal.
 
 ```
 cd tools/mobitex/elaine
-ELAINE_KEYS=~/osmocom-key.json ELAINE_WEB=1 python3 elaine.py
+ELAINE_KEYS=~/osmocom-key.json ELAINE_BASE_FIFO=~/mobitex-text.fifo python3 elaine.py
 ```
 
-`ELAINE_WEB=1` fetches pages Elaine does not have from the Internet and adds a Web section to the test index; leave
-it out for Elaine's own pages only (`web-clipping-pages.md`, "Pages from the web"). At start it logs
+`ELAINE_BASE_FIFO` is for a Palm i705 only: new mail notices go to the base through this FIFO (its `--fifo` below).
+
+Elaine fetches pages it does not have from the Internet and has a Web section in its test index; set
+`ELAINE_WEB=0` for Elaine's own pages only (`web-clipping-pages.md`, "Pages from the web"). At start it logs
 `elaine: https key version 100 from ...`; it logs to the terminal. Mail spool and accounts: `tools/mobitex/elaine/spool/`.
 
 **The echo server** for MbxTest's TCP and UDP tests: echoes on port 7007 on all addresses; MbxTest's Host and Port
@@ -138,7 +142,8 @@ python3 tools/mobitex/palm-test/echo-server.py
 
 ```
 OUT_DIR=~/mobitex-runs TXGAIN=45 RXGAIN=25 PPM=<measured> \
-  tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061 --gateway-tun mbx0
+  tools/mobitex/sdr/base-run.sh --gateway 127.0.0.1:4061 --gateway-tun mbx0 \
+  --fifo ~/mobitex-text.fifo
 ```
 
 - `TXGAIN=45 RXGAIN=25`: B210 gains in dB, the values we use with the Palm next to the antenna (the script's
@@ -177,7 +182,7 @@ TCP connection and datagram with the Palm's address (10.<its MAN>).
    first one Elaine grants is 0x01B001).
 3. **Web clipping:** open any built-in application's page (e.g. ABCNEWS → Science); a host Elaine has no pages for
    gets its test index, "Mobitex tests". It has the test pages, the sample applications, "secure page (https)"
-   (shows "Secure test" with our key) and, with `ELAINE_WEB=1`, the Web section at its end (links, Open URL,
+   (shows "Secure test" with our key) and, unless `ELAINE_WEB=0`, the Web section at its end (links, Open URL,
    Wikipedia search). Details: `web-clipping-pages.md`, `web-clipping-and-mail.md`.
 4. **Mail:** iMessenger → Check & Send. Sent mail lands in `tools/mobitex/elaine/spool/sent/`; mail for the Palm
    goes in `spool/inbox/<MAN>/`. Test mails: `python3 tools/mobitex/elaine/mkmail.py -m 01B001 <case>` (no case:
@@ -192,6 +197,21 @@ TCP connection and datagram with the Palm's address (10.<its MAN>).
    With the Palm in its cradle it can also be driven from the PC: `python3 tools/mobitex/palm-test/mbxremote.py run
    all -l all.log` (`tools/mobitex/palm-test/README.md` §5).
 
+## 4a. Palm i705
+
+It connects over USB: `palm-ident.py -p usb`, then the HotSync button on the cradle.
+
+1. `palm-ident.py -p usb read` shows the activation key, five digits. Then `set-key ~/osmocom-key.json` (it also
+   sets the clock and time zone). A unit activated before: `deactivate`.
+2. Soft-reset the Palm.
+3. Activate on the Palm, with that key. It gets a MAN, downloads a small application from Elaine with its user id,
+   address and mail settings, and offers **Run MultiMail**: tap it, MultiMail takes the settings over.
+4. Mail: Get Mail in MultiMail fetches what is in `spool/inbox/<MAN>/`. With the radio Always On (Wireless
+   preferences) a new mail is announced to the Palm, which fetches it by itself about 45 s later.
+
+After a loss of power: `set-clock`, and the mail settings again from `http://setup.mobitex/`. "Download Error" in
+Activate: `del-download`. Details: `activation-workflow.md` §2 and §10, `web-clipping-and-mail.md`.
+
 ## 5. Stopping
 
 Ctrl-C in each terminal, or `kill <PID>` (the base's PID: `pgrep -x mobitex`). Stop the base, and so the
@@ -204,6 +224,7 @@ transmitter, as soon as the tests are done. Delete `mbx0` if you like: `sudo ip 
 | The Palm finds no coverage, or no `RX Frame` lines from it | the base's frequency: `PPM` and the channel, `palm-vii-frequency.md` §5; the batteries (section 2): a refused radio sends nothing |
 | Activation: Transaction Timed Out, or Elaine logs `not answered: ...` | the key: Elaine started with `ELAINE_KEYS`, the Palm holds the same key (`read-key`): `server-key.md` §13, `activation-workflow.md` §8 |
 | The radio does not power up, MbxTest says `radio unavailable: charging` | a transmitter charge runs or is suspended; wait, or see section 2: `palm-vii-charging.md` §7, §8 |
-| "Page not found. (404)" | a missing page on a host Elaine serves (`test.mobitex`, `pages/<host>/`). Any other host gets the test index without `ELAINE_WEB`; with it, only the built-in applications' hosts do and the rest is fetched from the web: `web-clipping-and-mail.md`, "Missing pages" |
+| "Page not found. (404)" | a missing page on a host Elaine serves (`test.mobitex`, `pages/<host>/`). Any other host gets the test index with `ELAINE_WEB=0`; without it, only the built-in applications' hosts do and the rest is fetched from the web: `web-clipping-and-mail.md`, "Missing pages" |
+| i705: new mail comes only with Get Mail | the Palm's date and time (`palm-ident.py -p usb clock`), the radio Always On, `ELAINE_BASE_FIFO` and `--fifo` on the same path: `web-clipping-and-mail.md`, "Palm i705: new mail notices" |
 | UDP fails to a 10.x.y.z host | expected: use 172.31.255.254 (`ip-routing.md`) |
 | You want to try it without a radio | the emulator path: `tools/mobitex/README.md`, the end-to-end check under "Prerequisites"; activation on the emulator: `activation-workflow.md` §9 |

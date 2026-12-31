@@ -36,7 +36,7 @@ in tests on 2026-12-15, and what Elaine does about it.
 
 - A page missing on a host Elaine serves (`test.mobitex`, `pages/<host>/`) gets the error reply: the Palm shows
   "Page not found. (404)". A host Elaine has no pages for at all gets the test index, so the built-in apps (ABCNEWS,
-  Moviefone, ...) still reach the tests; with `ELAINE_WEB=1` only the built-in apps' hosts do, any other host is
+  Moviefone, ...) still reach the tests; unless `ELAINE_WEB=0`, only the built-in apps' hosts do, any other host is
   fetched from the web (web-clipping-pages.md, "Pages from the web").
 
 ## Your own pages
@@ -143,6 +143,25 @@ in tests on 2026-12-15, and what Elaine does about it.
   characters) is refused the same way ("Request too big").
 - **Mail between Palms:** a mail to one of our users (`user`, `user@<ELAINE_DOMAIN>`) also goes into that Palm's inbox,
   from `<sender's user>@<ELAINE_DOMAIN>`.
+
+## Palm i705: new mail notices
+
+The i705's MultiMail fetches mail when it is told that some has arrived. Elaine (`mmgateway.py`) writes a notice for
+each new file in `spool/inbox/<MAN>/` to the base's message FIFO, and the base sends it as a TEXT message:
+
+- Start the base with `--fifo PATH` and Elaine with `ELAINE_BASE_FIFO=PATH`. Without it mail waits for Get Mail.
+- Notices go only to units known to use MultiMail: one that was activated here, fetched its settings from
+  `http://setup.mobitex/` or used MultiMail before.
+- The line in the FIFO is `TEXTHEX <MAN> <hex>`, a text message of any bytes: the byte 2, `rfc822/message` and a zero
+  byte, then message id, source, key, sender, subject and date, each ending in a zero byte (an empty one is two zero
+  bytes).
+- The base's mailbox (on by default, `--mailbox 0` turns it off) keeps a notice for a Palm that is off the air.
+- The Palm fetches the mail about 40 s after the notice. On a real i705, radio Always On, three in a row were fetched
+  43 or 44 s after it (2026-12-31).
+- The 40 s are an alarm on the Palm. With the clock in December 1999 after a loss of power, it did not run in time:
+  set the date and time (`palm-ident.py set-clock`).
+- **Known fault:** now and then the Palm asks for airtime, gets it and sends nothing (5 of about 50 requests on
+  2026-12-31, cause not known). The mail then stays on the server until Get Mail.
 
 ## Diagnostics tests
 

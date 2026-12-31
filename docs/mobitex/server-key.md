@@ -182,8 +182,8 @@ Where the i705 looks for the key: its Security Library reads `'SECU','PK'` with 
 code (0x1D09), falls back to the application preference `'SECU','PK'` (Saved Preferences) instead; with no key of
 ours it falls back to the Key2 records in its ROM (versions 9 and 0 are there; which one it takes was not
 traced). On the emulator the preset NV preference was
-used (the https request named key version 100). That `palm-ident.py set-key` works on a real i705 the same way is
-an inference from this, not tested.
+used (the https request named key version 100). On a real i705 `palm-ident.py -p usb set-key` wrote the record and
+read it back.
 
 ## 4. Where the Palm keeps the key
 
@@ -233,6 +233,8 @@ python3 tools/mobitex/elaine/palmsec.py pub ~/osmocom-key.json                 #
   Palm OS SDK).
 - Nothing is installed on the Palm.
 - `palm-ident.c` does the same through pilot-link.
+- A Palm on USB (the i705's cradle): `-p usb` instead of the port. Its ports exist only during a HotSync; the tool
+  waits for them.
 
 1. **Back up** the Palm, and press HotSync when asked:
    `pilot-xfer -p /dev/ttyUSB0 -b palm-backup/`
@@ -244,6 +246,7 @@ python3 tools/mobitex/elaine/palmsec.py pub ~/osmocom-key.json                 #
    - It accepts the key file, or the Key2 record as hex. Anything other than a 54-byte record starting with `Key2` is
      refused.
    - It writes `'SECU','PK'`, then **deletes "Local Security Database"**, then shows the key it just wrote.
+   - It sets the Palm's clock and time zone to this computer's (alone: `set-clock`; `activation-workflow.md` §2).
 4. **Check it**:
    `palm-ident.py -p /dev/ttyUSB0 read-key` should show `Key2 record, key version 100`.
 5. Leave the proxy address at the default, 10.1.134.165 (Prefs → Wireless → Proxy → Default).
@@ -318,7 +321,7 @@ If two key files have the same version, the one listed last in `ELAINE_KEYS` win
 ## 12. Undo
 
 - `palm-ident.py del-key` empties `'SECU','PK'` and deletes the cache. The Palm is back on its built-in Palm.Net key.
-- `palm-ident.py deactivate` sets MAN 0 and no user name, so Activate runs again.
+- `palm-ident.py deactivate` sets MAN 0 and no user name (VII, VIIx), so Activate runs again.
 - Or restore the `pilot-xfer` backup.
 
 ## 13. Troubleshooting
@@ -355,9 +358,10 @@ If two key files have the same version, the one listed last in `ELAINE_KEYS` win
 | `palmsec.py` crypto, both directions | `selftest`, and the same values as the emulated Palm |
 | https pages with our key, emulated Palm VIIx (unmodified Palm OS 3.5) | works |
 | https pages with our key, emulated Palm i705 (unmodified Palm OS 4.1, scheme 1 §3.7) | works (`test.mobitex/secure`, and the sample bank's https form: its sign-in POST to `apps/bank/accounts` gives the accounts page with the handheld's MAN from `%deviceid`); the key preset through `PALM_SECU_PK` / `PALM_NVPREFS` |
-| `palm-ident.py set-key` / `read-key` on an i705 | not tested: the emulator has no HotSync link and no real i705 was used; the i705 reads the same `'SECU','PK'` record, so the same commands should apply |
+| `palm-ident.py -p usb` `read` and `set-key` on a real i705 (USB cradle) | works (2026-12-31): the key was written and read back; `https://test.mobitex/secure`: the server opened the request and answered encrypted, the screen was not checked |
 | Over-the-air activation with our key, emulated Palm VIIx | works end to end (`activation-workflow.md`) |
-| `palm-ident.py` (all commands) | tested against a simulated Palm, **not yet on a real unit** |
+| Over-the-air activation, real Palm i705 | works (2026-12-31); its request does not use the server key (`activation-workflow.md` §10) |
+| `palm-ident.py` (all commands) | tested against a simulated Palm, on a real i705 `read`, `set-key`, `deactivate`, `clock` and `set-clock` (the clock setting inside `set-key` and `activate`: simulated Palm only) |
 | Key change over the air | refused by an unmodified unit; accepted by a unit provisioned with our auth key (§14) |
 
 ## 16. Code map
