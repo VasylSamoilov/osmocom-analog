@@ -108,8 +108,9 @@ The pages start: `osmo-sdr-backend`, `recalibrate`, `osmoradio`, the pagers (`po
 `golay`, `ermes`, `mobitex`, `eurosignal`), the networks (`nmt`, `amps`, `tacs`, `jtacs`, `cnetz`,
 `bnetz`, `anetz`, `radiocom2000`, `imts`, `mpt1327`, `rtms`), `selcall`, `osmo-phone`, and `osmo-sdr-list` for the
 search of devices. No other program is started and no shell is used: the options go to the program as
-they are. A program runs without the console; what it prints is kept (the last 64 KiB) and shown.
-At most 16 run at once. File names in options are relative to the directory where `osmo-web` was
+they are. The page Use starts the telephone networks with `-t 0`: a call then shows when the phone rings and
+when it answers, and the network plays no tones to the other side. A program runs without the console; what it
+prints is kept (the last 64 KiB) and shown. At most 16 run at once. File names in options are relative to the directory where `osmo-web` was
 started. Stop sends the signal to end; a program that has not ended after 3 seconds is killed.
 When `osmo-web` ends, the programs it started are stopped too. A program that was started in
 another way is shown and can be changed, but not stopped from the pages.
