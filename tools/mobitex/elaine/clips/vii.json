@@ -1,0 +1,1017 @@
+{
+ "palm": "Palm VII",
+ "origin": "in the ROM (hidden program Setup), read from the copies in the memory of a Palm",
+ "https": "an https link works only with our key on the Palm (docs/mobitex/server-key.md); its page is the same as over http",
+ "apps": [
+  {
+   "app": "abcnews",
+   "local_links": {"file": 1, "mailto": 2, "page": 1},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {"text": "Headlines", "method": "GET", "url": "http://www.abcnews.go.com/palm/newsflash/index.html", "https": false, "sends": []},
+      {"text": "US", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/us/index.html", "https": false, "sends": []},
+      {"text": "World", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/world/index.html", "https": false, "sends": []},
+      {"text": "Biz", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/business/index.html", "https": false, "sends": []},
+      {"text": "Tech", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/tech/index.html", "https": false, "sends": []},
+      {"text": "Science", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/science/index.html", "https": false, "sends": []},
+      {"text": "Living", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/living/index.html", "https": false, "sends": []},
+      {"text": "Travel", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/travel/index.html", "https": false, "sends": []},
+      {
+       "text": "Entertainment",
+       "method": "GET",
+       "url": "http://www.abcnews.go.com/palm/sections/entertainment/index.html",
+       "https": false,
+       "sends": []
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "ESPN",
+   "local_links": {"file": 12, "mailto": 1, "page": 40},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {"text": "Top news", "method": "GET", "url": "http://espn.go.com/palm/news/index.html", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://espn.go.com/palm/nfl/sco.html", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://espn.go.com/palm/nba/sco.html", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://espn.go.com/palm/ncf/sco.html", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://espn.go.com/palm/soccer/mls/sco.html", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://espn.go.com/palm/mlb/sco.html", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://espn.go.com/palm/nhl/sco.html", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://espn.go.com/palm/ncb/sco.html", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://espn.go.com/palm/ncw/sco.html", "https": false, "sends": []},
+      {"text": "More sports...", "method": "GET", "url": "http://espn.go.com/palm/other/index.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_nfl.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/nfl/news.html", "https": false, "sends": []},
+      {"text": "Scores", "method": "GET", "url": "http://espn.go.com/palm/nfl/sco.html", "https": false, "sends": []},
+      {"text": "AFC", "method": "GET", "url": "http://espn.go.com/palm/nfl/stand_west.html", "https": false, "sends": []},
+      {"text": "NFC", "method": "GET", "url": "http://espn.go.com/palm/nfl/stand_east.html", "https": false, "sends": []},
+      {"text": "DAILY", "method": "GET", "url": "http://espn.go.com/palm/nfl/sco.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_nba.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/nba/news.html", "https": false, "sends": []},
+      {"text": "Scores", "method": "GET", "url": "http://espn.go.com/palm/nba/sco.html", "https": false, "sends": []},
+      {"text": "EAST", "method": "GET", "url": "http://espn.go.com/palm/nba/stand_east.html", "https": false, "sends": []},
+      {"text": "WEST", "method": "GET", "url": "http://espn.go.com/palm/nba/stand_west.html", "https": false, "sends": []},
+      {"text": "DAILY", "method": "GET", "url": "http://espn.go.com/palm/nba/sco.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_ncf.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/ncf/news.html", "https": false, "sends": []},
+      {"text": "Scores and schedules", "method": "GET", "url": "http://espn.go.com/palm/ncf/sco.html", "https": false, "sends": []},
+      {"text": "ESPN/USA TODAY", "method": "GET", "url": "http://espn.go.com/palm/ncf/rank_usa.html", "https": false, "sends": []},
+      {"text": "AP", "method": "GET", "url": "http://espn.go.com/palm/ncf/rank_ap.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_soccer.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/soccer/news.html", "https": false, "sends": []},
+      {"text": "Scores and schedules", "method": "GET", "url": "http://espn.go.com/palm/soccer/mls/sco.html", "https": false, "sends": []},
+      {"text": "EAST", "method": "GET", "url": "http://espn.go.com/palm/soccer/mls/stand_east.html", "https": false, "sends": []},
+      {"text": "WEST", "method": "GET", "url": "http://espn.go.com/palm/soccer/mls/stand_west.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_car.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/car/news.html", "https": false, "sends": []},
+      {"text": "NASCAR", "method": "GET", "url": "http://espn.go.com/palm/car/nascar_standings.html", "https": false, "sends": []},
+      {"text": "FORMULA ONE", "method": "GET", "url": "http://espn.go.com/palm/car/formulaone_standings.html", "https": false, "sends": []},
+      {"text": "CART", "method": "GET", "url": "http://espn.go.com/palm/car/cart_standings.html", "https": false, "sends": []},
+      {"text": "IRL", "method": "GET", "url": "http://espn.go.com/palm/car/irl_standings.html", "https": false, "sends": []},
+      {"text": "NHRA", "method": "GET", "url": "http://espn.go.com/palm/car/nhra_standings.html", "https": false, "sends": []},
+      {"text": "NASCAR", "method": "GET", "url": "http://espn.go.com/palm/car/nascar_sched.html", "https": false, "sends": []},
+      {"text": "FORMULA ONE", "method": "GET", "url": "http://espn.go.com/palm/car/formulaone_sched.html", "https": false, "sends": []},
+      {"text": "CART", "method": "GET", "url": "http://espn.go.com/palm/car/cart_sched.html", "https": false, "sends": []},
+      {"text": "IRL", "method": "GET", "url": "http://espn.go.com/palm/car/irl_sched.html", "https": false, "sends": []},
+      {"text": "NHRA", "method": "GET", "url": "http://espn.go.com/palm/car/nhra_sched.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_extreme.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/extreme/news.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_mlb.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/mlb/news.html", "https": false, "sends": []},
+      {"text": "Scores", "method": "GET", "url": "http://espn.go.com/palm/mlb/sco.html", "https": false, "sends": []},
+      {"text": "AL", "method": "GET", "url": "http://espn.go.com/palm/mlb/stand_west.html", "https": false, "sends": []},
+      {"text": "NL", "method": "GET", "url": "http://espn.go.com/palm/mlb/stand_east.html", "https": false, "sends": []},
+      {"text": "DAILY", "method": "GET", "url": "http://espn.go.com/palm/mlb/sco.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_nhl.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/nhl/news.html", "https": false, "sends": []},
+      {"text": "Scores", "method": "GET", "url": "http://espn.go.com/palm/nhl/sco.html", "https": false, "sends": []},
+      {"text": "EAST", "method": "GET", "url": "http://espn.go.com/palm/nhl/stand_east.html", "https": false, "sends": []},
+      {"text": "WEST", "method": "GET", "url": "http://espn.go.com/palm/nhl/stand_west.html", "https": false, "sends": []},
+      {"text": "DAILY", "method": "GET", "url": "http://espn.go.com/palm/nhl/sco.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_ncb.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/ncb/news.html", "https": false, "sends": []},
+      {"text": "Scores and schedules", "method": "GET", "url": "http://espn.go.com/palm/ncb/sco.html", "https": false, "sends": []},
+      {"text": "ESPN/USA TODAY", "method": "GET", "url": "http://espn.go.com/palm/ncb/rank_usa.html", "https": false, "sends": []},
+      {"text": "AP", "method": "GET", "url": "http://espn.go.com/palm/ncb/rank_ap.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_ncw.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/ncw/news.html", "https": false, "sends": []},
+      {"text": "Scores and schedules", "method": "GET", "url": "http://espn.go.com/palm/ncw/sco.html", "https": false, "sends": []},
+      {"text": "ESPN/USA TODAY", "method": "GET", "url": "http://espn.go.com/palm/ncw/rank_usa.html", "https": false, "sends": []},
+      {"text": "AP", "method": "GET", "url": "http://espn.go.com/palm/ncw/rank_ap.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "index_golf.html",
+     "links": [
+      {"text": "News", "method": "GET", "url": "http://espn.go.com/palm/golf/news.html", "https": false, "sends": []},
+      {"text": "PGA", "method": "GET", "url": "http://espn.go.com/palm/golf/pga_leader.html", "https": false, "sends": []},
+      {"text": "LPGA", "method": "GET", "url": "http://espn.go.com/palm/golf/lpga_leader.html", "https": false, "sends": []},
+      {"text": "SR PGA", "method": "GET", "url": "http://espn.go.com/palm/golf/sga_leader.html", "https": false, "sends": []},
+      {"text": "PGA", "method": "GET", "url": "http://espn.go.com/palm/golf/pga_rank.html", "https": false, "sends": []},
+      {"text": "LPGA", "method": "GET", "url": "http://espn.go.com/palm/golf/lpga_rank.html", "https": false, "sends": []},
+      {"text": "SR PGA", "method": "GET", "url": "http://espn.go.com/palm/golf/sga_rank.html", "https": false, "sends": []},
+      {"text": "NIKE", "method": "GET", "url": "http://espn.go.com/palm/golf/nike_rank.html", "https": false, "sends": []},
+      {"text": "EURO", "method": "GET", "url": "http://espn.go.com/palm/golf/euro_rank.html", "https": false, "sends": []},
+      {"text": "PGA", "method": "GET", "url": "http://espn.go.com/palm/golf/pga_sched.html", "https": false, "sends": []},
+      {"text": "LPGA", "method": "GET", "url": "http://espn.go.com/palm/golf/lpga_sched.html", "https": false, "sends": []},
+      {"text": "SR PGA", "method": "GET", "url": "http://espn.go.com/palm/golf/sga_sched.html", "https": false, "sends": []},
+      {"text": "NIKE", "method": "GET", "url": "http://espn.go.com/palm/golf/nike_sched.html", "https": false, "sends": []},
+      {"text": "EURO", "method": "GET", "url": "http://espn.go.com/palm/golf/euro_sched.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "nfl_teams.html",
+     "links": [
+      {"text": "Buffalo", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/buf.html", "https": false, "sends": []},
+      {"text": "Indianapolis", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/ind.html", "https": false, "sends": []},
+      {"text": "Miami", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/mia.html", "https": false, "sends": []},
+      {"text": "New England", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/nwe.html", "https": false, "sends": []},
+      {"text": "NY Jets", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/nyj.html", "https": false, "sends": []},
+      {"text": "Arizona", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/ari.html", "https": false, "sends": []},
+      {"text": "Dallas", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/dal.html", "https": false, "sends": []},
+      {"text": "NY Giants", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/nyg.html", "https": false, "sends": []},
+      {"text": "Philadelphia", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/phi.html", "https": false, "sends": []},
+      {"text": "Washington", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/was.html", "https": false, "sends": []},
+      {"text": "Baltimore", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/bal.html", "https": false, "sends": []},
+      {"text": "Cincinnati", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/cin.html", "https": false, "sends": []},
+      {"text": "Cleveland", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/cle.html", "https": false, "sends": []},
+      {"text": "Jacksonville", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/jac.html", "https": false, "sends": []},
+      {"text": "Pittsburgh", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/pit.html", "https": false, "sends": []},
+      {"text": "Tennessee", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/ten.html", "https": false, "sends": []},
+      {"text": "Chicago", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/chi.html", "https": false, "sends": []},
+      {"text": "Detroit", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/det.html", "https": false, "sends": []},
+      {"text": "Green Bay", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/gnb.html", "https": false, "sends": []},
+      {"text": "Minnesota", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/min.html", "https": false, "sends": []},
+      {"text": "Tampa Bay", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/tam.html", "https": false, "sends": []},
+      {"text": "Denver", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/den.html", "https": false, "sends": []},
+      {"text": "Kansas City", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/kan.html", "https": false, "sends": []},
+      {"text": "Oakland", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/oak.html", "https": false, "sends": []},
+      {"text": "San Diego", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/sdg.html", "https": false, "sends": []},
+      {"text": "Seattle", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/sea.html", "https": false, "sends": []},
+      {"text": "Atlanta", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/atl.html", "https": false, "sends": []},
+      {"text": "Carolina", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/car.html", "https": false, "sends": []},
+      {"text": "New Orleans", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/nor.html", "https": false, "sends": []},
+      {"text": "San Francisco", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/sfo.html", "https": false, "sends": []},
+      {"text": "St. Louis", "method": "GET", "url": "http://espn.go.com/palm/nfl/sched/stl.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "nba_teams.html",
+     "links": [
+      {"text": "Boston", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/bos.html", "https": false, "sends": []},
+      {"text": "Miami", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/mia.html", "https": false, "sends": []},
+      {"text": "New Jersey", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/njn.html", "https": false, "sends": []},
+      {"text": "New York", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/nyk.html", "https": false, "sends": []},
+      {"text": "Orlando", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/orl.html", "https": false, "sends": []},
+      {"text": "Philadelphia", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/phi.html", "https": false, "sends": []},
+      {"text": "Washington", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/was.html", "https": false, "sends": []},
+      {"text": "Dallas", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/dal.html", "https": false, "sends": []},
+      {"text": "Denver", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/den.html", "https": false, "sends": []},
+      {"text": "Houston", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/hou.html", "https": false, "sends": []},
+      {"text": "Minnesota", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/min.html", "https": false, "sends": []},
+      {"text": "San Antonio", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/sas.html", "https": false, "sends": []},
+      {"text": "Utah", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/uth.html", "https": false, "sends": []},
+      {"text": "Vancouver", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/van.html", "https": false, "sends": []},
+      {"text": "Atlanta", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/atl.html", "https": false, "sends": []},
+      {"text": "Charlotte", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/cha.html", "https": false, "sends": []},
+      {"text": "Chicago", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/chi.html", "https": false, "sends": []},
+      {"text": "Cleveland", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/cle.html", "https": false, "sends": []},
+      {"text": "Detroit", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/det.html", "https": false, "sends": []},
+      {"text": "Indiana", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/det.html", "https": false, "sends": []},
+      {"text": "Milwaukee", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/mil.html", "https": false, "sends": []},
+      {"text": "Toronto", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/tor.html", "https": false, "sends": []},
+      {"text": "Golden State", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/gsw.html", "https": false, "sends": []},
+      {"text": "LA Clippers", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/lac.html", "https": false, "sends": []},
+      {"text": "LA Lakers", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/lal.html", "https": false, "sends": []},
+      {"text": "Phoenix", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/pho.html", "https": false, "sends": []},
+      {"text": "Portland", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/por.html", "https": false, "sends": []},
+      {"text": "Sacremento", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/sac.html", "https": false, "sends": []},
+      {"text": "Seattle", "method": "GET", "url": "http://espn.go.com/palm/nba/sched/sea.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "mlb_teams.html",
+     "links": [
+      {"text": "Baltimore", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/bal.html", "https": false, "sends": []},
+      {"text": "Boston", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/bos.html", "https": false, "sends": []},
+      {"text": "NY Yankees", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/nyy.html", "https": false, "sends": []},
+      {"text": "Tampa Bay", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/tam.html", "https": false, "sends": []},
+      {"text": "Toronto", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/tor.html", "https": false, "sends": []},
+      {"text": "Atlanta", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/atl.html", "https": false, "sends": []},
+      {"text": "Florida", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/fla.html", "https": false, "sends": []},
+      {"text": "Montreal", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/mon.html", "https": false, "sends": []},
+      {"text": "NY Mets", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/nym.html", "https": false, "sends": []},
+      {"text": "Philadelphia", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/phi.html", "https": false, "sends": []},
+      {"text": "Chicago", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/chw.html", "https": false, "sends": []},
+      {"text": "Cleveland", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/cle.html", "https": false, "sends": []},
+      {"text": "Detroit", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/det.html", "https": false, "sends": []},
+      {"text": "Kansas City", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/kan.html", "https": false, "sends": []},
+      {"text": "Minnesota", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/min.html", "https": false, "sends": []},
+      {"text": "Chicago", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/chc.html", "https": false, "sends": []},
+      {"text": "Cincinnati", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/cin.html", "https": false, "sends": []},
+      {"text": "Houston", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/hou.html", "https": false, "sends": []},
+      {"text": "Milwaukee", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/mil.html", "https": false, "sends": []},
+      {"text": "Pittsburgh", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/pit.html", "https": false, "sends": []},
+      {"text": "St. Louis", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/stl.html", "https": false, "sends": []},
+      {"text": "Anaheim", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/ana.html", "https": false, "sends": []},
+      {"text": "Oakland", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/oak.html", "https": false, "sends": []},
+      {"text": "Seattle", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/sea.html", "https": false, "sends": []},
+      {"text": "Texas", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/tex.html", "https": false, "sends": []},
+      {"text": "Arizona", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/ari.html", "https": false, "sends": []},
+      {"text": "Colorado", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/col.html", "https": false, "sends": []},
+      {"text": "Los Angeles", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/los.html", "https": false, "sends": []},
+      {"text": "San Diego", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/sdg.html", "https": false, "sends": []},
+      {"text": "San Francisco", "method": "GET", "url": "http://espn.go.com/palm/mlb/sched/sfo.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "nhl_teams.html",
+     "links": [
+      {"text": "New Jersey", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/nyj.html", "https": false, "sends": []},
+      {"text": "NY Islanders", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/nyi.html", "https": false, "sends": []},
+      {"text": "NY Rangers", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/nyr.html", "https": false, "sends": []},
+      {"text": "Philadelphia", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/phi.html", "https": false, "sends": []},
+      {"text": "Pittsburgh", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/pit.html", "https": false, "sends": []},
+      {"text": "Chicago", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/chi.html", "https": false, "sends": []},
+      {"text": "Detroit", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/det.html", "https": false, "sends": []},
+      {"text": "Nashville", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/nas.html", "https": false, "sends": []},
+      {"text": "St. Louis", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/stl.html", "https": false, "sends": []},
+      {"text": "Boston", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/bos.html", "https": false, "sends": []},
+      {"text": "Buffalo", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/buf.html", "https": false, "sends": []},
+      {"text": "Montreal", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/mon.html", "https": false, "sends": []},
+      {"text": "Ottowa", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/ott.html", "https": false, "sends": []},
+      {"text": "Toronto", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/tor.html", "https": false, "sends": []},
+      {"text": "Calgary", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/cgy.html", "https": false, "sends": []},
+      {"text": "Colorado", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/col.html", "https": false, "sends": []},
+      {"text": "Edmonton", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/edm.html", "https": false, "sends": []},
+      {"text": "Vancouver", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/van.html", "https": false, "sends": []},
+      {"text": "Carolina", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/car.html", "https": false, "sends": []},
+      {"text": "Florida", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/fla.html", "https": false, "sends": []},
+      {"text": "Tampa Bay", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/tam.html", "https": false, "sends": []},
+      {"text": "Washington", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/was.html", "https": false, "sends": []},
+      {"text": "Anaheim", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/ana.html", "https": false, "sends": []},
+      {"text": "Dallas", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/dal.html", "https": false, "sends": []},
+      {"text": "Los Angeles", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/los.html", "https": false, "sends": []},
+      {"text": "Phoenix", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/pho.html", "https": false, "sends": []},
+      {"text": "San Jose", "method": "GET", "url": "http://espn.go.com/palm/nhl/sched/san.html", "https": false, "sends": []}
+     ]
+    }
+   ]
+  },
+  {
+   "app": "Fidelity",
+   "local_links": {"page": 47},
+   "pages": [
+    {
+     "page": "fidelity.htm",
+     "links": [
+      {
+       "text": "Quote",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "1.0"},
+        {"name": "fw_action", "type": "hidden", "value": "qd"},
+        {"name": "symbol", "type": "text"},
+        {"name": "view", "type": "select", "options": ["b", "d"]},
+        {"name": "", "type": "submit", "value": "Quote"}
+       ]
+      },
+      {
+       "text": "Watch",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "1.0"},
+        {"name": "fw_action", "type": "hidden", "value": "watch"},
+        {"name": "qt_action", "type": "hidden", "value": "qd"},
+        {"name": "listid", "type": "select", "options": ["1", "2", "3", "4", "5"]},
+        {"name": "task", "type": "select", "options": ["r", "e"]},
+        {"name": "", "type": "submit", "value": "Watch"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "Dmarket.htm",
+     "links": [
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "1.0"},
+        {"name": "fw_action", "type": "hidden", "value": "mktidx"},
+        {"name": "delay", "type": "hidden", "value": "y"},
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      },
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "1.0"},
+        {"name": "fw_action", "type": "hidden", "value": "tenlst"},
+        {"name": "delay", "type": "hidden", "value": "y"},
+        {"name": "ex", "type": "select", "options": [".N", ".Q", ".A"]},
+        {"name": "cat", "type": "select", "options": [".TTPG", ".TTPL", ".TTNG", ".TTNL", ".TTMA"]},
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "real_quote.htm",
+     "links": [
+      {
+       "text": "Quote",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "1.0"},
+        {"name": "fw_action", "type": "hidden", "value": "qr"},
+        {"name": "symbol", "type": "text"},
+        {"name": "view", "type": "select", "options": ["b", "d"]},
+        {"name": "", "type": "submit", "value": "Quote"}
+       ]
+      },
+      {
+       "text": "Watch",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "1.0"},
+        {"name": "fw_action", "type": "hidden", "value": "watch"},
+        {"name": "qt_action", "type": "hidden", "value": "qr"},
+        {"name": "listid", "type": "select", "options": ["1", "2", "3", "4", "5"]},
+        {"name": "task", "type": "select", "options": ["r", "e"]},
+        {"name": "", "type": "submit", "value": "Watch"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "signon.htm",
+     "links": [
+      {
+       "text": "Login",
+       "method": "POST",
+       "url": "https://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": true,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "1.0"},
+        {"name": "fw_req", "type": "hidden", "value": "0"},
+        {"name": "userid", "type": "text", "private": true},
+        {"name": "pin", "type": "password", "private": true},
+        {"name": "fw_action", "type": "select", "options": ["oe", "ai"]},
+        {"name": "", "type": "submit", "value": "Login"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "market.htm",
+     "links": [
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "1.0"},
+        {"name": "fw_action", "type": "hidden", "value": "mktidx"},
+        {"name": "idc", "type": "submit", "value": "Go"}
+       ]
+      },
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "1.0"},
+        {"name": "fw_action", "type": "hidden", "value": "tenlst"},
+        {"name": "ex", "type": "select", "options": [".N", ".Q", ".A"]},
+        {"name": "cat", "type": "select", "options": [".TTPG", ".TTPL", ".TTNG", ".TTNL", ".TTMA"]},
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "openacct.htm",
+     "links": [
+      {
+       "text": "Submit",
+       "method": "POST",
+       "url": "https://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": true,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "fw_action", "type": "hidden", "value": "new_acct"},
+        {"name": "fw_req", "type": "hidden", "value": "0"},
+        {"name": "first", "type": "text", "private": true},
+        {"name": "last", "type": "text", "private": true},
+        {"name": "ad1", "type": "text", "private": true},
+        {"name": "ad2", "type": "text", "private": true},
+        {"name": "city", "type": "text"},
+        {
+         "name": "state",
+         "type": "select",
+         "options": [
+          "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI",
+          "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "PR", "RI", "SC", "SD", "TN", "TX", "UT",
+          "VT", "VA", "VI", "WA", "WV", "WI", "WY"
+         ]
+        },
+        {"name": "ad_zip", "type": "text", "private": true},
+        {"name": "email", "type": "text", "private": true},
+        {"name": "", "type": "submit", "value": "Submit"},
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "MapQuest",
+   "local_links": {"file": 2, "page": 2},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {
+       "text": "Directions",
+       "method": "POST",
+       "url": "http://palm.mapquest.com/cgi-bin/palmtripplus",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "results_display_mode", "type": "hidden", "value": "text"},
+        {"name": "Varuser_id", "type": "hidden", "value": "%deviceid"},
+        {"name": "Varzip_code", "type": "hidden", "value": "%zipcode"},
+        {"name": "OPC", "type": "select", "options": ["Airports", "null"]},
+        {"name": "ADDR_ORIGIN", "type": "text", "private": true},
+        {"name": "CITY_ORIGIN", "type": "text"},
+        {"name": "STATE_ORIGIN", "type": "text"},
+        {"name": "DPC", "type": "select", "options": ["Airports", "null"]},
+        {"name": "ADDR_DESTINATION", "type": "text", "private": true},
+        {"name": "CITY_DESTINATION", "type": "text"},
+        {"name": "STATE_DESTINATION", "type": "text"},
+        {"name": "", "type": "submit", "value": "Directions"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "palmnet",
+   "local_links": {"mailto": 2, "page": 107},
+   "pages": [
+    {
+     "page": "myaccount.html",
+     "links": [
+      {
+       "text": "Submit",
+       "method": "POST",
+       "url": "https://myaccount.palm.net/cgi-bin/pin_device_usage.cgi",
+       "https": true,
+       "sends": [],
+       "fields": [
+        {"name": "n", "type": "text", "private": true},
+        {"name": "p", "type": "password", "private": true},
+        {"name": "", "type": "submit", "value": "Submit"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "People Srch",
+   "local_links": {"mailto": 2, "page": 12},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://people.yahoo.com/py/psPhoneSearch.py?Pyt=Tpps&rfr=p11",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "FirstName", "type": "text", "private": true},
+        {"name": "LastName", "type": "text", "private": true},
+        {"name": "City", "type": "text"},
+        {
+         "name": "State",
+         "type": "select",
+         "options": [
+          "-Select One-", "al", "ak", "az", "ar", "ca", "co", "ct", "de", "fl", "ga", "hi", "id", "il", "in", "ia", "ks", "ky", "la", "me", "md",
+          "ma", "mi", "mn", "ms", "mo", "mt", "ne", "nv", "nh", "nj", "nm", "ny", "nc", "nd", "oh", "ok", "or", "pa", "ri", "sc", "sd", "tn", "tx",
+          "ut", "vt", "va", "wa", "dc", "wv", "wi", "wy"
+         ]
+        },
+        {"name": "SmartName", "type": "checkbox", "value": "on"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "email.html",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://people.yahoo.com/py/psP7e.py?Pyt=Tpps&rfr=p11",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "FirstName", "type": "text", "private": true},
+        {"name": "LastName", "type": "text", "private": true},
+        {"name": "Domain", "type": "text"},
+        {"name": "SmartName", "type": "checkbox", "value": "on"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "Travelocity",
+   "local_links": {"page": 72},
+   "pages": [
+    {
+     "page": "index.htm",
+     "links": [
+      {
+       "text": "Existing Itineraries",
+       "method": "GET",
+       "url": "http://dps1.travelocity.com/ppexrqst.ctl?Service=PALM&DID=%deviceid&Ver=1.0",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Log Off of Travelocity.com",
+       "method": "GET",
+       "url": "http://dps1.travelocity.com/pplogoff.ctl?Service=PALM&DID=%deviceid&Ver=1.0",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "ppfmrqst.htm",
+     "links": [
+      {
+       "text": "Dep/Arr Info",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppfmdisp.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "fltno", "type": "text"},
+        {
+         "name": "aln",
+         "type": "select",
+         "options": ["** Select One **", "AC", "AF", "AS", "HP", "AA", "BA", "CP", "CO", "DL", "FI", "LH", "NW", "TW", "UA", "US", "VI"]
+        },
+        {"name": "dt", "type": "select", "options": ["Yesterday", "Today", "Tomorrow"]},
+        {"name": "", "type": "submit", "value": "Dep/Arr Info"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppttrqst.htm",
+     "links": [
+      {
+       "text": "Get Schedules",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppttdisp.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "darp", "type": "text"},
+        {"name": "aarp", "type": "text"},
+        {
+         "name": "aln",
+         "type": "select",
+         "options": [
+          "Any", "AC", "AF", "AS", "AZ", "HP", "AA", "BA", "CP", "CX", "CO", "DL", "FI", "JL", "KL", "KE", "LH", "NW", "QF", "SQ", "WN", "OX", "TW",
+          "UA", "US", "VI"
+         ]
+        },
+        {"name": "dt", "type": "date"},
+        {
+         "name": "tm",
+         "type": "select",
+         "options": [
+          "1200A", "400A", "500A", "600A", "700A", "800A", "900A", "1000A", "1100A", "1200P", "100P", "200P", "300P", "400P", "500P", "600P", "700P",
+          "800P", "900P", "1000P", "1100P", "1200A"
+         ]
+        },
+        {"name": "", "type": "submit", "value": "Get Schedules"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppenrqst.htm",
+     "links": [
+      {
+       "text": "Continue",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppendisp.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {
+         "name": "pgr",
+         "type": "select",
+         "options": ["** Select One **", "METROCALL", "MobileComm", "PageMart", "PageMart II", "PageNet", "SkyTel", "SkyTel 2-Way"]
+        },
+        {"name": "pin", "type": "text", "private": true},
+        {"name": "fltno", "type": "text"},
+        {
+         "name": "aln",
+         "type": "select",
+         "options": ["** Select One **", "AC", "AF", "AS", "HP", "AA", "BA", "CP", "CO", "DL", "FI", "LH", "NW", "TW", "UA", "US", "VI"]
+        },
+        {"name": "dt", "type": "select", "options": ["Today", "Tomorrow", "Day After Tomorrow"]},
+        {"name": "", "type": "submit", "value": "Continue"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppderqst.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctad.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppcteh.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctil.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctmp.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctqt.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctuz.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "USWEST",
+   "local_links": {"mailto": 1, "page": 8},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {
+       "text": "Find",
+       "method": "POST",
+       "url": "http://palm.uswestdex.com/cgi/search.fcg",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "c", "type": "text"},
+        {"name": "s", "type": "text"},
+        {"name": "m", "type": "checkbox", "value": "checked"},
+        {
+         "name": "v",
+         "type": "select",
+         "options": [
+          "-Select One-", "Accountants-Certified Public#7#7#Accountants", "Airline###", "Apartments#153#153#", "Attorneys#222#222#Attorneys",
+          "Automobile Dealers-New Cars#8279#8279#Auto", "Automobile Dealers-Used Cars#8280#8280#Auto", "Banks###",
+          "Automobile Repair & Service#8302#8302#Auto", "Beauty Salons & Services#394#394#Beauty", "Books-New#520#520#Books", "Churches###",
+          "Computers###", "Dentists#1274#1274#Dentists", "Employment Agencies#1443#1443#Employment", "Florists-Retail#1600#1600#Florists",
+          "Furniture-Retail#1834#1834#Furniture", "Golf Courses###", "Contractors-General#1168#1168#Contractors", "Grocers-Retail#1819#1819#Grocers",
+          "Hospitals#1911#1911#Hospitals", "otels###", "Insurance#1979#1979#Insurance", "Internet Products & Services#8069#8069#Internet",
+          "Newspapers#2442#2442#Newspapers", "Night Clubs#2445#2445#Night Clubs", "Physician###", "Printers#2783#2783#Printers",
+          "Real Estate#2878#2878#Real Estate", "Restaurants#2915#2915#Restaurants", "Public Schools###",
+          "Sporting Goods-Retail#3162#3162#Sporting Goods", "Travel Agencies#3472#3472#Travel", "Veterinarians & Hospitals#4501#4501#Veterinarians"
+         ]
+        },
+        {"name": "h", "type": "text"},
+        {"name": "", "type": "submit", "value": "Find"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "name.html",
+     "links": [
+      {
+       "text": "Find",
+       "method": "POST",
+       "url": "http://palm.uswestdex.com/cgi/search.fcg",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "c", "type": "text"},
+        {"name": "s", "type": "text"},
+        {"name": "m", "type": "checkbox", "value": "checked"},
+        {"name": "n", "type": "text", "private": true},
+        {"name": "", "type": "submit", "value": "Find"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "Weather",
+   "local_links": {"mailto": 1, "page": 4},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {"text": "Weather News", "method": "GET", "url": "http://harvest.weather.com/3com/palm/weathernews.html", "https": false, "sends": []},
+      {
+       "text": "My Weather",
+       "method": "POST",
+       "url": "http://harvest.weather.com/cgi-bin/3com/palm/palm_zip_search.pl",
+       "https": false,
+       "sends": ["%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "Go", "type": "submit", "value": "My Weather"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "city_search.html",
+     "links": [
+      {
+       "text": "Go state",
+       "method": "POST",
+       "url": "http://harvest.weather.com/cgi-bin/3com/palm/palm_city_select.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "type", "type": "hidden", "value": ""},
+        {
+         "name": "selectRegion",
+         "type": "select",
+         "options": [
+          "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN",
+          "MS", "MO", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA",
+          "DC", "WV", "WI", "WY"
+         ]
+        },
+        {"name": "", "type": "submit", "value": "Go state"}
+       ]
+      },
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://harvest.weather.com/cgi-bin/3com/palm/palm_city_search.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "city_destination", "type": "text"},
+        {"name": "action", "type": "submit", "value": "Go"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "wsj.com",
+   "local_links": {"page": 6},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {"text": "Top Business News", "method": "GET", "url": "http://public.wsj.com/news/palm/p-topnews-headlines.html", "https": false, "sends": []},
+      {"text": "Markets", "method": "GET", "url": "http://public.wsj.com/news/palm/p-markets-headlines.html", "https": false, "sends": []},
+      {"text": "Technology", "method": "GET", "url": "http://public.wsj.com/news/palm/p-technology-headlines.html", "https": false, "sends": []}
+     ]
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,81 @@
+{
+ "palm": "Palm i705",
+ "origin": "MyPalm 1.5 in the ROM; the ROM has no web clipping application (PQA)",
+ "https": "an https link works only with our key on the Palm (docs/mobitex/server-key.md); its page is the same as over http",
+ "apps": [
+  {
+   "app": "MyPalm",
+   "local_links": {},
+   "pages": [
+    {
+     "page": "Web Directory",
+     "links": [
+      {"text": "Entertainment", "method": "GET", "url": "http://mpcontent.palm.com/wca/portal/us/entertainment.html", "https": false, "sends": []},
+      {"text": "Finance", "method": "GET", "url": "http://mpcontent.palm.com/wca/portal/us/finance.html", "https": false, "sends": []},
+      {"text": "Local", "method": "GET", "url": "http://mpcontent.palm.com/wca/portal/us/local.html", "https": false, "sends": []},
+      {"text": "News", "method": "GET", "url": "http://mpcontent.palm.com/wca/portal/us/news.html", "https": false, "sends": []},
+      {"text": "Portals", "method": "GET", "url": "http://mpcontent.palm.com/wca/portal/us/portals.html", "https": false, "sends": []},
+      {"text": "Shopping", "method": "GET", "url": "http://mpcontent.palm.com/wca/portal/us/shopping.html", "https": false, "sends": []},
+      {"text": "Sports", "method": "GET", "url": "http://mpcontent.palm.com/wca/portal/us/sports.html", "https": false, "sends": []},
+      {"text": "Travel", "method": "GET", "url": "http://mpcontent.palm.com/wca/portal/us/travel.html", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "Browse and Search",
+     "links": [
+      {
+       "text": "URL to visit",
+       "method": "GET",
+       "url": "http://mpcontent.palm.com/cgi-bin/mypalmbrowse.cgi?v=hidden",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "r", "type": "text"}
+       ]
+      },
+      {
+       "text": "Enter your search terms",
+       "method": "GET",
+       "url": "http://www.google.com/pqa?client=palm&site=search&hl=en&pqa_version=2&sg=1",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "q", "type": "text"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "Download",
+     "links": [
+      {"text": "New This Week", "method": "GET", "url": "http://mpcontent.palm.com/cgi-bin/go2.cgi?page=v2new", "https": false, "sends": []},
+      {
+       "text": "Search",
+       "method": "GET",
+       "url": "http://mpcontent.palm.com/cgi-bin/go2.cgi?page=v2search",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "search", "type": "text"}
+       ]
+      },
+      {"text": "Top 10 Downloads", "method": "GET", "url": "http://mpcontent.palm.com/cgi-bin/go2.cgi?page=v2top", "https": false, "sends": []}
+     ]
+    }
+   ]
+  }
+ ],
+ "other_requests": [
+  {"program": "Activate", "url": "http://mybeta.palm.com", "answered_by": "activation or MobileReg, no demo page"},
+  {"program": "Activate", "url": "http://register.palm.com", "answered_by": "activation or MobileReg, no demo page"},
+  {"program": "Activate", "url": "http://samplereg.palm.com/cgi-bin/FetchPRC.cgi?op=activate", "answered_by": "activation or MobileReg, no demo page"},
+  {"program": "Activate", "url": "http://samplereg.palm.com/cgi-bin/FetchPRC.cgi?op=cancel", "answered_by": "activation or MobileReg, no demo page"},
+  {"program": "Activate", "url": "https://register.palm.com/MobileReg?func=i705-Register", "answered_by": "activation or MobileReg, no demo page"},
+  {"program": "Clipper", "url": "http://www.palm.net/fakeURL.htm", "answered_by": "nobody: an address used inside the program; it has no bookmarks"}
+ ],
+ "not_in_rom": [
+  {"program": "MyPalm, newer version", "from": "CD", "note": "MyPalm itself asks to install it from the CD; not at hand"},
+  {"program": "MyPalm Update", "from": "CD", "note": "looks for newer web clipping applications; not at hand"},
+  {"program": "AIM, VersaMail 2.0", "from": "CD or download", "note": "not web clipping; not at hand"}
+ ]
+}

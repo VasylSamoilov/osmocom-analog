@@ -1,0 +1,1736 @@
+{
+ "palm": "Palm VIIx",
+ "origin": "in the ROM (hidden program Setup)",
+ "https": "an https link works only with our key on the Palm (docs/mobitex/server-key.md); its page is the same as over http",
+ "apps": [
+  {
+   "app": "abcnews",
+   "local_links": {"mailto": 2, "page": 8},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {"text": "Headlines", "method": "GET", "url": "http://www.abcnews.go.com/palm/newsflash/index.html", "https": false, "sends": []},
+      {"text": "US", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/us/index.html", "https": false, "sends": []},
+      {"text": "Politics", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/politics/index.html", "https": false, "sends": []},
+      {"text": "World", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/world/index.html", "https": false, "sends": []},
+      {"text": "Business", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/business/index.html", "https": false, "sends": []},
+      {"text": "Science", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/science/index.html", "https": false, "sends": []},
+      {"text": "Living", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/living/index.html", "https": false, "sends": []},
+      {"text": "Tech", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/tech/index.html", "https": false, "sends": []},
+      {"text": "Travel", "method": "GET", "url": "http://www.abcnews.go.com/palm/sections/travel/index.html", "https": false, "sends": []},
+      {
+       "text": "Entertainment",
+       "method": "GET",
+       "url": "http://www.abcnews.go.com/palm/sections/entertainment/index.html",
+       "https": false,
+       "sends": []
+      }
+     ]
+    },
+    {
+     "page": "finance.html",
+     "links": [
+      {
+       "text": "My Portfolio",
+       "method": "GET",
+       "url": "http://air.go.com/PalmVII/abcnews/portfolio.html?palmid=%deviceid",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {"text": "Quotes for Major US Indices", "method": "GET", "url": "http://air.go.com/PalmVII/abcnews/indices.html", "https": false, "sends": []},
+      {
+       "text": "Get Quote",
+       "method": "GET",
+       "url": "http://air.go.com/PalmVII/abcnews/symbol.html",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "ticker", "type": "text"},
+        {"name": "search", "type": "submit", "value": "Get Quote"}
+       ]
+      },
+      {
+       "text": "Get Symbol",
+       "method": "GET",
+       "url": "http://air.go.com/PalmVII/abcnews/company.html",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "company", "type": "text"},
+        {"name": "search", "type": "submit", "value": "Get Symbol"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "login.html",
+     "links": [
+      {
+       "text": "Check Now",
+       "method": "GET",
+       "url": "http://air.go.com/PalmVII/abcnews/status.html",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "palmid", "type": "hidden", "value": "%deviceid"},
+        {"name": "check", "type": "submit", "value": "Check Now"}
+       ]
+      },
+      {
+       "text": "Log In",
+       "method": "GET",
+       "url": "http://air.go.com/PalmVII/abcnews/login.html",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "palmid", "type": "hidden", "value": "%deviceid"},
+        {"name": "username", "type": "text", "private": true},
+        {"name": "password", "type": "password", "private": true},
+        {"name": "login", "type": "submit", "value": "Log In"}
+       ]
+      },
+      {
+       "text": "Log Out",
+       "method": "GET",
+       "url": "http://air.go.com/PalmVII/abcnews/logout.html",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "palmid", "type": "hidden", "value": "%deviceid"},
+        {"name": "logout", "type": "submit", "value": "Log Out"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "Amazon",
+   "local_links": {"file": 24, "mailto": 12, "page": 9},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/handle-generic-form",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "action", "type": "hidden", "value": "next-page"},
+        {"name": "target", "type": "hidden", "value": "templates/aa/palm/search.html"},
+        {
+         "name": "validation-form-field.index",
+         "type": "select",
+         "options": ["blended", "books", "music", "classical", "video", "toys", "electronics", "software", "universal", "auction", "fixed-price"]
+        },
+        {"name": "validation-form-field.keywords", "type": "text"},
+        {"name": "Go", "type": "submit", "value": "Go"}
+       ]
+      },
+      {
+       "text": "Books",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/books.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Music",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/music.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "DVD & Video",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/video.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Home Improvement",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/hi.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Toys/Games",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/toys.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Electronics",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ce.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Software",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/software.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "More...",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/more.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "help.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "shipping_notes.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "guarantee.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "amhelp1.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "amhelp2.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Create a new account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/setup.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "amhelp3.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "amhelp4.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Create a new account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/setup.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "amhelp5.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "amhelp6.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "amhelp7.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "here",
+       "method": "GET",
+       "url": "https://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/flex-sign-in?opt=a&page=templates/aa/palm/sign-in.html&response=one-click-setup-view=&method=GET",
+       "https": true,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "amhelp8.html",
+     "links": [
+      {
+       "text": "Account",
+       "method": "GET",
+       "url": "http://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/subst/aa/palm/ya.html",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "1-Click settings",
+       "method": "GET",
+       "url": "https://www.amazon.com/exec/obidos/di/=%deviceid/dt/palmvii-2.0-palmvii/flex-sign-in?opt=a&page=templates/aa/palm/sign-in.html&response=one-click-setup-view=&method=GET",
+       "https": true,
+       "sends": ["%deviceid"]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "AskJeeves",
+   "local_links": {"file": 6, "mailto": 1},
+   "pages": [
+    {
+     "page": "aj_home.htm",
+     "links": [
+      {
+       "text": "Financial",
+       "method": "GET",
+       "url": "http://anywhere.ask.com/palm/channel.asp?site_name=palm&ask=palmfinancialchannel&deviceid=%deviceid",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Entertainment",
+       "method": "GET",
+       "url": "http://anywhere.ask.com/palm/channel.asp?site_name=palm&ask=palmentertainmentchannel&deviceid=%deviceid",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "News",
+       "method": "GET",
+       "url": "http://anywhere.ask.com/palm/channel.asp?site_name=palm&ask=palmnewschannel&deviceid=%deviceid",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Health & Life",
+       "method": "GET",
+       "url": "http://anywhere.ask.com/palm/channel.asp?site_name=palm&ask=palmhealthlifechannel&deviceid=%deviceid",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Shopping",
+       "method": "GET",
+       "url": "http://anywhere.ask.com/palm/channel.asp?site_name=palm&ask=palmshoppingchannel&deviceid=%deviceid",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Sports & Rec",
+       "method": "GET",
+       "url": "http://anywhere.ask.com/palm/channel.asp?site_name=palm&ask=palmsportsrecchannel&deviceid=%deviceid",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Travel",
+       "method": "GET",
+       "url": "http://anywhere.ask.com/palm/channel.asp?site_name=palm&ask=palmtravelchannel&deviceid=%deviceid",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Reference",
+       "method": "GET",
+       "url": "http://anywhere.ask.com/palm/channel.asp?site_name=palm&ask=palmreferencechannel&deviceid=%deviceid",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "QAE.html",
+     "links": [
+      {
+       "text": "Ask!",
+       "method": "GET",
+       "url": "http://anywhere.ask.com/palm/ask.asp",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "ask", "type": "text"},
+        {"name": "askbutton", "type": "submit", "value": "Ask!"},
+        {"name": "deviceid", "type": "hidden", "value": "%deviceid"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "bn",
+   "local_links": {"mailto": 1, "page": 57},
+   "pages": [
+    {
+     "page": "bn.html",
+     "links": [
+      {"text": "[picture]", "method": "GET", "url": "http://ws7.com/bn/bn.pl?s=Top+10+Books&sid=010201", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://ws7.com/bn/bn.pl?s=Top+10+Music&sid=010201", "https": false, "sends": []},
+      {
+       "text": "Order Status",
+       "method": "GET",
+       "url": "http://ws7.com/bn/os.pl?s=Get+Status&d=%deviceid&sid=010201",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "books.html",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://ws7.com/bn/bs.pl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "d", "type": "hidden", "value": "%deviceid"},
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "tb", "type": "select", "options": ["Title", "Author", "Keyword", "ISBN"]},
+        {"name": "k", "type": "text"},
+        {"name": "s", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "music.html",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://ws7.com/bn/ms.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "tm", "type": "select", "options": ["Artist", "Title", "Song"]},
+        {"name": "k", "type": "text"},
+        {"name": "s", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "store.html",
+     "links": [
+      {
+       "text": "Auto-Find",
+       "method": "POST",
+       "url": "http://ws7.com/bn/sl.pl",
+       "https": false,
+       "sends": ["%zipcode"],
+       "fields": [
+        {"name": "z", "type": "hidden", "value": "%zipcode"},
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "s", "type": "submit", "value": "Auto-Find"},
+        {"name": "zz", "type": "text"},
+        {"name": "s", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "info.html",
+     "links": [
+      {
+       "text": "Order Status",
+       "method": "GET",
+       "url": "http://ws7.com/bn/os.pl?s=Get+Status&d=%deviceid&sid=010201",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Deactivate Current Login",
+       "method": "GET",
+       "url": "http://ws7.com/bn/os.pl?s=De&d=%deviceid&sid=010201",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {"text": "Powered by Workspot", "method": "GET", "url": "http://ws7.com/bn/ws.pl", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "hi.html",
+     "links": [
+      {
+       "text": "Send eCard!",
+       "method": "POST",
+       "url": "http://ws7.com/bn/ec.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "rn", "type": "text", "private": true},
+        {"name": "em", "type": "text", "private": true},
+        {"name": "f", "type": "textarea", "private": true},
+        {"name": "c", "type": "text", "value": "From,", "private": true},
+        {"name": "y", "type": "text", "private": true},
+        {"name": "ey", "type": "text", "private": true},
+        {"name": "cid", "type": "hidden", "value": "847"},
+        {"name": "s", "type": "submit", "value": "Send eCard!"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "birthday.html",
+     "links": [
+      {
+       "text": "Send eCard!",
+       "method": "POST",
+       "url": "http://ws7.com/bn/ec.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "rn", "type": "text", "private": true},
+        {"name": "em", "type": "text", "private": true},
+        {"name": "f", "type": "textarea", "private": true},
+        {"name": "c", "type": "text", "value": "From,", "private": true},
+        {"name": "y", "type": "text", "private": true},
+        {"name": "ey", "type": "text", "private": true},
+        {"name": "cid", "type": "hidden", "value": "415"},
+        {"name": "s", "type": "submit", "value": "Send eCard!"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "love.html",
+     "links": [
+      {
+       "text": "Send eCard!",
+       "method": "POST",
+       "url": "http://ws7.com/bn/ec.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "rn", "type": "text", "private": true},
+        {"name": "em", "type": "text", "private": true},
+        {"name": "f", "type": "textarea", "private": true},
+        {"name": "c", "type": "text", "value": "From,", "private": true},
+        {"name": "y", "type": "text", "private": true},
+        {"name": "ey", "type": "text", "private": true},
+        {"name": "cid", "type": "hidden", "value": "992"},
+        {"name": "s", "type": "submit", "value": "Send eCard!"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "congrats.html",
+     "links": [
+      {
+       "text": "Send eCard!",
+       "method": "POST",
+       "url": "http://ws7.com/bn/ec.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "rn", "type": "text", "private": true},
+        {"name": "em", "type": "text", "private": true},
+        {"name": "f", "type": "textarea", "private": true},
+        {"name": "c", "type": "text", "value": "From,", "private": true},
+        {"name": "y", "type": "text", "private": true},
+        {"name": "ey", "type": "text", "private": true},
+        {"name": "cid", "type": "hidden", "value": "998"},
+        {"name": "s", "type": "submit", "value": "Send eCard!"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "goodluck.html",
+     "links": [
+      {
+       "text": "Send eCard!",
+       "method": "POST",
+       "url": "http://ws7.com/bn/ec.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "rn", "type": "text", "private": true},
+        {"name": "em", "type": "text", "private": true},
+        {"name": "f", "type": "textarea", "private": true},
+        {"name": "c", "type": "text", "value": "From,", "private": true},
+        {"name": "y", "type": "text", "private": true},
+        {"name": "ey", "type": "text", "private": true},
+        {"name": "cid", "type": "hidden", "value": "1038"},
+        {"name": "s", "type": "submit", "value": "Send eCard!"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "thankyou.html",
+     "links": [
+      {
+       "text": "Send eCard!",
+       "method": "POST",
+       "url": "http://ws7.com/bn/ec.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "rn", "type": "text", "private": true},
+        {"name": "em", "type": "text", "private": true},
+        {"name": "f", "type": "textarea", "private": true},
+        {"name": "c", "type": "text", "value": "From,", "private": true},
+        {"name": "y", "type": "text", "private": true},
+        {"name": "ey", "type": "text", "private": true},
+        {"name": "cid", "type": "hidden", "value": "872"},
+        {"name": "s", "type": "submit", "value": "Send eCard!"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "missyou.html",
+     "links": [
+      {
+       "text": "Send eCard!",
+       "method": "POST",
+       "url": "http://ws7.com/bn/ec.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "rn", "type": "text", "private": true},
+        {"name": "em", "type": "text", "private": true},
+        {"name": "f", "type": "textarea", "private": true},
+        {"name": "c", "type": "text", "value": "From,", "private": true},
+        {"name": "y", "type": "text", "private": true},
+        {"name": "ey", "type": "text", "private": true},
+        {"name": "cid", "type": "hidden", "value": "820"},
+        {"name": "s", "type": "submit", "value": "Send eCard!"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "blank.html",
+     "links": [
+      {
+       "text": "Send eCard!",
+       "method": "POST",
+       "url": "http://ws7.com/bn/ec.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "sid", "type": "hidden", "value": "010201"},
+        {"name": "rn", "type": "text", "private": true},
+        {"name": "em", "type": "text", "private": true},
+        {"name": "f", "type": "textarea", "private": true},
+        {"name": "c", "type": "text", "value": "From,", "private": true},
+        {"name": "y", "type": "text", "private": true},
+        {"name": "ey", "type": "text", "private": true},
+        {"name": "cid", "type": "hidden", "value": "381"},
+        {"name": "s", "type": "submit", "value": "Send eCard!"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "BrandFinder",
+   "local_links": {},
+   "pages": [
+    {
+     "page": "start.html",
+     "links": [
+      {
+       "text": "Get Checked Brands",
+       "method": "GET",
+       "url": "http://www.vicinity.com/pvii/br.mb",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "br", "type": "checkbox", "value": "mo"},
+        {"name": "br", "type": "checkbox", "value": "ca"},
+        {"name": "br", "type": "checkbox", "value": "fa"},
+        {"name": "br", "type": "checkbox", "value": "el"},
+        {"name": "br", "type": "checkbox", "value": "dp"},
+        {"name": "br", "type": "checkbox", "value": "en"},
+        {"name": "br", "type": "checkbox", "value": "gr"},
+        {"name": "br", "type": "checkbox", "value": "fo"},
+        {"name": "br", "type": "checkbox", "value": "ho"},
+        {"name": "br", "type": "checkbox", "value": "ga"},
+        {"name": "br", "type": "checkbox", "value": "of"},
+        {"name": "br", "type": "checkbox", "value": "he"},
+        {"name": "br", "type": "checkbox", "value": "sh"},
+        {"name": "br", "type": "checkbox", "value": "ht"},
+        {"name": "br", "type": "checkbox", "value": "sp"},
+        {"name": "br", "type": "checkbox", "value": "tr"},
+        {"name": "", "type": "submit", "value": "Get Checked Brands"}
+       ]
+      },
+      {"text": "About", "method": "GET", "url": "http://www.vicinity.com/pvii/about.mb", "https": false, "sends": []}
+     ]
+    }
+   ]
+  },
+  {
+   "app": "CBS-MKTW",
+   "local_links": {"file": 2, "mailto": 2},
+   "pages": [
+    {
+     "page": "frontpage.html",
+     "links": [
+      {
+       "text": "Go",
+       "method": "GET",
+       "url": "http://www2.marketwatch.com/palm/news.asp",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "rom", "type": "hidden", "value": "1"},
+        {"name": "symb", "type": "text"},
+        {"name": "destination", "type": "select", "options": ["Quote", "Chart", "News", "MarketPulse"]},
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      },
+      {
+       "text": "Go",
+       "method": "GET",
+       "url": "http://www2.marketwatch.com/palm/rthead.asp",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "rom", "type": "hidden", "value": ""},
+        {
+         "name": "cat",
+         "type": "select",
+         "options": [
+          "Real Time Headline news", "---------------------------", "Analysts' Ratings", "Bonds", "Commodities", "Currency", "Earnings", "Economy",
+          "Finance", "Food", "General News", "Health", "Internet Stocks", "IPO", "Leisure", "Manufacturing", "Media", "Retail", "Services",
+          "Stock Market", "Stock Splits", "Technology", "Transportation", "Utilities"
+         ]
+        },
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      },
+      {
+       "text": "Go",
+       "method": "GET",
+       "url": "http://www2.marketwatch.com/palm/portfolio.asp",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "portfolio", "type": "select", "options": ["My portfolio", "---------------------------", "Edit my portfolio"]},
+        {"name": "submit", "type": "submit", "value": "Go"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "Fidelity",
+   "local_links": {"page": 42},
+   "pages": [
+    {
+     "page": "fidelity.htm",
+     "links": [
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"},
+        {"name": "fw_action", "type": "hidden", "value": "qd"},
+        {"name": "symbol", "type": "text"},
+        {"name": "view", "type": "select", "options": ["b", "d", "c", "n"]},
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      },
+      {
+       "text": "Watch",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"},
+        {"name": "fw_action", "type": "hidden", "value": "watch"},
+        {"name": "qt_action", "type": "hidden", "value": "qd"},
+        {"name": "listid", "type": "select", "options": ["1", "2", "3", "4", "5"]},
+        {"name": "task", "type": "select", "options": ["r", "e"]},
+        {"name": "", "type": "submit", "value": "Watch"}
+       ]
+      },
+      {
+       "text": "[no button]",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"}
+       ]
+      },
+      {"text": "[picture]", "method": "GET", "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer?fw_action=so_r", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer?fw_action=so_nb", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "Dmarket.htm",
+     "links": [
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"},
+        {"name": "fw_action", "type": "hidden", "value": "mktidx"},
+        {"name": "delay", "type": "hidden", "value": "y"},
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      },
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"},
+        {"name": "fw_action", "type": "hidden", "value": "tenlst"},
+        {"name": "delay", "type": "hidden", "value": "y"},
+        {"name": "ex", "type": "select", "options": [".N", ".Q", ".A"]},
+        {"name": "cat", "type": "select", "options": [".TTPG", ".TTPL", ".TTNG", ".TTNL", ".TTMA"]},
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "real_quote.htm",
+     "links": [
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"},
+        {"name": "fw_action", "type": "hidden", "value": "qr"},
+        {"name": "symbol", "type": "text"},
+        {"name": "view", "type": "select", "options": ["b", "d", "c", "n"]},
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      },
+      {
+       "text": "Watch",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"},
+        {"name": "fw_action", "type": "hidden", "value": "watch"},
+        {"name": "qt_action", "type": "hidden", "value": "qr"},
+        {"name": "listid", "type": "select", "options": ["1", "2", "3", "4", "5"]},
+        {"name": "task", "type": "select", "options": ["r", "e"]},
+        {"name": "", "type": "submit", "value": "Watch"}
+       ]
+      },
+      {
+       "text": "[no button]",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"}
+       ]
+      },
+      {"text": "[picture]", "method": "GET", "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer?fw_action=so_r", "https": false, "sends": []},
+      {"text": "[picture]", "method": "GET", "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer?fw_action=so_nb", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "openacct.htm",
+     "links": [
+      {
+       "text": "Submit",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "fw_action", "type": "hidden", "value": "new_acct"},
+        {"name": "fw_req", "type": "hidden", "value": "0"},
+        {"name": "first", "type": "text", "private": true},
+        {"name": "last", "type": "text", "private": true},
+        {"name": "ad1", "type": "text", "private": true},
+        {"name": "ad2", "type": "text", "private": true},
+        {"name": "city", "type": "text"},
+        {
+         "name": "state",
+         "type": "select",
+         "options": [
+          "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "DC", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI",
+          "MN", "MS", "MO", "MT", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "PR", "RI", "SC", "SD", "TN", "TX", "UT",
+          "VT", "VA", "VI", "WA", "WV", "WI", "WY"
+         ]
+        },
+        {"name": "ad_zip", "type": "text", "private": true},
+        {"name": "email", "type": "text", "private": true},
+        {"name": "", "type": "submit", "value": "Submit"},
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "market.htm",
+     "links": [
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"},
+        {"name": "fw_action", "type": "hidden", "value": "mktidx"},
+        {"name": "idc", "type": "submit", "value": "Go"}
+       ]
+      },
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://fens.fidelityinv.com/cgi-bin/PalmServer",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "device", "type": "hidden", "value": "%deviceid"},
+        {"name": "src_ver", "type": "hidden", "value": "2.0"},
+        {"name": "fw_action", "type": "hidden", "value": "tenlst"},
+        {"name": "ex", "type": "select", "options": [".N", ".Q", ".A"]},
+        {"name": "cat", "type": "select", "options": [".TTPG", ".TTPL", ".TTNG", ".TTNL", ".TTMA"]},
+        {"name": "", "type": "submit", "value": "Go"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "MapQuest",
+   "local_links": {"page": 10},
+   "pages": [
+    {
+     "page": "trip_form.html",
+     "links": [
+      {
+       "text": "Get Directions",
+       "method": "POST",
+       "url": "http://palm.mapquest.com/PalmVII/2.0/mqtripplus",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "results_display_mode", "type": "hidden", "value": "text"},
+        {"name": "OPC", "type": "select", "options": ["Airports", "null"]},
+        {"name": "ADDR_ORIGIN", "type": "text", "private": true},
+        {"name": "CITY_ORIGIN", "type": "text"},
+        {"name": "STATE_ORIGIN", "type": "text"},
+        {"name": "DPC", "type": "select", "options": ["Airports", "null"]},
+        {"name": "ADDR_DESTINATION", "type": "text", "private": true},
+        {"name": "CITY_DESTINATION", "type": "text"},
+        {"name": "STATE_DESTINATION", "type": "text"},
+        {"name": "", "type": "submit", "value": "Get Directions"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "traffic_form.html",
+     "links": [
+      {
+       "text": "Get Traffic",
+       "method": "GET",
+       "url": "http://palm.mapquest.com/PalmVII/2.0/pqatraffic",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "ev", "type": "hidden", "value": "ft"},
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "id", "type": "hidden", "value": "%deviceid"},
+        {"name": "", "type": "submit", "value": "Get Traffic"}
+       ]
+      },
+      {
+       "text": "Get Traffic",
+       "method": "GET",
+       "url": "http://palm.mapquest.com/PalmVII/2.0/pqatraffic",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "ev", "type": "hidden", "value": "gt"},
+        {"name": "sr", "type": "hidden", "value": "All"},
+        {
+         "name": "tc",
+         "type": "select",
+         "options": [
+          "aby::Albany", "alb::Albuqueque", "aln::Allentown", "atl::Atlanta", "aus::Austin", "bal::Baltimore", "bmh::Birmingham", "bos::Boston",
+          "buf::Buffalo", "chi::Chicago", "cin::Cincinnati", "cle::Cleveland", "csp::Colorado Springs", "col::Columbus", "dfw::Dallas",
+          "dtn::Dayton", "den::Denver", "det::Detroit", "ftm::Ft Myers", "fre::Fresno", "grp::Grand Rapids", "hbg::Harrisburg", "hfd::Hartford",
+          "hou::Houston", "ind::Indianapolis", "ksc::Kansas City", "lvg::Las Vegas", "lax::Los Angeles", "lou::Louisville", "mph::Memphis",
+          "mia::Miami", "mke::Milwaukee", "min::Minneapolis", "nas::Nashville", "nyc::New York", "nor::Norfolk", "orl::Orlando", "phi::Philadelphia",
+          "phx::Phoenix", "pit::Pittsburgh", "por::Portland", "pro::Providence", "ric::Richmond", "roc::Rochester", "sac::Sacramento",
+          "slc::Salt Lake City", "sat::San Antonio", "sde::San Diego", "sfo::San Francisco", "sjo::San Jose", "sea::Seattle", "stl::St. Louis",
+          "syr::Syracuse", "tam::Tampa", "tuc::Tucson", "wdc::Washington DC", "wpb::West Palm Beach", "wes::Westchester", "wkb::Wilkes-Barre"
+         ]
+        },
+        {"name": "", "type": "submit", "value": "Get Traffic"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "Moviefone",
+   "local_links": {"mailto": 3, "page": 32},
+   "pages": [
+    {
+     "page": "FindTheater.html",
+     "links": [
+      {
+       "text": "GO",
+       "method": "GET",
+       "url": "http://www.moviefone.com/pageboy5.cgi/?TP:ClosestTheatres+FP:Home+FR:0+UID:5300+QD:today+PV:2",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "DEVID", "type": "hidden", "value": "%deviceid"},
+        {"name": "ZID", "type": "hidden", "value": "%zipcode"},
+        {"name": "", "type": "submit", "value": "GO"}
+       ]
+      },
+      {
+       "text": "GO",
+       "method": "GET",
+       "url": "http://www.moviefone.com/pageboy5.cgi/?TP:ClosestTheatres+FP:Home+FR:0+UID:5300+QD:today+PV:2",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "DEVID", "type": "hidden", "value": "%deviceid"},
+        {"name": "ZID", "type": "text"},
+        {"name": "", "type": "submit", "value": "GO"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "FindMovie.html",
+     "links": [
+      {
+       "text": "GO",
+       "method": "GET",
+       "url": "http://www.moviefone.com/pageboy5.cgi/?TP:MovieGenre+FP:Home+FR:0+UID:5300+QD:today+PV:2",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "DEVID", "type": "hidden", "value": "%deviceid"},
+        {"name": "ZID", "type": "hidden", "value": "%zipcode"},
+        {"name": "", "type": "submit", "value": "GO"}
+       ]
+      },
+      {
+       "text": "GO",
+       "method": "GET",
+       "url": "http://www.moviefone.com/pageboy5.cgi/?TP:MovieGenre+FP:Home+FR:0+UID:5300:QD:today+PV:2",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "DEVID", "type": "hidden", "value": "%deviceid"},
+        {"name": "ZID", "type": "text"},
+        {"name": "", "type": "submit", "value": "GO"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "Palm Inc",
+   "local_links": {"mailto": 2, "page": 97},
+   "pages": [
+    {
+     "page": "store.html",
+     "links": [
+      {"text": "Store Home", "method": "GET", "url": "http://www.palm.com/cgi-bin/go2.cgi?page=storehome", "https": false, "sends": []},
+      {"text": "Order Status", "method": "GET", "url": "http://www.palm.com/cgi-bin/go2.cgi?page=storestatus", "https": false, "sends": []},
+      {"text": "Order Support", "method": "GET", "url": "http://www.palm.com/cgi-bin/go2.cgi?page=ordersupport", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "news.html",
+     "links": [
+      {"text": "Press Releases", "method": "GET", "url": "http://www.palm.com/cgi-bin/go2.cgi?page=news", "https": false, "sends": []}
+     ]
+    },
+    {
+     "page": "myaccount.html",
+     "links": [
+      {
+       "text": "Submit",
+       "method": "POST",
+       "url": "https://myaccount.palm.net/cgi-bin/pin_device_usage.cgi",
+       "https": true,
+       "sends": [],
+       "fields": [
+        {"name": "n", "type": "text", "private": true},
+        {"name": "p", "type": "password", "private": true},
+        {"name": "", "type": "submit", "value": "Submit"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "Travelocity",
+   "local_links": {"page": 72},
+   "pages": [
+    {
+     "page": "index.htm",
+     "links": [
+      {
+       "text": "Book a Flight",
+       "method": "GET",
+       "url": "http://dps1.travelocity.com/ppairavailrqst.ctl?Service=PALM&DID=%deviceid&Ver=1.0",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Book a Hotel",
+       "method": "GET",
+       "url": "http://dps1.travelocity.com/pphotrqst.ctl?Service=PALM&DID=%deviceid&Ver=1.0",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Book a Car",
+       "method": "GET",
+       "url": "http://dps1.travelocity.com/ppcarrqst.ctl?Service=PALM&DID=%deviceid&Ver=1.0",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Existing Itineraries",
+       "method": "GET",
+       "url": "http://dps1.travelocity.com/ppexrqst.ctl?Service=PALM&DID=%deviceid&Ver=1.0",
+       "https": false,
+       "sends": ["%deviceid"]
+      },
+      {
+       "text": "Log Off of Travelocity.com",
+       "method": "GET",
+       "url": "http://dps1.travelocity.com/pplogoff.ctl?Service=PALM&DID=%deviceid&Ver=1.0",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "ppfmrqst.htm",
+     "links": [
+      {
+       "text": "Dep/Arr Info",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppfmdisp.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "fltno", "type": "text"},
+        {
+         "name": "aln",
+         "type": "select",
+         "options": ["** Select One **", "AC", "AF", "AS", "HP", "AA", "BA", "CP", "CO", "DL", "FI", "LH", "NW", "TW", "UA", "US", "VI"]
+        },
+        {"name": "dt", "type": "select", "options": ["Yesterday", "Today", "Tomorrow"]},
+        {"name": "", "type": "submit", "value": "Dep/Arr Info"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppttrqst.htm",
+     "links": [
+      {
+       "text": "Get Schedules",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppttdisp.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "darp", "type": "text"},
+        {"name": "aarp", "type": "text"},
+        {
+         "name": "aln",
+         "type": "select",
+         "options": [
+          "Any", "AC", "AF", "AS", "AZ", "HP", "AA", "BA", "CP", "CX", "CO", "DL", "FI", "JL", "KL", "KE", "LH", "NW", "QF", "SQ", "WN", "OX", "TW",
+          "UA", "US", "VI"
+         ]
+        },
+        {"name": "dt", "type": "date"},
+        {
+         "name": "tm",
+         "type": "select",
+         "options": [
+          "1200A", "400A", "500A", "600A", "700A", "800A", "900A", "1000A", "1100A", "1200P", "100P", "200P", "300P", "400P", "500P", "600P", "700P",
+          "800P", "900P", "1000P", "1100P", "1200A"
+         ]
+        },
+        {"name": "", "type": "submit", "value": "Get Schedules"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppenrqst.htm",
+     "links": [
+      {
+       "text": "Continue",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppendisp.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {
+         "name": "pgr",
+         "type": "select",
+         "options": ["** Select One **", "METROCALL", "MobileComm", "PageMart", "PageMart II", "PageNet", "SkyTel", "SkyTel 2-Way"]
+        },
+        {"name": "pin", "type": "text", "private": true},
+        {"name": "fltno", "type": "text"},
+        {
+         "name": "aln",
+         "type": "select",
+         "options": ["** Select One **", "AC", "AF", "AS", "HP", "AA", "BA", "CP", "CO", "DL", "FI", "LH", "NW", "TW", "UA", "US", "VI"]
+        },
+        {"name": "dt", "type": "select", "options": ["Today", "Tomorrow", "Day After Tomorrow"]},
+        {"name": "", "type": "submit", "value": "Continue"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppderqst.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctad.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppcteh.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctil.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctmp.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctqt.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "ppctuz.htm",
+     "links": [
+      {
+       "text": "Search",
+       "method": "POST",
+       "url": "http://dps1.travelocity.com/ppdelist.ctl",
+       "https": false,
+       "sends": ["%deviceid"],
+       "fields": [
+        {"name": "Service", "type": "hidden", "value": "PALM"},
+        {"name": "DID", "type": "hidden", "value": "%deviceid"},
+        {"name": "Ver", "type": "hidden", "value": "1.0"},
+        {"name": "type", "type": "hidden", "value": "ct"},
+        {"name": "desc", "type": "text"},
+        {"name": "", "type": "submit", "value": "Search"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "TravelSOS",
+   "local_links": {"page": 16},
+   "pages": [
+    {
+     "page": "menu.html",
+     "links": [
+      {"text": "[no button]", "method": "POST", "url": "http://secure.1800towtruck.com/hotel.cfm", "https": false, "sends": [], "fields": []}
+     ]
+    },
+    {
+     "page": "tow.html",
+     "links": [
+      {
+       "text": "Request a Tow",
+       "method": "POST",
+       "url": "http://secure.1800towtruck.com/tow_form.cfm",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "id", "type": "hidden", "value": "%deviceid"},
+        {"name": "Palm a Tow", "type": "submit", "value": "Request a Tow"}
+       ]
+      },
+      {
+       "text": "Call a Tow",
+       "method": "GET",
+       "url": "http://secure.1800towtruck.com/business.cfm?zip=%zipcode&id=%deviceid",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"]
+      }
+     ]
+    },
+    {
+     "page": "taxi.html",
+     "links": [
+      {
+       "text": "Find A Taxi",
+       "method": "POST",
+       "url": "http://secure.1800towtruck.com/taxi.cfm",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%ZIPCODE"},
+        {"name": "id", "type": "hidden", "value": "%deviceid"},
+        {"name": "Find A taxi", "type": "submit", "value": "Find A Taxi"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "hotel.html",
+     "links": [
+      {
+       "text": "Local Hotels",
+       "method": "POST",
+       "url": "http://secure.1800towtruck.com/hotel.cfm",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%ZIPCODE"},
+        {"name": "id", "type": "hidden", "value": "%deviceid"},
+        {"name": "Find A Hotel", "type": "submit", "value": "Local Hotels"}
+       ]
+      },
+      {
+       "text": "Other Hotels",
+       "method": "GET",
+       "url": "http://secure.1800towtruck.com/ziptest.cfm?category=H&zip=%zipcode&id=%deviceid",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"]
+      }
+     ]
+    },
+    {
+     "page": "msg.html",
+     "links": [
+      {
+       "text": "Call Now",
+       "method": "POST",
+       "url": "http://secure.1800towtruck.com/mail_msg.cfm",
+       "https": false,
+       "sends": ["%zipcode"],
+       "fields": [
+        {"name": "cfirstName", "type": "text", "private": true},
+        {"name": "clastName", "type": "text", "private": true},
+        {"name": "Email", "type": "text", "private": true},
+        {"name": "mfirstName", "type": "text", "private": true},
+        {"name": "mlastName", "type": "text", "private": true},
+        {"name": "phone", "type": "text", "private": true},
+        {"name": "textareaName", "type": "textarea", "private": true},
+        {"name": "zip", "type": "hidden", "value": "%ZIPCODE"},
+        {"name": "zip", "type": "hidden", "value": "%ZIPCODE"},
+        {"name": "Call Now", "type": "submit", "value": "Call Now"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "food.html",
+     "links": [
+      {
+       "text": "Local Food",
+       "method": "POST",
+       "url": "http://secure.1800towtruck.com/rest.cfm",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%ZIPCODE"},
+        {"name": "id", "type": "hidden", "value": "%deviceid"},
+        {"name": "Find food", "type": "submit", "value": "Local Food"}
+       ]
+      },
+      {
+       "text": "Other Food",
+       "method": "GET",
+       "url": "http://secure.1800towtruck.com/ziptest.cfm?zip=00000&id=%deviceid&category=F",
+       "https": false,
+       "sends": ["%deviceid"]
+      }
+     ]
+    },
+    {
+     "page": "rental.html",
+     "links": [
+      {
+       "text": "Get A Car",
+       "method": "POST",
+       "url": "http://secure.1800towtruck.com/rental.cfm",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%ZIPCODE"},
+        {"name": "id", "type": "hidden", "value": "%deviceid"},
+        {"name": "Get A Car", "type": "submit", "value": "Get A Car"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "reg.html",
+     "links": [
+      {
+       "text": "(Continue)",
+       "method": "GET",
+       "url": "http://secure.global-call.net/register.cfm?zip=%zipcode&id=%deviceid",
+       "https": false,
+       "sends": ["%deviceid", "%zipcode"]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "usatoday",
+   "local_links": {"file": 1, "page": 1},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {"text": "Nationline", "method": "GET", "url": "http://www.usatoday.com/palm/nd.htm", "https": false, "sends": []},
+      {"text": "Moneyline", "method": "GET", "url": "http://www.usatoday.com/palm/md.htm", "https": false, "sends": []},
+      {"text": "Market indicators", "method": "GET", "url": "http://www.usatoday.com/palm/market.htm", "https": false, "sends": []},
+      {"text": "Dow Jones chart", "method": "GET", "url": "http://www.usatoday.com/palm/djia.htm", "https": false, "sends": []},
+      {"text": "Sportsline", "method": "GET", "url": "http://www.usatoday.com/palm/sd.htm", "https": false, "sends": []},
+      {"text": "Lifeline", "method": "GET", "url": "http://www.usatoday.com/palm/ld.htm", "https": false, "sends": []},
+      {"text": "Travel Tips", "method": "GET", "url": "http://www.usatoday.com/palm/travel.htm", "https": false, "sends": []},
+      {"text": "Tech News", "method": "GET", "url": "http://www.usatoday.com/palm/technews.htm", "https": false, "sends": []},
+      {"text": "Hot Sites", "method": "GET", "url": "http://www.usatoday.com/palm/hotsites.htm", "https": false, "sends": []}
+     ]
+    }
+   ]
+  },
+  {
+   "app": "Weather",
+   "local_links": {"mailto": 1, "page": 4},
+   "pages": [
+    {
+     "page": "weather.html",
+     "links": [
+      {"text": "Weather News", "method": "GET", "url": "http://harvest.weather.com/3com/palm/weathernews.html", "https": false, "sends": []},
+      {
+       "text": "My Weather",
+       "method": "POST",
+       "url": "http://harvest.weather.com/cgi-bin/3com/palm/palm_zip_search.pl",
+       "https": false,
+       "sends": ["%zipcode"],
+       "fields": [
+        {"name": "zip", "type": "hidden", "value": "%zipcode"},
+        {"name": "Go", "type": "submit", "value": "My Weather"}
+       ]
+      }
+     ]
+    },
+    {
+     "page": "city_search.html",
+     "links": [
+      {
+       "text": "Go state",
+       "method": "POST",
+       "url": "http://harvest.weather.com/cgi-bin/3com/palm/palm_city_select.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "type", "type": "hidden", "value": ""},
+        {
+         "name": "selectRegion",
+         "type": "select",
+         "options": [
+          "AL", "AK", "AZ", "AR", "CA", "CO", "CT", "DE", "FL", "GA", "HI", "ID", "IL", "IN", "IA", "KS", "KY", "LA", "ME", "MD", "MA", "MI", "MN",
+          "MS", "MO", "NE", "NV", "NH", "NJ", "NM", "NY", "NC", "ND", "OH", "OK", "OR", "PA", "RI", "SC", "SD", "TN", "TX", "UT", "VT", "VA", "WA",
+          "DC", "WV", "WI", "WY"
+         ]
+        },
+        {"name": "", "type": "submit", "value": "Go state"}
+       ]
+      },
+      {
+       "text": "Go",
+       "method": "POST",
+       "url": "http://harvest.weather.com/cgi-bin/3com/palm/palm_city_search.pl",
+       "https": false,
+       "sends": [],
+       "fields": [
+        {"name": "city_destination", "type": "text"},
+        {"name": "action", "type": "submit", "value": "Go"}
+       ]
+      }
+     ]
+    }
+   ]
+  },
+  {
+   "app": "wsj.com",
+   "local_links": {"page": 6},
+   "pages": [
+    {
+     "page": "index.html",
+     "links": [
+      {"text": "Top Business News", "method": "GET", "url": "http://public.wsj.com/news/palm/p-topnews-headlines.html", "https": false, "sends": []},
+      {"text": "Markets", "method": "GET", "url": "http://public.wsj.com/news/palm/p-markets-headlines.html", "https": false, "sends": []},
+      {"text": "Technology", "method": "GET", "url": "http://public.wsj.com/news/palm/p-technology-headlines.html", "https": false, "sends": []}
+     ]
+    }
+   ]
+  }
+ ]
+}

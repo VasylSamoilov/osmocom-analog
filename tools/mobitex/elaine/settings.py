@@ -44,6 +44,9 @@ LZ77_PRIMER = os.environ.get('ELAINE_LZ77_PRIMER', '')
 # pictures for Palm OS 4.1 as version 2 bitmaps: '' none, 'rle' or 'packbits' every picture in that
 # compression, 'auto' the shortest form of each
 BITMAP_V2 = os.environ.get('ELAINE_BITMAP_V2', '')
+# demo pages for the web clipping applications the Palms came with (clips.py); 0: none, their hosts are
+# asked on the web like any other
+EMULATE_PALM_CLIPS = os.environ.get('ELAINE_EMULATE_PALM_CLIPS', '1') != '0'
 KEY_FILES = [f for f in os.environ.get('ELAINE_KEYS', '').split(':') if f]   # https keys (palmsec.py genkey)
 # the port the Palm's proxy answers from: 10.1.134.165 port 5002, RMP over UDP (docs/mobitex/10-ctp.md)
 CTP_PORT = int(os.environ.get('CTP_PORT', '5002'))

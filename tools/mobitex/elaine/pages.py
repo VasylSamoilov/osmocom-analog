@@ -7,6 +7,7 @@ from typing import NamedTuple, Optional
 from urllib.parse import parse_qsl, urlencode
 
 import activation
+import clips_match
 import cml
 import ctp
 import mobilereg
@@ -17,6 +18,7 @@ TEST = 'http://%s/' % TEST_HOST
 ACTIVATION_PATH = 'cgi-bin/activation.cgi'
 SIZE_PATH = 'size/'
 APPS_PATH = 'apps'            # the sample applications (apps.py)
+CLIPS_PATH = 'clips'          # the catalogs of the Palms' own web clipping applications (clips.py)
 SIZE_MAX = 65535              # the largest size page: its size is a 16-bit UIntV
 NATIVE_SIZE_MAX = 65536
 CLIPPER_RESPONSE_MAX = 1024   # Clipper's maximum response code 0 = 1 KB, a hint only: the Palm reads more
@@ -45,7 +47,7 @@ OPEN_PATH = 'open'            # the index's form: the URL typed on the Palm is f
 WIKIPEDIA_PATH = 'wikipedia'  # the index's Wikipedia search
 PROTOWEB_PATH = 'protoweb'    # the index's old-web form: the URL fetched through Protoweb's proxy
 WEB_FAILED = 502
-# hosts of the Palms' built-in applications: they get the test index, not the web
+# hosts of the Palms' built-in applications: without ELAINE_EMULATE_PALM_CLIPS they get the test index
 BUILT_IN_HOSTS = ('palm.com', 'palm.net', 'abcnews.go.com')
 
 log = logging.getLogger('elaine')
@@ -218,6 +220,8 @@ def _index_page():
     page.text('Test pages\n')
     for href, name in TEST_INDEX:
         _link(page, href if '://' in href else TEST + href, name)
+    if settings.EMULATE_PALM_CLIPS:
+        _link(page, TEST + CLIPS_PATH, 'Original clippings')
     hosts = page_hosts()
     if hosts:
         page.text('Pages from files\n')
@@ -433,6 +437,18 @@ def _sample_result(url, path, post):
     return Page(content) if content is not None else not_found(url)
 
 
+def _clips_result(url, post=None, path=None):
+    """The demo page for a request of one of the Palms' own web clipping applications, or a page of their
+    catalogs (path on the test host)"""
+    try:
+        import clips    # Pillow, only when a demo page is asked for
+        content = clips.page(url, post) if path is None else clips.catalog_page(path)
+    except Exception:  # noqa: BLE001 a broken demo page must not stop the proxy
+        log.exception('  demo page for %s failed', split_url(url)[0])
+        return ErrorReply(ctp.url_error('Demo page failed.', SAMPLE_FAILED, ctp.ERR_SERVER))
+    return Page(content) if content is not None else not_found(url)
+
+
 # the test host's paths that fetch from the web
 WEB_PATHS = {OPEN_PATH: _open_result, WIKIPEDIA_PATH: _wikipedia_result, PROTOWEB_PATH: _protoweb_result}
 
@@ -449,6 +465,8 @@ def _test_host_result(url, path, post):
         return _size_result(path)
     if path == APPS_PATH or path.startswith(APPS_PATH + '/'):
         return _sample_result(url, path, post)
+    if settings.EMULATE_PALM_CLIPS and (path == CLIPS_PATH or path.startswith(CLIPS_PATH + '/')):
+        return _clips_result(url, path=path)
     return None
 
 
@@ -464,6 +482,8 @@ def url_result(url, post=None):
     content = page_for(url)
     if content is not None:
         return Page(content)
+    if clips_match.app_of(url) is not None:
+        return _clips_result(url, post)
     if host == TEST_HOST or os.path.isdir(os.path.join(settings.PAGES, host)):
         return not_found(url)
     if settings.WEB and not host.lower().endswith(BUILT_IN_HOSTS):

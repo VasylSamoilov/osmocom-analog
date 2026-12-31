@@ -24,6 +24,7 @@ from typing import NamedTuple
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import activation  # noqa: E402
+import clips_match  # noqa: E402
 import ctp  # noqa: E402
 import internet  # noqa: E402
 import mail  # noqa: E402
@@ -206,7 +207,7 @@ def answer(man, request_bytes):
     if settings.DEBUG:
         log.info('  %s', request.describe())
     elif request.url:
-        log.info('  url=%s', request.url.url)
+        log.info('  url=%s', clips_match.logged_url(request.url.url))
     if request.version != ctp.VERSION:
         return None
     return settings.CTP_PORT, rmp.split(ctp_answer(man, request))
