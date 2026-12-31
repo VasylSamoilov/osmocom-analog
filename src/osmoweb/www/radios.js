@@ -162,7 +162,7 @@ function applyLive(r, key, old, oneSide) {
 		if (text === '' && setting !== 'antenna') { Radios.live[r.id] = { ok: true, text: words + ' from the next start' }; continue; }
 		request(name, { op: 'set', addr: 'sdr/' + side + '.' + setting, value: setting === 'antenna' ? text : Number(text) }).then(a => {
 			Radios.live[r.id] = { ok: a.ok, text: words + ': ' + answerText(a) };
-			if (!a.ok && r[key] === tried) {
+			if (!a.ok && !a.lost && r[key] === tried) {
 				r[key] = old;
 				Radios.version++;
 				saveRadios();
@@ -369,7 +369,7 @@ function takeFound(child) {
 			Radios.message = out.devices.length ? '' : 'No device found.';
 		} else {
 			Radios.found = [];
-			Radios.message = 'The search has failed: ' + (child.code === 127 ? 'osmo-sdr-list is not installed.' : 'exit code ' + child.code);
+			Radios.message = 'The search has failed: ' + (!a.ok ? answerText(a) : child.code === 127 ? 'osmo-sdr-list is not installed.' : 'exit code ' + child.code);
 		}
 		request(BRIDGE, { op: 'forget', child: child.child });
 		changed();
@@ -395,7 +395,7 @@ function takeProbe(child, id) {
 			Radios.version++;
 			saveRadios();
 		} else if (r) {
-			Radios.notes[id] = 'Not read: ' + (child.code === 127 ? 'osmo-sdr-list is not installed.' : (last || 'exit code ' + child.code));
+			Radios.notes[id] = 'Not read: ' + (!a.ok ? answerText(a) : child.code === 127 ? 'osmo-sdr-list is not installed.' : (last || 'exit code ' + child.code));
 		}
 		request(BRIDGE, { op: 'forget', child: child.child });
 		changed();

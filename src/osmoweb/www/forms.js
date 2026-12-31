@@ -314,7 +314,7 @@ function lastErrors(text) {
 function takeFailure(state, child) {
 	request(BRIDGE, { op: 'output', child: child.child }).then(a => {
 		state.title = child.program + ' has ' + childState(child).text;
-		state.lines = lastErrors(a.text) || 'It has written nothing.';
+		state.lines = a.ok ? lastErrors(a.text) || 'It has written nothing.' : 'Its output is not known: ' + answerText(a);
 		changed();
 	});
 }

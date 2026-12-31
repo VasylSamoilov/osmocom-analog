@@ -202,7 +202,7 @@ App.pages.check = (() => {
 			const last = plain(a.text || '').trim().split('\n').pop();
 
 			Calibration.result = calibrationResult(a.text);
-			Calibration.note = Calibration.result ? 'Ended ' + when(child.ended) + '.'
+			Calibration.note = !a.ok ? 'No result: ' + answerText(a) : Calibration.result ? 'Ended ' + when(child.ended) + '.'
 				: 'No result (' + (child.code < 0 ? 'signal ' + -child.code : 'exit code ' + child.code) + '): ' + (last || 'nothing written');
 			changed();
 		});

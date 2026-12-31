@@ -70,13 +70,25 @@ function send(name, object) {
 		App.ws.send(name + ' ' + JSON.stringify(object));
 }
 
-/* A request to a program or to the bridge; the promise gives its answer, also one that refuses */
+/* A request to a program or to the bridge; the promise gives its answer, also one that refuses. Without a connection,
+ * or when it or the program ends before the answer, that is { ok: false, lost: true, error }. */
 function request(name, object) {
+	if (!App.ws || App.ws.readyState !== WebSocket.OPEN)
+		return Promise.resolve({ ok: false, lost: true, error: 'not connected' });
 	return new Promise(resolve => {
 		const id = App.nextId++;
 		App.waiting[name + ' ' + id] = resolve;
 		send(name, Object.assign({ id: id }, object));
 	});
+}
+
+/* Answer the requests that wait for a program, or all without a name: nobody else will */
+function refuseWaiting(error, name) {
+	for (const [key, resolve] of Object.entries(App.waiting)) {
+		if (name !== undefined && !key.startsWith(name + ' ')) continue;
+		delete App.waiting[key];
+		resolve({ ok: false, lost: true, error: error });
+	}
 }
 
 /* The components of a program whose path matches a regular expression, sorted by path */
@@ -127,7 +139,7 @@ function takeList(prog, answer) {
 function addProgram(name) {
 	const prog = { name: name, hello: null, components: {}, values: {}, events: [], synced: false, asked: {}, counted: {} };
 	App.programs[name] = prog;
-	request(name, { op: 'hello' }).then(a => { prog.hello = a; });
+	request(name, { op: 'hello' }).then(a => { if (a.ok) prog.hello = a; });
 	request(name, { op: 'list' }).then(a => takeList(prog, a));
 	request(name, { op: 'subscribe', addr: '', every: 0.5 });
 	/* asked behind the subscription: an event may come twice, but none is missed */
@@ -149,7 +161,9 @@ function takePrograms(names) {
 		if (!App.programs[name]) addProgram(name);
 	}
 	for (const name of Object.keys(App.programs)) {
-		if (!names.includes(name)) delete App.programs[name];
+		if (names.includes(name)) continue;
+		delete App.programs[name];
+		refuseWaiting(name + ' has ended before the answer', name);
 	}
 }
 
@@ -199,6 +213,7 @@ function takeBridge(m) {
 		App.outputs[m.child] = text.length > 60000 ? text.slice(-40000) : text;
 	} else if (m.event === 'disconnected') {
 		/* told once for each request that is not answered; a program that runs again under its name is asked anew */
+		refuseWaiting(m.program + ' has ended before the answer', m.program);
 		if (!App.programs[m.program]) return;
 		delete App.programs[m.program];
 		setTimeout(() => { if (App.names.includes(m.program) && !App.programs[m.program]) addProgram(m.program); }, 500);
@@ -286,8 +301,7 @@ function lost() {
 	App.programs = {};
 	App.names = [];
 	App.streams = {};
-	App.waiting = {};
-	Radios.saving = 0;
+	refuseWaiting('the connection was lost before the answer');
 	changed();
 	setTimeout(connect, 2000);
 }
