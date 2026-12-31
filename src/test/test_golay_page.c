@@ -65,6 +65,7 @@ int main(void)
 {
 	struct sockaddr_un a = { .sun_family = AF_UNIX, .sun_path = "test_golay_page.sock" };
 	uint32_t scan = 1000249;
+	FILE *file;
 	int i;
 
 	logging_init();
@@ -111,6 +112,13 @@ int main(void)
 	check(call_down_setup(0, "", TYPE_UNKNOWN, "1000261") == -CAUSE_NORMAL && is(".waiting", "1"), "and takes one that does");
 	golay_scan_enqueue(&gsc, &scan, 1000262, TYPE_TONE, 16);
 	check(scan == 1000262 && is(".waiting", "4"), "the scan leaves out the addresses that do not exist");
+
+	file = fopen("test_golay_A.tmp", "w");
+	if (!file)
+		return 1;
+	fclose(file);
+	check(strstr(page("\"to\":\"123456\",\"type\":\"voice\",\"text\":\"test_golay_<0x41>.tmp\""), "\"msg\"") != NULL, "a voice file whose name is given with an escape");
+	unlink("test_golay_A.tmp");
 
 	pages_close();
 	control_stop();

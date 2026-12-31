@@ -3490,7 +3490,11 @@ int golay_validate_msg(const char *address, enum gsc_msg_type type,
 			snprintf(why, len, "Validation failed: voice message requires a file path.");
 			return -EINVAL;
 		}
-		if (access(data, R_OK) != 0) {
+		/* the file that is opened: the text with its "<0xNN>" converted */
+		char path[256];
+
+		normalize_input_escapes(path, data, (int)sizeof(path));
+		if (access(path, R_OK) != 0) {
 			snprintf(why, len, "Validation failed: voice file '%s' does not exist or is not readable.", data);
 			return -EINVAL;
 		}
