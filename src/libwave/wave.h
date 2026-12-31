@@ -53,6 +53,7 @@ typedef struct wave_rec {
 	int		fact;		/* 'fact' chunk (not PCM) */
 	uint64_t	overflows;	/* samples dropped (buffer full), logged when written */
 	uint64_t	data_bytes;	/* bytes the thread has written to the file */
+	int		error;		/* -ENOSPC or -EIO of a failed write, valid when the thread has ended with one */
 	struct wave_rec_priv *priv;	/* container, sample coding, metadata */
 } wave_rec_t;
 

@@ -1052,8 +1052,9 @@ static void *record_child(void *arg)
 		if (len != to_write) {
 			int err = errno;
 			LOGP(DWAVE, LOGL_ERROR, "Failed to write to recording WAVE file '%s'! (errno %d: %s)\n", priv->name, err, strerror(err));
+			rec->error = (err == ENOSPC) ? -ENOSPC : -EIO;
 			__atomic_store_n(&rec->finish, FINISH_FAILED, __ATOMIC_RELEASE);
-			fatal(rec, (err == ENOSPC) ? -ENOSPC : -EIO);
+			fatal(rec, rec->error);
 			return NULL;
 		}
 		/* low disk: stop cleanly */
@@ -1367,7 +1368,7 @@ int wave_rec_status(const wave_rec_t *rec, uint64_t *dropped)
 	if (dropped)
 		*dropped = rec->overflows;
 	if (state == FINISH_FAILED)
-		return -EIO;
+		return rec->error;
 	if (state == FINISH_DISK)
 		return -ENOSPC;
 	return 0;

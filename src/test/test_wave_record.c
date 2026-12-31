@@ -148,6 +148,27 @@ static void test_may_fail(sample_t *spl)
 	remove(name);
 }
 
+/* a write that fails because the disk is full, before the check of the free space has seen it */
+static void test_write_full(sample_t *spl)
+{
+	sample_t *chans[1] = { spl };
+	wave_rec_opts_t opts;
+	wave_rec_t rec;
+	int i, rc = 0;
+
+	memset(&rec, 0, sizeof(rec));
+	memset(&opts, 0, sizeof(opts));
+	opts.may_fail = 1;
+	CHECK(wave_create_record_opts(&rec, "/dev/full", RATE, 1, 1.0, &opts) == 0, "a recording to a full device starts");
+	for (i = 0; i < 2000 && rc == 0; i++) {
+		wave_write(&rec, chans, FRAMES);
+		usleep(500);
+		rc = wave_rec_status(&rec, NULL);
+	}
+	CHECK(rc == -ENOSPC, "a write that finds the disk full is told as a full disk");
+	wave_destroy_record(&rec);
+}
+
 int main(void)
 {
 	const char *name = "test_wave_record.tmp.wav";
@@ -180,6 +201,7 @@ int main(void)
 
 	test_centre(spl);
 	test_may_fail(spl);
+	test_write_full(spl);
 
 	if (failed) {
 		printf("%d check(s) failed\n", failed);
