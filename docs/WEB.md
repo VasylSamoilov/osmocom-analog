@@ -124,7 +124,8 @@ Limits: 16 browsers at once, a request line and headers of 8192 bytes, a message
 page files only from the one directory and without sub-directories. A connection that has not sent a
 whole request after 30 seconds is closed, with `--tls` also one that has not finished the handshake
 after 10 seconds. A browser that is gone without closing its connection, such as a telephone that has left
-the WLAN, is given up after about 30 seconds.
+the WLAN, is given up after about 30 seconds. The page asks after 5 seconds without a message whether the
+connection is alive, and connects again when no answer comes within 8 seconds.
 
 ### HTTPS
 

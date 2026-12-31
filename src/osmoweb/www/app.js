@@ -6,6 +6,8 @@ const BRIDGE = 'osmo-web';
 const App = {
 	ws: null,
 	connected: false,
+	heardAt: 0,		/* the last message of the connection, and the last question whether it is alive (ms) */
+	askedAt: 0,
 	names: [],		/* running programs, as the bridge lists them */
 	programs: {},		/* name -> { name, hello, components, values, events, synced } */
 	children: [],		/* programs the bridge has started */
@@ -275,23 +277,48 @@ function dropStream(handle) {
 	send(handle.program, { op: 'unstream', addr: handle.addr });
 }
 
+const LINK_QUIET_MS = 5000;	/* without a message until the bridge is asked for one */
+const LINK_LOST_MS = 8000;	/* without an answer, or without a connection */
+
+/* The connection has ended: nothing of it is valid any more, a new one is made */
+function lost() {
+	App.connected = false;
+	App.programs = {};
+	App.names = [];
+	App.streams = {};
+	App.waiting = {};
+	Radios.saving = 0;
+	changed();
+	setTimeout(connect, 2000);
+}
+
+/* A device that has slept or changed its network is not told that its connection is gone: only a question
+ * without an answer shows it */
+function watchLink() {
+	const ws = App.ws, now = Date.now();
+
+	if (!ws || ws.readyState > WebSocket.OPEN) return;
+	if (ws.readyState === WebSocket.OPEN && App.askedAt <= App.heardAt) {
+		if (now - App.heardAt < LINK_QUIET_MS) return;
+		App.askedAt = now;
+		send(BRIDGE, { op: 'children' });
+	} else if (now - App.askedAt >= LINK_LOST_MS) {
+		ws.onopen = ws.onmessage = ws.onclose = null;
+		ws.close();
+		App.ws = null;
+		lost();
+	}
+}
+
 function connect() {
 	const ws = new WebSocket((location.protocol === 'https:' ? 'wss://' : 'ws://') + location.host + '/ws');
 
 	ws.binaryType = 'arraybuffer';
 	App.ws = ws;
-	ws.onopen = () => { App.connected = true; changed(); };
-	ws.onmessage = e => { if (typeof e.data === 'string') takeText(e.data); else takeBinary(e.data); };
-	ws.onclose = () => {
-		App.connected = false;
-		App.programs = {};
-		App.names = [];
-		App.streams = {};
-		App.waiting = {};
-		Radios.saving = 0;
-		changed();
-		setTimeout(connect, 2000);
-	};
+	App.askedAt = Date.now();
+	ws.onopen = () => { App.connected = true; App.heardAt = Date.now(); changed(); };
+	ws.onmessage = e => { App.heardAt = Date.now(); if (typeof e.data === 'string') takeText(e.data); else takeBinary(e.data); };
+	ws.onclose = lost;
 }
 
 /* What the user has chosen, kept in the browser */
@@ -325,6 +352,7 @@ function showPage() {
 function tick() {
 	const link = document.getElementById('link');
 
+	watchLink();
 	setText(link, App.connected ? 'connected, ' + App.names.length + ' running' : 'not connected');
 	link.className = 'state ' + (App.connected ? 'good' : 'bad');
 	Players.update();
