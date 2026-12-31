@@ -66,7 +66,7 @@ def status():
     if not palms:
         print('No Palm is known yet: none was activated here or has asked for mail.')
         return
-    states = {man: mmgateway.load(man)['mails'] for man in palms}
+    states = {man: mmgateway.all_mails(man) for man in palms}
     names = {man: mailstore.user_name(man) if mailstore.account_of(man) else '-' for man in palms}
     row = '%%-6s  %%-%ds  %%-12s  %%-16s  %%-7s  %%s' % max(4, *map(len, names.values()))
     print(row % ('MAN', 'User', 'Mail program', 'Last request', 'Waiting', 'Not fetched'))
@@ -155,7 +155,7 @@ def deliver(arguments):
 
 def announce(arguments):
     man = target(arguments.to)
-    mails = mmgateway.load(man)['mails']
+    mails = mmgateway.all_mails(man)
     if arguments.id not in mails:
         sys.exit('%06X has no mail with id %d (see mbxmail.py status).' % (man, arguments.id))
     if 'confirmed' in mails[arguments.id]:
@@ -169,7 +169,7 @@ def announce(arguments):
     try:
         os.unlink(path)
     except FileNotFoundError:
-        if arguments.id not in mmgateway.load(man)['mails']:
+        if arguments.id not in mmgateway.all_mails(man):
             sys.exit('Not announced: the mail could not be read (see failed/ in the spool).')
         print('%06X id %d announced again.' % (man, arguments.id))
         return

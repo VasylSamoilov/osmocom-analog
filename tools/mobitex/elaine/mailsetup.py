@@ -2,7 +2,9 @@
 
 MultiMail looks for the database __MMDevice each time it starts, stores its records as account settings and
 deletes it. Records 0 to 2 are the e-mail address, user name and password of the Palm.com account, records 3
-to 5 the address, user name and password of the enterprise account; each is a string ending in a zero byte."""
+to 5 the address, user name and password of the Business account; each is a string ending in a zero byte. An
+empty record empties its setting. The passwords are empty: only their MD5 is known here, and MultiMail gives
+them to our gateway alone (mmgateway.py), which knows the Palm by its MAN."""
 import struct
 
 import ctp
@@ -15,7 +17,7 @@ CONTENT_TYPE = b'application/vnd.palm'
 NAME = b'__MMDevice'
 TYPE = CREATOR = b'asc3'                    # MultiMail
 VERSION = 0x400                             # MultiMail deletes any other version unread
-RECORDS = 6
+BUSINESS_HOST = 'business.'                 # in front of our domain: the domain of the Business mailboxes
 # name, attributes, version, dates, ids, type, creator, seeds, number of records
 HEADER = '>32sHHIIIIII4s4sIIH'
 DATE = 3092515200                           # creation and modification: 2001-12-29, in seconds since 1904
@@ -35,11 +37,13 @@ def palm_database(name, attributes, version, db_type, creator, records):
 
 
 def database(user, domain):
-    """The Palm database file with the e-mail address and the user name, in the form Palm's own setup
-    program writes them; the other settings are empty. Without a user name the Palm does not fetch the mail
-    of a new mail notice."""
-    texts = ['%s@%s' % (user, domain), '%s//%s' % (user, domain)]
-    records = [text.encode('latin-1') + b'\0' for text in texts] + [b'\0'] * (RECORDS - len(texts))
+    """The Palm database file with the e-mail address and the user name of both accounts, in the form Palm's
+    own setup program writes them. Without a user name the Palm does not fetch the mail of a new mail
+    notice."""
+    texts = []
+    for each in (domain, BUSINESS_HOST + domain):
+        texts += ['%s@%s' % (user, each), '%s//%s' % (user, each), '']
+    records = [text.encode('latin-1') + b'\0' for text in texts]
     return palm_database(NAME, 0, VERSION, TYPE, CREATOR, records)
 
 

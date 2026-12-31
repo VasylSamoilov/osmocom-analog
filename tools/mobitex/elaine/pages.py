@@ -9,6 +9,7 @@ from urllib.parse import parse_qsl, urlencode
 import activation
 import cml
 import ctp
+import mobilereg
 import settings
 
 TEST_HOST = 'test.mobitex'
@@ -607,6 +608,8 @@ def native_for(url, post=None):
     """(bytes, MIME type) of a URL in its own format, or None: files under pages/<host>/ as they are;
     test.mobitex: the index as HTML, echo and size/N as text"""
     host, path = split_url(url)
+    if (host, path) == (mobilereg.HOST, mobilereg.PATH):
+        return mobilereg.answer(url, post)
     if host == TEST_HOST:
         if path in ('', 'index.html'):
             links = ''.join('<a href="%s">%s</a><br>\n' % (h, h) for h in ('echo', 'size/1024', 'size/4096'))
