@@ -87,6 +87,7 @@ static void tell(web_client_t *client, const char *event, const char *name, cons
 static void stream_close(web_stream_t *stream)
 {
 	stream_reader_close(&stream->reader);
+	stream_writer_close(&stream->writer);
 	stream->id = 0;
 }
 
@@ -182,7 +183,25 @@ void web_upstream_request(web_client_t *client, const char *name, char *json, si
 		web_upstream_close(client, up, "the program does not read");
 }
 
-/* The answer to a stream request has come with a descriptor: the stream is read from now on */
+/* Map the memory of a stream by the direction in the answer. 0 or a negative error */
+static int stream_map(web_stream_t *stream, const json_node_t *answer, int fd, int *channels, int *rate)
+{
+	const json_node_t *format = json_get(answer, "stream");
+	const char *direction = json_get_string(format, "direction");
+	int rc;
+
+	if (direction && !strcmp(direction, "to_program")) {
+		rc = stream_writer_attach(&stream->writer, fd, rate);
+		*channels = stream->writer.channels;
+		return rc;
+	}
+	rc = stream_reader_open(&stream->reader, fd);
+	*channels = stream->reader.channels;
+	*rate = stream->reader.rate;
+	return rc;
+}
+
+/* The answer to a stream request has come with a descriptor: the stream is read or written from now on */
 static void stream_open(web_client_t *client, web_upstream_t *up, const char *line, size_t len, int fd)
 {
 	json_node_t nodes[64];
@@ -190,14 +209,17 @@ static void stream_open(web_client_t *client, web_upstream_t *up, const char *li
 	web_stream_t *stream = NULL;
 	json_out_t out = { 0 };
 	char *copy;
-	int i, which = 0;
+	const json_node_t *answer = NULL;
+	int i, which = 0, channels = 0, rate = 0;
 
 	copy = malloc(len + 1);
 	if (copy) {
 		memcpy(copy, line, len);
 		copy[len] = '\0';
 	}
-	id = (copy && json_parse(nodes, 64, copy) == 0 && nodes[0].type == JSON_OBJECT) ? json_get(&nodes[0], "id") : NULL;
+	if (copy && json_parse(nodes, 64, copy) == 0)
+		answer = &nodes[0];
+	id = json_get(answer, "id");
 	for (i = 0; id && id->text && i < up->pending_count; i++) {
 		if (!strcmp(up->pending[i].id, id->text))
 			which = i;
@@ -206,7 +228,7 @@ static void stream_open(web_client_t *client, web_upstream_t *up, const char *li
 		if (!up->streams[i].id)
 			stream = &up->streams[i];
 	}
-	if (up->pending_count && stream && stream_reader_open(&stream->reader, fd) == 0) {
+	if (up->pending_count && stream && stream_map(stream, answer, fd, &channels, &rate) == 0) {
 		stream->id = next_stream++;
 		snprintf(stream->addr, sizeof(stream->addr), "%s", up->pending[which].addr);
 		json_open(&out, NULL, '{');
@@ -214,8 +236,10 @@ static void stream_open(web_client_t *client, web_upstream_t *up, const char *li
 		json_string(&out, "program", up->name);
 		json_string(&out, "addr", stream->addr);
 		json_integer(&out, "stream", stream->id);
-		json_integer(&out, "channels", stream->reader.channels);
-		json_integer(&out, "rate", stream->reader.rate);
+		json_integer(&out, "channels", channels);
+		json_integer(&out, "rate", rate);
+		if (stream->writer.header)
+			json_string(&out, "direction", "to_program");
 		json_close(&out, '}');
 		if (!out.nomem)
 			web_client_text(client, WEB_NAME, out.text, out.len);
@@ -322,13 +346,40 @@ static void stream_send(web_client_t *client, web_stream_t *stream)
 	}
 }
 
+int web_upstream_frames(web_client_t *client, const uint8_t *data, size_t len)
+{
+	static float frames[WEB_MESSAGE_MAX / sizeof(float)];
+	web_stream_t *stream = NULL;
+	uint32_t head[2];
+	int i, k;
+
+	if (len < sizeof(head) || len - sizeof(head) > sizeof(frames))
+		return -EPROTO;
+	memcpy(head, data, sizeof(head));
+	len -= sizeof(head);
+	for (i = 0; i < WEB_UPSTREAM_MAX && head[0]; i++) {
+		for (k = 0; client->up[i].fd >= 0 && k < WEB_STREAM_MAX; k++) {
+			if ((uint32_t)client->up[i].streams[k].id == head[0])
+				stream = &client->up[i].streams[k];
+		}
+	}
+	/* the stream may have ended while the message was on its way */
+	if (!stream)
+		return 0;
+	if (!stream->writer.header || head[1] != (uint32_t)stream->writer.channels || len % (head[1] * sizeof(float)))
+		return -EPROTO;
+	memcpy(frames, data + sizeof(head), len);
+	stream_write(&stream->writer, frames, len / (head[1] * sizeof(float)));
+	return 0;
+}
+
 void web_upstream_streams(web_client_t *client)
 {
 	int i, k;
 
 	for (i = 0; i < WEB_UPSTREAM_MAX; i++) {
 		for (k = 0; client->up[i].fd >= 0 && k < WEB_STREAM_MAX; k++) {
-			if (client->up[i].streams[k].id)
+			if (client->up[i].streams[k].reader.header)
 				stream_send(client, &client->up[i].streams[k]);
 		}
 	}

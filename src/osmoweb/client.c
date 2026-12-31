@@ -263,6 +263,12 @@ static void ws_frame(web_client_t *client, ws_frame_t *frame)
 		ws_message(client, (char *)frame->payload, frame->len);
 		frame->payload[frame->len] = after;
 		break;
+	case WS_BINARY:
+		if (!frame->fin)
+			ws_close(client, WS_STATUS_TOO_BIG);
+		else if (web_upstream_frames(client, frame->payload, frame->len) < 0)
+			ws_close(client, WS_STATUS_PROTOCOL);
+		break;
 	case WS_PING:
 		client_out(client, header, ws_write_header(header, WS_PONG, frame->len));
 		client_out(client, frame->payload, frame->len);

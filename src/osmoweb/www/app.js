@@ -238,7 +238,23 @@ function takeBinary(buffer) {
 		stream.onFrames(new Float32Array(buffer, 8), head[1], stream);
 }
 
-/* Hold a stream of a program; onFrames gets (values, channels, stream). Returns a handle for dropStream */
+/* Samples for a stream to a program, in the form of those that come. They are left out while the connection
+ * is so slow that SEND_WAITING_MAX bytes of others wait. */
+const SEND_WAITING_MAX = 32000;		/* one second at 8000 samples per second */
+
+function sendFrames(handle, samples) {
+	const stream = App.streams[handle.stream];
+
+	if (!stream || App.ws.readyState !== WebSocket.OPEN || App.ws.bufferedAmount > SEND_WAITING_MAX) return;
+	const message = new Uint32Array(2 + samples.length);
+	message[0] = handle.stream;
+	message[1] = stream.channels;
+	new Float32Array(message.buffer, 8).set(samples);
+	App.ws.send(message);
+}
+
+/* Hold a stream of a program; onFrames gets (values, channels, stream), null for a stream to the program.
+ * Returns a handle for dropStream */
 function holdStream(name, addr, onFrames) {
 	const handle = { program: name, addr: addr, stream: 0 };
 
@@ -312,6 +328,8 @@ function tick() {
 	setText(link, App.connected ? 'connected, ' + App.names.length + ' running' : 'not connected');
 	link.className = 'state ' + (App.connected ? 'good' : 'bad');
 	Players.update();
+	Microphone.update();
+	Ringing.update();
 	if (App.dirty && App.current) {
 		App.dirty = false;
 		App.current.update();

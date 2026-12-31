@@ -26,6 +26,7 @@ nav a.step b { display: inline-grid; place-items: center; width: 20px; height: 2
 nav a.step.current b { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
 nav .gap { width: 1px; margin: var(--s3) var(--s2); background: var(--line); }
 #playing { display: flex; gap: var(--s2); margin-left: auto; }
+#playing .ringing { display: flex; align-items: center; color: var(--warn); font-weight: 600; }
 #link { flex: none; padding: 2px var(--s3); border: 1px solid currentColor; border-radius: 12px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
 main { padding: var(--s4) var(--s4) 40px; }
@@ -110,6 +111,7 @@ table.keyed td.words { white-space: normal; min-width: 150px; }
 th.mono { font-family: inherit; font-size: 12px; }
 table.keyed .time { min-width: 250px; }
 table.keyed .state-cell { min-width: 150px; }
+table.keyed .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); }
 table.keyed .num { text-align: right; padding-right: var(--s5); }
 table.values { table-layout: fixed; }
 table.values col.name { width: 16%; }

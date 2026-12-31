@@ -30,6 +30,7 @@ typedef struct web_stream {
 	int		id;		/* from 1, 0: the place is free */
 	char		addr[128];
 	stream_reader_t	reader;
+	stream_writer_t	writer;		/* a stream to the program, the browser sends it; its header is NULL for the others */
 } web_stream_t;
 
 typedef struct web_pending {
@@ -91,6 +92,9 @@ void web_upstream_readable(web_client_t *client, web_upstream_t *up);
 void web_upstream_writable(web_client_t *client, web_upstream_t *up);
 void web_upstream_close(web_client_t *client, web_upstream_t *up, const char *reason);
 void web_upstream_streams(web_client_t *client);	/* every WEB_STREAM_MS */
+/* A binary message of a browser: frames for a stream to a program, in the form of those to the browser. 0, or
+ * -EPROTO: it has another form. Frames for a stream that the browser does not hold are left out. */
+int web_upstream_frames(web_client_t *client, const uint8_t *data, size_t len);
 /* 1 if a program listens at the socket of this name */
 int web_upstream_alive(const char *name);
 

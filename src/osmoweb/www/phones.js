@@ -2,10 +2,10 @@
 'use strict';
 
 App.pages.phones = (() => {
-	let select, head, empty, node, parts, partsFor, record;
+	let select, head, empty, operator, node, parts, partsFor, record;
 
-	/* The path of a network: the component that has the calls below it */
-	const networkOf = p => (Object.keys(p.components).find(c => /^[^/]+\/calls$/.test(c)) || '').split('/')[0];
+	/* The path of a network: the component that has the calls below it. The operator's telephone is none. */
+	const networkOf = p => (Object.keys(p.components).find(c => /^[^/]+\/calls$/.test(c) && c !== 'phone/calls') || '').split('/')[0];
 	const last = path => path.slice(path.lastIndexOf('/') + 1);
 
 	/* A number with the name that its phone was given */
@@ -187,11 +187,13 @@ App.pages.phones = (() => {
 			empty = el('p', { class: 'help' });
 			node = el('div', {});
 			partsFor = record = null;
-			main.append(head.node, empty, node);
+			operator = operatorCard();
+			main.append(head.node, empty, operator.node, node);
 		},
 		update() {
 			select.update();
 			head.update();
+			operator.update();
 			const name = select.value(), prog = App.programs[name], net = prog ? networkOf(prog) : '';
 
 			setText(empty, net ? '' : 'No phone network runs. Start one on page 3.');

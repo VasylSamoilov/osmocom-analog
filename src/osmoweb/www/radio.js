@@ -143,12 +143,12 @@ function audioPlayer() {
 	};
 }
 
-/* Both sides of a call played at the same time, for Players */
-function callPlayer(name, path) {
-	const sides = [audioPlayer(), audioPlayer()];
+/* The streams of a call played at the same time, for Players */
+function callPlayer(name, path, streams) {
+	const sides = streams.map(() => audioPlayer());
 
 	return {
-		start: () => { sides[0].start(name, path + '.from_phone'); sides[1].start(name, path + '.to_phone'); },
+		start: () => sides.forEach((s, i) => s.start(name, path + '.' + streams[i])),
 		stop: () => sides.forEach(s => s.stop()),
 		held: () => sides[0].held(),
 	};
@@ -170,11 +170,11 @@ const Players = {
 		return this.all[key].player;
 	},
 
-	/* The player of a call */
-	ofCall(name, path) {
+	/* The player of a call, of both sides if streams names no others */
+	ofCall(name, path, streams) {
 		const key = name + ' ' + path;
 
-		if (!this.all[key]) this.all[key] = { program: name, path: path, player: callPlayer(name, path), stopper: null, label: () => 'call ' + path.slice(path.lastIndexOf('/') + 1) };
+		if (!this.all[key]) this.all[key] = { program: name, path: path, player: callPlayer(name, path, streams || ['from_phone', 'to_phone']), stopper: null, label: () => 'call ' + path.slice(path.lastIndexOf('/') + 1) };
 		return this.all[key].player;
 	},
 

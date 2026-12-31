@@ -20,7 +20,7 @@ without it.
 | 3 Use | what runs, chosen by task: listen (FM broadcast radio with RDS, pager messages) or run (FM broadcast transmitter with RDS, a pager network, Eurosignal, a telephone network of NMT, AMPS, TACS, JTACS, C-Netz, B-Netz, A-Netz, Radiocom 2000, IMTS or RTMS, MPT 1327 trunked radio), and the running radio that it uses (`--sdr-backend` with the socket that the radio tells as `client.socket`, and its sample rate). No setting of a radio is here. The last choice, "none: the program opens a radio itself", is for a radio that one program has alone; then the radios to receive and send with are chosen from those picked. The command that is started is shown, and in one line why it cannot be started. When the program answers, its page opens; when it ends with an error, its last lines are shown at the Start button. |
 | FM radio | each station of `osmoradio`: tuning while it runs (a frequency in MHz, steps, a click into the spectrum, or a search for the next station; not with several stations; a running radio may refuse it), the spectrum of this program or of the running radio that it uses, frequency, level, signal to noise, pilot, stereo; RDS as received (name, text, PI, type, clock, traffic flags, errors), its service of traffic messages (RDS-TMC) and a table of those received, with the codes of the standard; the received audio in the browser with a level meter; receiver settings; for a sent station the RDS that is sent, changeable while it runs. The sound goes on while another page is shown, "Mute" in the header stops it; so does that of a call. |
 | Pager | send a message, the queue, what was sent and received. |
-| Phones | a phone network: its channels with state, phones, received level and signal; the calls with "Release" and "Listen" (both sides in the browser), and those that are over with their cause; the phones that were heard. "Open" shows one: a name and a note for it (kept by the program with its list of phones), its identities, the orders to it (power, another channel, indicators, a short message, as far as the network has them) and what has happened with it. For NMT the short messages: send, the queue, received and delivered ones. |
+| Phones | a phone network: its channels with state, phones, received level and signal; the calls with "Release" and "Listen" (both sides in the browser), and those that are over with their cause; the phones that were heard. "Open" shows one: a name and a note for it (kept by the program with its list of phones), its identities, the orders to it (power, another channel, indicators, a short message, as far as the network has them) and what has happened with it. For NMT the short messages: send, the queue, received and delivered ones. "Telephone" dials phones and answers their calls, see "The telephone". |
 | Overview | all running programs, their radio, channels and counts; the programs started from the pages with their output. |
 | All values | every component of a program with its settings, status and actions; one request as JSON; the events, with those from before the page was opened (the program keeps the last 100 of each kind). |
 
@@ -35,6 +35,23 @@ storage).
 
 A time is carried and kept as a number of seconds since 1970 (UTC); only the page turns it into
 local date and time.
+
+### The telephone
+
+"Start" on the page Phones starts `osmo-phone` (docs/CONTROL.md) without options, so it finds the network when
+both are the only Osmo-CC programs of the computer. With more of them, start it with `--cc` options in another
+way; the page shows each one that runs.
+
+- "Call" dials the number; the caller is what the phone is told. A call from a phone rings: the header of every
+  page tells it, with a link to "Answer" and "Refuse" (cause 21, call rejected).
+- The sound of a call is played after "Call" and "Answer", "Stop listening" ends it.
+- "Open the microphone" sends the sound of this browser to the phone, for one call at a time and only while it is
+  answered. The header of every page shows that it is open and closes it. It also closes with the call, the
+  program and the connection. Another client that sends already keeps it.
+- Echo cancelling, noise reduction and automatic level of the browser are off. Use a headset, or the phone hears
+  itself from the loudspeaker.
+- A browser gives a microphone only to a page at `127.0.0.1` or `localhost` or over HTTPS. For another computer use the
+  tunnel of ssh below. Listening works at any address.
 
 ### The settings of a radio
 
@@ -179,3 +196,8 @@ channels as two unsigned 32-bit numbers, then the samples as 32-bit floats, all 
 of the computer. A stream of up to 400000 values a second (audio, spectrum) is sent whole; of a
 faster one (IQ, FM multiplex) only the first 16384 values of each interval are sent, enough for a
 picture. `unstream` or the end of the connection ends it.
+
+A stream to the program (`"direction":"to_program"` in `list` and in the event, one holder at a time) is asked for in the
+same way. The browser then sends binary messages of the same form: the number of the stream, the number of
+channels, the samples. The bridge passes them on as they come. A message for a stream that is not held is left
+out; one of another form, for a stream from the program or in several frames closes the connection.

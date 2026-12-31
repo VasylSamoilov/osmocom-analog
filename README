@@ -65,7 +65,7 @@ the changes of upstream that apply to it. In addition to upstream it has:
    (docs/HEADLESS.md)
  * osmo-web: the programs in a web browser. Pick and check the SDRs, calibrate
    their clock, start and stop programs, listen to FM radio with RDS, send and
-   read pager messages (docs/WEB.md)
+   read pager messages, call phones and speak with them (docs/WEB.md)
  * osmo-ctl: a running program is read and changed over a control socket: its
    SDR, settings, calls, phones, message queues and events; changed settings
    can be saved to the config file or taken back (docs/CONTROL.md)
