@@ -112,6 +112,7 @@ enum calib_stop {
 	CALIB_STOP_REOPEN,          /* reopening the SDR at another rate failed (stop_rate) */
 	CALIB_STOP_SAMPLES,         /* no samples from the SDR */
 	CALIB_STOP_FILE,            /* the IQ file has ended (not an error: what is measured is kept) */
+	CALIB_STOP_ASKED,           /* poll() has asked for it (what is measured is kept) */
 };
 
 /* Result of a run */
@@ -168,6 +169,9 @@ typedef struct {
 	 * rate opened; window_stage: CALIB_STAGE_* what a window may use */
 	int (*set_rate)(int samplerate);
 	int window_stage;
+	/* NULL or called some 50 times a second during the run, with the result so far (its new cells are
+	 * complete) and the index of the band that is measured; not 0: the run ends with what it has */
+	int (*poll)(const calibrate_result_t *result, int band);
 } calibrate_config_t;
 
 /* a window at the narrowest rate that holds its carriers (set_rate) */

@@ -4,10 +4,13 @@ if HAVE_SDR
 
 bin_PROGRAMS = recalibrate
 
-recalibrate_SOURCES = main.c
+recalibrate_SOURCES = main.c progress.c
+noinst_HEADERS = progress.h
 recalibrate_LDADD = \
 	$(top_builddir)/src/libcalibrate/libcalibrate.a \
 	$(top_builddir)/src/libsdr/libsdr.a \
+	$(top_builddir)/src/libcontrol/libcontrol.a \
+	$(top_builddir)/src/libsettings/libsettings.a \
 	$(top_builddir)/src/liboptions/liboptions.a \
 	$(top_builddir)/src/libwave/libwave.a \
 	$(top_builddir)/src/libsample/libsample.a \

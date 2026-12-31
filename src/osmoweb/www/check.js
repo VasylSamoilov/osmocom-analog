@@ -84,6 +84,23 @@ const Calibration = {
 	note: '',
 };
 
+/* The program that measures now, with its component "calibration", or null */
+function calibrationProgram() {
+	const child = Calibration.child && App.children.find(c => c.child === Calibration.child);
+	const name = child && nameOfChild(child);
+
+	return name && App.programs[name].components.calibration ? App.programs[name] : null;
+}
+
+/* How far that program is, in words */
+function calibrationProgress(prog) {
+	const v = n => prog.values['calibration.' + n];
+
+	return (v('band') ? v('band') + ' (' + v('band_number') + ' of ' + v('bands') + ')' : 'starting') + ', '
+		+ v('carriers') + ' carriers measured, ' + v('towers') + ' of them base stations'
+		+ (v('agree') ? ', ' + v('agree') + ' agree at ' + v('ppm').toFixed(3) + ' ppm' : '') + '.';
+}
+
 /* The JSON line that recalibrate has written at its end, or null */
 function calibrationResult(text) {
 	const line = plain(text || '').split('\n').reverse().find(l => l.startsWith('{"success"'));
@@ -103,13 +120,22 @@ function calibrationView() {
 		return el('tr', {}, el('th', {}, label), el('td', {}, value));
 	}
 
+	/* The carriers that the program has told so far, as in its result */
+	function measuredSoFar(prog) {
+		return prog.events.filter(e => e.addr === 'calibration.carrier').map(e => e.values)
+			.map(c => ({ system: c.system, band: c.band, earfcn: c.channel, arfcn: c.channel, frequency: c.freq, rsrp_dbfs: show(c.level == null ? null : Math.round(c.level * 10) / 10),
+				level_dbfs: show(c.level == null ? null : Math.round(c.level * 10) / 10), ppm: c.ppm, confirmed: c.confirmed }));
+	}
+
 	function update() {
-		const r = Calibration.result;
-		const key = JSON.stringify(r) + Calibration.note;
+		const prog = calibrationProgram();
+		const r = Calibration.result || (prog && { running: true, carriers: measuredSoFar(prog) });
+		const text = Calibration.note + (prog ? ' ' + calibrationProgress(prog) : '');
+		const key = JSON.stringify(r) + text;
 
 		if (key === shown) return;
 		shown = key;
-		setText(note, Calibration.note);
+		setText(note, text);
 		facts.replaceChildren();
 		carriers.node.hidden = !r || !(r.carriers || []).length;
 		if (!r) { carriers.update([], () => []); return; }
@@ -121,7 +147,7 @@ function calibrationView() {
 				row('Towers used', r.agree + ' of ' + r.towers + (r.disagree ? ', the others disagree' : '') + ', spread ' + r.spread_ppm.toFixed(3) + ' ppm'),
 				row('Stored', r.stored ? 'yes, in ' + r.stored : 'no'),
 				row('Measured with', 'gain ' + r.rx_gain_db + ' dB, ' + r.samplerate + ' S/s, in ' + r.time_s + ' s'));
-		} else {
+		} else if (!r.running) {
 			facts.append(row('Result', 'no result'), row('Reason', r.error || 'not told'), row('Stored', 'no'));
 		}
 		if (r.stopped) facts.append(row('Stopped', r.stopped));
@@ -137,7 +163,7 @@ function calibrationView() {
 }
 
 App.pages.check = (() => {
-	let select, calMessage, spectrum, panels, panelsNode, children, calRadio, calClock, calClocks, calKind, calBand, calView, calButton, shownFor;
+	let select, calMessage, spectrum, panels, panelsNode, children, calRadio, calClock, calClocks, calKind, calBand, calView, calButton, calStop, shownFor;
 
 	/* The clock sources of the radio to calibrate; the first choice is the one set on its card */
 	function updateCalClock() {
@@ -165,7 +191,7 @@ App.pages.check = (() => {
 			if (!a.ok) return;
 			Calibration.child = a.started.child;
 			Calibration.result = null;
-			Calibration.note = 'Measuring on ' + r.name + ' ... its output is below.';
+			Calibration.note = 'Measuring on ' + r.name + ':';
 			changed();
 		});
 	}
@@ -211,6 +237,10 @@ App.pages.check = (() => {
 				el('option', { value: 'all' }, 'GSM and LTE'), el('option', { value: 'lte' }, 'LTE only'));
 			calView = calibrationView();
 			calButton = el('button', { onclick: calibrate }, 'Measure against mobile network towers');
+			calStop = el('button', { title: 'It ends with what is measured, stored only if enough towers agree', onclick: () => {
+				const prog = calibrationProgram();
+				if (prog) request(prog.name, { op: 'do', addr: 'calibration.stop' });
+			} }, 'Stop measuring');
 			calMessage = el('span', { class: 'state bad' });
 			spectrum = spectrumView();
 			panelsNode = el('div', {});
@@ -222,7 +252,7 @@ App.pages.check = (() => {
 					spectrum.node, panelsNode),
 				card('Calibrate the clock of a receiver',
 					el('div', { class: 'row' }, labelled('Radio', calRadio.node), labelled('Clock source', calClock), labelled('Towers', calKind), labelled('Only these bands (900, 1800, lte3 ...)', calBand),
-						calButton, calMessage),
+						calButton, calStop, calMessage),
 					el('p', { class: 'help' }, 'recalibrate needs the radio for itself and takes minutes. It measures one clock source of the radio; one that is not locked is not stored. Its result goes to the calibration store; a program on the same clock source uses it when the clock correction of the radio is "stored measurement". Its output is below.'),
 					calView.node),
 				card('Started from here', children.node));
@@ -237,6 +267,7 @@ App.pages.check = (() => {
 				if (cal) takeCalibration(cal);
 			}
 			calButton.disabled = !!Calibration.child || !App.connected;
+			calStop.disabled = !calibrationProgram();
 			calView.update();
 			showProgram(select.value());
 			children.update();

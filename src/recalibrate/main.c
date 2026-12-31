@@ -38,6 +38,8 @@ typedef struct sender sender_t;
 #include "../libsdr/sdr_cal.h"
 #include "../liblogging/logging.h"
 #include "../liboptions/options.h"
+#include "../libcontrol/control.h"
+#include "progress.h"
 
 /* Globals required by linked libraries */
 sender_t *sender_head = NULL;
@@ -48,6 +50,7 @@ static calibrate_config_t config;
 static int json_output = 0;
 static int ppm_from = -1;	/* --ppm-from: -1 the device's rule, 0 carrier, 1 timing */
 static int no_store = 0;	/* --no-store: the result is not added to the calibration store */
+static const char *control_where_asked;	/* --control, NULL: the default */
 
 /* Custom option IDs (above 512 to avoid collision with sdr_config) */
 enum {
@@ -66,6 +69,7 @@ enum {
 	OPT_WINDOW_STAGE,
 	OPT_PPM_FROM,
 	OPT_NO_STORE,
+	OPT_CONTROL,
 };
 
 static void print_help(const char *arg0)
@@ -117,6 +121,7 @@ static void print_help(const char *arg0)
 	printf("                          A crystal drifts while it warms up (an RTL-SDR on a\n");
 	printf("                          Pi: 1.85 ppm in its first 15 minutes): calibrate\n");
 	printf("                          after 15 - 30 minutes of running.\n");
+	control_print_help();
 	printf("\nThe SDR rate is the widest the device and its USB link carry (with a\n");
 	printf("margin), no wider than the band; --sdr-samplerate sets it.\n");
 	sdr_config_print_help();
@@ -149,6 +154,7 @@ static void add_options(void)
 	option_add(OPT_PPM_FROM, "ppm-from", 1);
 	option_add('j', "json", 0);
 	option_add(OPT_NO_STORE, "no-store", 0);
+	option_add(OPT_CONTROL, "control", 1);
 	sdr_config_add_options();
 }
 
@@ -371,6 +377,9 @@ static int handle_options(int short_option, int argi, char **argv)
 	case OPT_NO_STORE:
 		no_store = 1;
 		break;
+	case OPT_CONTROL:
+		control_where_asked = options_strdup(argv[argi]);
+		break;
 	default:
 		return sdr_config_handle_options(short_option, argi, argv);
 	}
@@ -503,6 +512,10 @@ static void store_result(const calibrate_result_t *r, double ppm, char *text, si
 	path[0] = '\0';
 	if (no_store) {
 		snprintf(text, tsize, "(not stored: --no-store)");
+		return;
+	}
+	if (r->stop_reason == CALIB_STOP_ASKED && r->num_agree < config.towers) {
+		snprintf(text, tsize, "(not stored: stopped with %d of %d agreeing towers)", r->num_agree, config.towers);
 		return;
 	}
 	if (r->disagree) {
@@ -990,6 +1003,9 @@ int main(int argc, char *argv[])
 		return 1;
 	}
 
+	progress_start(control_where_asked, &config, sdr_config->rx_ppm, band_label);
+	config.poll = progress_poll;
+
 	struct timespec t0, t1;
 	clock_gettime(CLOCK_MONOTONIC, &t0);
 	rc = calibrate_auto(samplerate, &config, &result, start_info);
@@ -1034,6 +1050,7 @@ int main(int argc, char *argv[])
 				print_cell_json(&result.cells[c], applied_ppm, c > 0);
 			printf("]}\n");
 		}
+		progress_end(&result, (rc == -EINVAL) ? "invalid setting" : (why) ? why : result.num_towers ? "towers disagree" : "no confirmed tower", "");
 		fflush(stdout);
 		fflush(stderr);
 		_exit(1);
@@ -1113,6 +1130,7 @@ int main(int argc, char *argv[])
 		printf("  %s\n", stored);
 	}
 
+	progress_end(&result, NULL, stored_path);
 	fflush(stdout);
 	fflush(stderr);
 	_exit(0);

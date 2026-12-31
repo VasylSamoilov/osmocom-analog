@@ -88,6 +88,7 @@ A name is one thing in its component: a counter beside an event of the same matt
 | `sdr/rx/record`, `sdr/tx/record` | the samples of the device into a file: set `file` to start, empty to stop; `next_file` goes on in a new one |
 | `sdr/rx/file`, `sdr/tx/file` | an IQ file as the device: how far it is, the moment of the recording there (`time`), at its end or not |
 | `sdr/rx/calibration`, `sdr/tx/calibration` | the correction stored for this device by `recalibrate`: ppm, the moment `measured_at`, method, whether it is in use; `use` takes it as `ppm` |
+| `calibration` | `recalibrate` while it measures: the band, how many carriers, base stations and agreeing ones so far and the clock error they tell (`ppm`); events `carrier` for each that is measured and `ended` with the result or the reason; `stop` ends the run with what it has. Such a result is stored only if as many towers agree as were asked for (`--towers`) |
 | `sdr/clock` | reference and lock of the device's clock, temperature |
 | `sdr/clock/drift` | networks and pagers: the device's clock against the PC's and UTC, error of the TX carrier, what the network needs, `trim`; `report` writes it to the log |
 

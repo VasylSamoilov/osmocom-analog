@@ -347,7 +347,11 @@ static double dominant_offset(const float *offsets, const float *snrs, int count
 static void *calib_sdr;		/* libsdr instance, the whole band (channels = 0) */
 static int calib_sdr_chunk;	/* its buffer_size: most samples per sdr_read() */
 static int calib_rate;		/* its rate (sleeps while the ring fills) */
-static int calib_ended;		/* the input (an IQ file) has ended */
+static int calib_ended;		/* the input (an IQ file) has ended, or the run is asked to stop */
+static int calib_asked;		/* it is asked to stop */
+static int (*calib_poll)(const calibrate_result_t *result, int band);
+static const calibrate_result_t *calib_result;
+static int calib_band;
 static int calib_failed_rate;	/* the rate use_rate() could not set (the stop reason's) */
 
 void calibrate_set_sdr(void *sdr, int buffer_size)
@@ -355,6 +359,13 @@ void calibrate_set_sdr(void *sdr, int buffer_size)
 	calib_sdr = sdr;
 	calib_sdr_chunk = buffer_size;
 	calib_rate = sdr ? sdr_get_samplerate(sdr) : 0;
+}
+
+/* What the caller does during the run; it can end it */
+static void poll_caller(void)
+{
+	if (calib_poll && !calib_ended && calib_poll(calib_result, calib_band))
+		calib_ended = calib_asked = 1;
 }
 
 /* IQ from libsdr's RX ring (interleaved float at the DSP rate): what is
@@ -368,6 +379,9 @@ static int receive_iq(float *buffer, int max_samples)
 	if (max_samples > calib_sdr_chunk)
 		max_samples = calib_sdr_chunk;
 	if (max_samples <= 0)
+		return 0;
+	poll_caller();
+	if (calib_ended)
 		return 0;
 	got = sdr_read(calib_sdr, (sample_t **)(void *)buffer, max_samples, 0, NULL);
 	/* an IQ file device played out: no more samples, the run ends with what it has */
@@ -458,7 +472,7 @@ static void set_stop(calibrate_result_t *result, int reason, int rate)
 static void set_stop_io(calibrate_result_t *result)
 {
 	if (calib_ended)
-		set_stop(result, CALIB_STOP_FILE, 0);
+		set_stop(result, calib_asked ? CALIB_STOP_ASKED : CALIB_STOP_FILE, 0);
 	else if (calib_failed_rate)
 		set_stop(result, CALIB_STOP_RATE, calib_failed_rate);
 	else
@@ -479,6 +493,9 @@ const char *calibrate_stop_text(const calibrate_result_t *result, char *buf, int
 		break;
 	case CALIB_STOP_FILE:
 		snprintf(buf, size, "the IQ file ended");
+		break;
+	case CALIB_STOP_ASKED:
+		snprintf(buf, size, "stopped by the user");
 		break;
 	default:
 		snprintf(buf, size, "%s", "");
@@ -2575,8 +2592,9 @@ static int calibrate_lte_band(int *samplerate, calibrate_config_t *config, const
 
 				if (idle > 5.0)
 					idle = 5.0;
-				for (double t = 0.0; t < idle; t += 0.05) {
+				for (double t = 0.0; t < idle && !calib_ended; t += 0.05) {
 					usleep(50000);
+					poll_caller();
 					sdr_rx_settle(calib_sdr, 0.0);
 				}
 				result->lte_idle_sec += idle;
@@ -2619,6 +2637,8 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 	memset(result, 0, sizeof(*result));
 	result->samplerate = samplerate;
 	calib_failed_rate = 0;
+	calib_result = result;
+	calib_poll = config->poll;
 	if (capacity < 1 && any_gsm) {
 		LOGP(DSDR, LOGL_ERROR, "%d S/s is too narrow for a GSM channel\n", samplerate);
 		return -EINVAL;
@@ -2648,6 +2668,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 
 		if (!cb->scan || (gsm_enough && cb->system == CALIB_GSM))
 			continue;
+		calib_band = b;
 		if (cb->system == CALIB_LTE) {
 			int nc = result->num_cells;
 			char name[24];
@@ -2793,7 +2814,7 @@ int calibrate_auto(int samplerate, calibrate_config_t *config, calibrate_result_
 	result->cpu_transport = meter.transport;
 	spec_exit();
 	if (calib_ended)
-		set_stop(result, CALIB_STOP_FILE, 0);
+		set_stop(result, calib_asked ? CALIB_STOP_ASKED : CALIB_STOP_FILE, 0);
 	evaluate(result, config);
 	if (!result->time_to_result)
 		result->time_to_result = now_sec() - t_start;
