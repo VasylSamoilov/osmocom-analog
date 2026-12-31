@@ -354,7 +354,7 @@ CT_DIE = 0xC9
 
 
 def scenario_live(run):
-    """Without the mailbox subscription (no --mailbox): ACTIVE alone gets no LIVE (MIS dialogue 16.3);
+    """Without the mailbox subscription (--mailbox 0): ACTIVE alone gets no LIVE (MIS dialogue 16.3);
     a LIVE ordered while the terminal is inactive, or one that fails MAX_REP to a terminal not heard
     yet, waits in the mailbox and goes out FROM_MAIL when the terminal is heard again (MIS L16221-16224,
     dialogue L18799-18801); a DIE is not kept (MIS L16120-16121: no raised flags)."""
@@ -391,7 +391,7 @@ def scenario_live(run):
 
 SUBSCRIPTION = 0x0F0001    # a personal subscription, logged in nowhere
 ALL_TERMINALS = 0x000007   # the All Terminals group
-MAILBOX_ARGS = ['--mailbox', '--mailbox-time', '0.75', '--mobile-queue', '2',
+MAILBOX_ARGS = ['--mailbox-time', '0.75', '--mobile-queue', '2',
                 '--subscription', '0F0001:secret']
 MAILBOX_TIME_S = 45.0       # s: the mailbox time of MAILBOX_ARGS
 EXPIRY_WAIT_S = 90.0        # s: the mailbox time and the return
@@ -486,7 +486,7 @@ def mailbox_failures(run):
 
 
 def scenario_mailbox(run):
-    """Mobile-originated MPAKs (--mailbox): the mailbox for a terminal that is inactive or not heard
+    """Mobile-originated MPAKs: the mailbox for a terminal that is inactive or not heard
     yet and for a subscription logged in nowhere, with the IN_MAIL copy and the positive
     acknowledgement after the mailbox; and the later returns to the sending terminal: CONGEST,
     NO_TRANSFER after MAX_REP, NO_TRANSFER at mailbox expiry (MASC L6270-6275, L6369-6390,
@@ -504,7 +504,7 @@ def scenario_mailbox(run):
 
 SCENARIOS = {
     'hpid': (scenario_hpid, ['--gateway-tun', TUN_DEVICE]),
-    'live': (scenario_live, []),
+    'live': (scenario_live, ['--mailbox', '0']),
     'mailbox': (scenario_mailbox, MAILBOX_ARGS),
 }
 

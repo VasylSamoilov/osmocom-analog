@@ -317,8 +317,8 @@ static void print_help_subscription(void)
 	printf("        password and from then on gets the MPAKs to it; a login at another terminal\n");
 	printf("        logs it out at the first one (LOGOUTORD). At most %d are logged in at a\n",
 	       MPAK_FLEXLIST_SLOTS);
-	printf("        terminal. An MPAK to one logged in nowhere is kept in the mailbox with --mailbox\n");
-	printf("        and MAILBOX_F until it logs in, otherwise it goes back to its sender. Without\n");
+	printf("        terminal. An MPAK to one logged in nowhere is kept in the mailbox with MAILBOX_F\n");
+	printf("        (not with --mailbox 0) until it logs in, otherwise it goes back to its sender. Without\n");
 	printf("        this option every LOGINREQ is granted.\n");
 }
 
@@ -348,9 +348,10 @@ static void print_help_link(void)
 	printf("    --max-atd-rep <n>\n");
 	printf("        MAXIMUM ATD/REB REPETITIONS: ATDs, REBs and RESs sent again (default %d).\n",
 	       link->max_atd_rep);
-	printf("    --mailbox\n");
-	printf("        The mobiles subscribe to the network mailbox: an MPAK with MAILBOX_F that\n");
-	printf("        cannot be delivered is kept until the mobile is active again.\n");
+	printf("    --mailbox <0|1>\n");
+	printf("        1: the mobiles subscribe to the network mailbox: an MPAK with MAILBOX_F that\n");
+	printf("        cannot be delivered is kept until the mobile is active again (default %d).\n",
+	       link->mailbox);
 	printf("    --mailbox-time <minutes>\n");
 	printf("        How long the mailbox keeps an MPAK (default %.0f).\n",
 	       link->mailbox_time / MOBITEX_S_PER_MINUTE);
@@ -413,7 +414,8 @@ static void print_help_fifo_periods(void)
 	printf("        Make a FIFO for text messages to the mobiles: write \"<MAN>,<text>\" lines\n");
 	printf("        (MAN in hex, e.g. 01ABCD; 7 = the All Terminals Group; or a --group MAN).\n");
 	printf("        Sent as TEXT MPAKs from the base MAN with MAILBOX_F (kept for an inactive\n");
-	printf("        mobile with --mailbox).\n");
+	printf("        mobile, not with --mailbox 0).\n");
+	printf("          TEXTHEX <MAN> <hex>  such a message of any bytes, given in hex\n");
 	printf("        A line may instead order a DTESERV MPAK from the network to a mobile, MANs in\n");
 	printf("        hex, words separated by spaces (MIS 8:40-8:73). It goes from the base MAN;\n");
 	printf("        the MIS gives the network MAN 1, so leave --base-man at 1.\n");
@@ -897,7 +899,7 @@ static const struct mobitex_option mobitex_options[] = {
 	{ OPT_AKT_THRESH, "akt-threshold", OPTION_INT, .int_value = &mobitex_link_defaults.akt_threshold },
 	{ OPT_INACT_THRESH, "inactivation-threshold", OPTION_INT, .int_value = &mobitex_link_defaults.inactivation },
 	{ OPT_MAX_ATD_REP, "max-atd-rep", OPTION_INT, .int_value = &mobitex_link_defaults.max_atd_rep },
-	{ OPT_MAILBOX, "mailbox", OPTION_FLAG, .int_value = &mobitex_link_defaults.mailbox },
+	{ OPT_MAILBOX, "mailbox", OPTION_INT, .int_value = &mobitex_link_defaults.mailbox, .max = 1 },
 	{ OPT_MAILBOX_TIME, "mailbox-time", OPTION_MINUTES, .double_value = &mobitex_link_defaults.mailbox_time },
 	{ OPT_MAILBOX_SIZE, "mailbox-size", OPTION_INT, .int_value = &mobitex_link_defaults.mailbox_size },
 	{ OPT_RETRO_TIME, "retro-time", OPTION_INT, .int_value = &mobitex_link_defaults.retro_time, .max = 1 },
@@ -1197,12 +1199,36 @@ static int msg_dteserv_command(const char *line)
 	return 0;
 }
 
+/* A line "TEXTHEX <MAN> <hex bytes>": a text message of any bytes, zero bytes included. 0 when it is
+ * sent or refused, -ENOENT when the first word is another one. */
+static int msg_texthex_command(const char *line)
+{
+	static const char name[] = "TEXTHEX";
+	uint8_t text[MOBITEX_TEXT_MAX_BYTES];
+	size_t word = strcspn(line, MSG_WORD_SPACES);
+	const char *rest = line + word;
+	uint32_t man;
+	int len = -EINVAL;
+
+	if (word != strlen(name) || strncmp(line, name, word))
+		return -ENOENT;
+	if (msg_word_man(&rest, &man) == 0)
+		len = osmo_hexparse(rest, text, sizeof(text));
+	if (len <= 0) {
+		LOGP(DDSP, LOGL_ERROR, "Message line '%s': not \"TEXTHEX <MAN> <1 to %d bytes in hex>\".\n", line,
+		     MOBITEX_TEXT_MAX_BYTES);
+		return 0;
+	}
+	mobitex_msg_send(man, (const char *)text, len);
+	return 0;
+}
+
 static void msg_line_send(const char *line)
 {
 	const char *text;
 	uint32_t man;
 
-	if (msg_dteserv_command(line) == 0)
+	if (msg_dteserv_command(line) == 0 || msg_texthex_command(line) == 0)
 		return;
 	if (msg_line_parse(line, &man, &text) == 0) {
 		mobitex_msg_send(man, text, (int)strlen(text));

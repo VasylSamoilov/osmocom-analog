@@ -118,7 +118,7 @@ mobitex_link_params_t mobitex_link_defaults = {
 	.akt_threshold = LINK_AKT_THRESHOLD,
 	.inactivation  = LINK_INACTIVATION_THRESHOLD,
 	.max_atd_rep   = LINK_MAX_ATD_REB_REP,
-	.mailbox       = 0,
+	.mailbox       = 1,
 	.mailbox_time  = LINK_MAILBOX_TIME_H * LINK_SECONDS_PER_HOUR,
 	.mailbox_size  = LINK_MAILBOX_SIZE,
 	.ul_delay      = LINK_UL_DELAY_S,
@@ -1039,8 +1039,8 @@ static void link_switch_back(mobitex_t *mobitex, const uint8_t *mpak, int mpak_l
 	link_return_queue(mobitex, sender, back, mpak_len);
 }
 
-/* An MPAK from a mobile to a MAN this base has not heard, which the mailbox may keep (MAILBOX_F and
- * --mailbox): an entry for that MAN, inactive and never polled, whose mailbox goes out when it is
+/* An MPAK from a mobile to a MAN this base has not heard, which the mailbox may keep (MAILBOX_F, not
+ * with --mailbox 0): an entry for that MAN, inactive and never polled, whose mailbox goes out when it is
  * first heard. Returns 0 when the MPAK is not for the mailbox; a group, the network and the gateway
  * are never terminals. */
 static int link_switch_mailbox(mobitex_t *mobitex, const uint8_t *mpak, uint32_t man)
@@ -1060,7 +1060,7 @@ static int link_switch_mailbox(mobitex_t *mobitex, const uint8_t *mpak, uint32_t
 /* Switching between subscribers (MASC/MPAK Traffic Handling Principles): an MPAK from a mobile to
  * another subscriber goes to that subscriber as it is. One for a subscriber that cannot be reached,
  * a terminal known as inactive, a personal subscription logged in nowhere or, with MAILBOX_F and
- * --mailbox, a MAN not heard yet, goes to the mailbox as the network's own MPAKs do or back to its
+ * the mailbox on, a MAN not heard yet, goes to the mailbox as the network's own MPAKs do or back to its
  * sender (MASC L6336-6340, L6369-6390; MIS L2276-2278). Any other to a MAN not known here goes back
  * with traffic state NO_TRANSFER, not ERROR or ILLEGAL: a terminal may take an MPAK returned ILLEGAL
  * for the network's order to deactivate it. One from a sender not known here goes nowhere (MIS 7:31).
