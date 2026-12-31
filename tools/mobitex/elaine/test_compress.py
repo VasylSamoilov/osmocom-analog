@@ -109,6 +109,13 @@ class EightBitCML(unittest.TestCase):
         page.text('a B 12\n')
         self.assertEqual(cml.eight_bit(page.finish()), b'\x00a B 12\x04\x01\x71')
 
+    def test_anchor_is_a_tag(self):
+        """The number of the tag is 0, as the code that ends a string"""
+        page = cml.CML('')
+        page.anchor('ab')
+        page.text('c')
+        self.assertEqual(cml.eight_bit(page.finish()), b'\x00\x01\x00ab\x00c\x01\x71')
+
     def test_control_bytes_are_not_text(self):
         page = cml.CML('')
         page.text('\x01')

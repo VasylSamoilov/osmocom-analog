@@ -598,7 +598,7 @@ class _Recoder:
         return tag
 
     def text(self):
-        """Characters up to an end code (returns 0) or a tag other than the 8-bit run (returns the tag)"""
+        """Characters up to an end code (returns None) or a tag other than the 8-bit run (returns the tag)"""
         while True:
             code = self.r.bits(8 if self.source_eight else CHAR_BITS)
             if code == CHAR_TAG:
@@ -606,7 +606,7 @@ class _Recoder:
                 if tag is not None:
                     return tag
             elif code == CHAR_END:
-                return CHAR_END
+                return None
             elif code == CHAR_ESCAPE:
                 self._literal(self.r.bits(8))
             elif code in (CHAR_PARAGRAPH, CHAR_LINE_BREAK):
@@ -620,7 +620,7 @@ class _Recoder:
                 self._literal(code + LETTER_OFFSET)
 
     def textz(self):
-        if self.text() != CHAR_END:
+        if self.text() is not None:
             raise CMLError('tag inside a string')
         self.tokens.append(('textz-end', 0))
         self._char(CHAR_END)
@@ -839,7 +839,7 @@ class _Recoder:
         self.textz()
         while True:
             tag = self.text()
-            if tag == CHAR_END:
+            if tag is None:
                 self.tokens.append(('end', 0))
                 self._char(CHAR_END)
                 continue
