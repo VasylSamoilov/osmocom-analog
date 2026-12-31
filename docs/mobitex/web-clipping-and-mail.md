@@ -114,6 +114,38 @@ in tests on 2026-12-15, and what Elaine does about it.
 | ![](palm-vii/demo-pictures.png) 1-bit and grey pictures, float | ![](palm-vii/demo-form.png) forms to the echo page | |
 | ![](palm-vii/twin-weather.png) weather: Python, HTML twin | ![](palm-vii/twin-flights.png) radio buttons with and without own text | ![](palm-vii/twin-hr.png) a rule without alignment |
 
+## Original web clippings: demo pages
+
+The Palms came with web clipping applications (ABCNEWS, Fidelity, MapQuest, ...; on the i705 also the links of MyPalm)
+whose servers are gone. Elaine answers their requests with small demo pages (`clips.py`):
+
+- Every link and form of these applications is in a catalog for each Palm (`elaine/clips/vii.json`, `viix.json`,
+  `i705.json`). `http://test.mobitex/clips`, "Original clippings" in the test index, lists them with a link to each
+  demo page.
+- Each demo page starts with "Demo, not from <service>" and ends with **Test pages**, the link to the test index.
+  That is the way to the test pages from any built-in application.
+- A request to a host of a catalog never goes to the Internet, also when its path is not in the catalog. Among these
+  hosts are www.google.com and www.amazon.com: with the demo pages on, they cannot be opened as web pages.
+- What is typed into fields for names, passwords, accounts, addresses and messages is dropped and not logged.
+- `ELAINE_EMULATE_PALM_CLIPS=0` turns the demo pages off: the applications' hosts are then treated like any other host.
+
+Opened on the emulated Palms (2026-12-31): ABCNEWS on the VII and VIIx, Fidelity's quote form on the VIIx, the News
+link of MyPalm on the i705, and the catalog.
+
+## Files for the Palm
+
+`http://test.mobitex/files`, "files for the Palm" in the test index, lists the files in `tools/mobitex/elaine/files/`
+(or `ELAINE_FILES`). A file is at most 65535 bytes; its name has one dot and otherwise letters, digits, `-` and `_`.
+
+| Palm | what it can take |
+|---|---|
+| i705 | programs and databases (`.prc`, `.pdb`, `.pqa`): installed by the ROM's Download application. Memos (`.txt`), addresses (`.vcf`), date book entries (`.vcs`): the Palm asks and gives them to the application |
+| VIIx | nothing: its ROM refuses each file with *Exg 1502*, as the radio is still on when it stores it (13-errors §1.4) |
+| VII | nothing: Palm OS 3.2 cannot ask for a file |
+
+On the emulated i705 databases of 4096 and 8192 bytes arrived byte for byte, a download that was interrupted started
+again and completed, and a 60 KB text took about 2.5 minutes (Memo Pad splits it into 16 memos).
+
 ## Long requests
 
 - A request longer than one datagram (483 bytes) comes in several. Elaine joins them (any order; leftovers are dropped
@@ -160,11 +192,13 @@ mbxmail.py check                                  try the Internet mail accounts
   attachment becomes a line with its name and size. A file with only `From:`, `Subject:`, an empty line and the text
   (UTF-8) also works, or only the text.
 - The same mail sent again from MultiMail within 3 minutes counts as a repeat after a lost answer: it is delivered once.
+  A second mail with exactly the same recipients, subject and text is therefore lost in that time.
 - The Palm shows the characters of code page 1252. Ukrainian text is written in Latin letters for it (the official
   transliteration, resolution 55 of 2010); the stored mail keeps the original.
 - MultiMail gets at most about 9500 characters of a mail, ending in `[<sent> of <all> characters]`.
 - A mail file that cannot be read goes to `spool/failed/<MAN>/`; the others are delivered.
-- Elaine's log has the time on each line. `ELAINE_DEBUG=1` adds mail contents and the datagrams in hex.
+- Elaine's log has the time on each line. `ELAINE_DEBUG=1` adds mail contents and the datagrams in hex. In them
+  are also the passwords of the mail accounts set up on an i705: do not pass such a log on.
 
 ## Mail accounts and errors
 
@@ -179,6 +213,11 @@ mbxmail.py check                                  try the Internet mail accounts
   *Some of your messages were not able to be sent and are still in the Outbox*; it stays there. The i705's MultiMail:
   *No acceptable recipients 5001*. A mail longer than `ELAINE_SEND_MAX` (default 20000 characters) is refused the same
   way ("Request too big", MultiMail 5002).
+- **Reply-To (iMessenger):** the address in Preferences, "Reply To Address", goes out as the mail's Reply-To, and Reply
+  on another Palm uses it. When it is no valid address, every mail of that Palm is refused and stays in its Outbox
+  until the address is corrected.
+- **Out of sync (iMessenger):** when the Palm asks how much to get again, 3, 7 or 14 days bring the mails of these days
+  and all that were not confirmed; All goes back 30 days.
 - **Mail between Palms:** a mail to one of our users (`user`, `user@<ELAINE_DOMAIN>`) also goes into that Palm's inbox,
   from `<sender's user>@<ELAINE_DOMAIN>`.
 
@@ -225,6 +264,63 @@ that `ELAINE_MAIL_ACCOUNTS` names, by user name or MAN; without it mail stays in
 - A mail that the mail server fails to give at three looks is left out, and the Palm gets a mail that says so.
 - Each mail is taken once (`spool/fetch/`). Everything that comes to the account goes over the radio, about a minute for
   each mail: a separate account, or a folder with a filter, keeps newsletters away from the Palm.
+
+## Palm i705: own POP3 and IMAP accounts
+
+An account that the user adds in MultiMail (Options, Servers..., connection Palm Wireless) is read by Elaine
+(`ownmail.py`) from the server that the account names. The Wireless Email Gateway under More... must be
+`mailgateway.glb.palm.net:81`.
+
+- The server must offer TLS with a valid certificate: port 995 for POP3, 993 for IMAP.
+- Fetch, the rest of a long mail and delete work. Elaine stores neither the mails nor the password.
+- Sending does not work: the Palm names no server for outgoing mail in its request.
+- Attachments show only as a line of text.
+
+Tested with the Palm's ROM code and test servers, not yet on a whole emulated or real i705.
+
+## Palm i705: the Business account
+
+MultiMail's second account, "Business", is encrypted from the user's PC to the Palm. Palm's Desktop Link ran on the PC;
+here it is `desklink.py`. The key is made on the PC and written to the Palm at a HotSync. Elaine never has it: it only
+passes encrypted mails on.
+
+```
+mailbox (IMAP, SMTP) <-> desklink.py <-> spool/business/<MAN>/ <-> Elaine <-> base <-> MultiMail
+```
+
+1. The Palm is activated on our network and has its Palm.com account. The PC needs `pycryptodome`.
+2. Put the i705 into its cradle, start the command, then press HotSync:
+
+   ```
+   tools/mobitex/palm-dlp/palm-ident.py -p usb business set user1@example.org
+   ```
+
+   It writes the key and the address to the Palm and makes `business-key-<MAN>.json`. Keep this file private.
+   `business show` prints the state, `business new-key` makes another key, `business remove --yes` deletes it.
+3. Make an accounts file as in "Internet mail", with `smtp` and an `imaps` or `imap` `fetch`, and `chmod 600` it.
+   POP3 is not enough: it has no Sent folder and no search for the original of a reply.
+4. Start the PC side with Elaine's spool:
+
+   ```
+   ELAINE_SPOOL=/path/to/spool tools/mobitex/elaine/desklink.py -a accounts.json -k business-key-01B001.json run
+   ```
+
+   The files can also be given in `ELAINE_DESKLINK_ACCOUNTS` and `ELAINE_DESKLINK_KEY`.
+5. In MultiMail choose Accounts, Business, then Get Mail. The first mail is "Welcome".
+
+- **To the Palm:** each new mail of the mailbox, with a notice, attachments included.
+- **From the Palm:** new mails, replies and forwards go out through the user's SMTP server; a copy goes to the Sent
+  folder. When the server refuses an address, the Palm gets a *Non-Delivery Report*.
+- **Delete:** with "Also delete message on server" the mail first goes to the Palm's Trash. Message, Empty Trash, Both
+  deletes it in the mailbox (it moves to the Trash folder there).
+- **Filters:** Options, Filters, list "Connected". With a filter only the mails that match it go to the Palm.
+- **New key:** the welcome mail and all unread mails are sent again with it. Mail made with the old key can no longer be
+  read.
+- **Notices on and off:** the Palm sets this at a server named MobileReg; Elaine answers for it (`mobilereg.py`). Palm's
+  own Windows installer asks MobileReg directly on TCP port 80, which Elaine does not serve.
+
+All of these but the HotSync and MobileReg were run on the emulated i705 with MultiMail 1.0 of the ROM (2026-12-31). The HotSync
+commands were run against a simulated Palm only. MultiMail 1.2 (Palm's update) was not tested.
 
 ## Palm i705: new mail notices
 

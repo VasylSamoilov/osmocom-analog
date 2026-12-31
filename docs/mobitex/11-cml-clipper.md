@@ -612,7 +612,7 @@ Response, after `U rspSize`, `U result`:
 |---|---|---|
 | F(1) url-present | 1 → a CTP URL as in §1.1 (scheme F(3), mode F(1), 8-bit or 5-bit string) | [untested on the emulator] It replaces the requested URL and is returned as sock setting 10 inetSockSettingURL. The Web Library uses it as the **page URL**: it is the base for relative links and the URL kept in history/Back. It is also the cache key (the request URL becomes an alias, §5.7). **This works as a redirect/canonical-URL mechanism without a second request.** |
 | F(1) ext-present | 1 → a list of extensions, each `F(8) id`; id ≥ 0x80 is followed by `F(8) len` and the value; `00` ends the list | An unknown id, or a length other than expected, is **not skipped** and breaks the parse. |
-| ext 128 ContentType | len ≤ 31, ASCII MIME | `"application/cml"` → type 4, `"image/palmos"` → 5, anything else → 6. The Web Library renders 4 and 5. **Any other type is handed to the Exchange Manager**: ExgPut/ExgSend with localMode, and the socket `name` = the file name taken from the URL [inf: the receiving app is chosen by the name's extension, e.g. a download]. |
+| ext 128 ContentType | len ≤ 31, ASCII MIME | `"application/cml"` → type 4, `"image/palmos"` → 5, anything else → 6. The Web Library renders 4 and 5. **Any other type is handed to the Exchange Manager**: ExgPut/ExgSend with localMode, and the socket `name` = the file name taken from the URL The receiving application is chosen by the name's extension (`.txt` Memo Pad, `.vcf` Address, `.vcs` Date Book): seen on the emulated i705. The VIIx refuses the transfer (13-errors §1.4). |
 | ext 129 ContentEncoding | len ≤ 15, ASCII | Stored as sock setting 2. It does not change the compression id, so it is informational. |
 | ext 130 UncompressSize | len 4, 32 bits | attr 24. On 3.2 and 3.5 read by nobody [inf]; the 4.1 Web Library sizes its Primer1 LZ77 buffer by it (§1, LZ77). |
 | ext 133 CompressedWith | len 1, a conversion number | 4.1 only, required after conv 4 (§1, LZ77). **3.2 and 3.5 cannot skip it: never send it to them.** |
@@ -654,11 +654,10 @@ There is no field for expiry, charset, cookies, title or "more parts":
 - The real upper page size: the dynamic heap free space and the chunk limit on a VIIx with a page rendered. It has not been measured on the emulator.
 - NetLib/RMP behaviour when many downlink datagrams arrive in a burst (socket receive queue depth). Not yet known.
 - The order in which cache compaction removes records, and whether the cache is also trimmed when it is opened.
-- Which app receives a non-CML/non-image response through ExgPut (by file name extension).
 - Cache: where the cached object's 16-bit length comes from, and eviction against the cache size setting.
 - The minimal page in §2.1 has not been run on the emulator yet.
 - Hyperlink with no SameDoc/Internal/HasHref: the meaning of its two U16 values.
 - The Form `b` flag and `s1` string, and which form attribute selects the `?*n/` or `?`/`&` submission format. The GET-vs-POST split is [inf].
-- The "no conversion" request (conv None): it is used when the href's first byte has bit 7 set. Which CML construct produces such an href is still open.
+- The "no conversion" request (conv None): it is used when the href's first byte has bit 7 set. Elaine makes such links for the VIIx (`cml.LINK_BINARY`); which tool made them in Palm's time is not known.
 - A link to an already cached URL seemed to show the cached copy on the emulator, which conflicts with §5.7. Reproduce it with the Elaine log.
 - https: Certicom point encoding, KDF/MIC details (see §4).

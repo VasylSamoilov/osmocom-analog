@@ -212,6 +212,8 @@ else (0 or ctpWarnTruncated 0x8000):
         (informational: reading ends at the RMP EOF, not at this length; rspSize drives only
          "N bytes received" and Clipper's " !!" mark, 11 §5.6)
 ```
+- A file for the Exchange Manager (any other ContentType) needs the URL field: the Palm takes the file name from it.
+  Without it the VIIx shows Exg 1501. The i705 takes files; the VIIx refuses them (13-errors §1.4).
 - ContentType `"image/palmos"` or `"application/cml"` selects the content kind. With no ContentType, the default follows the conversion type.
 - The end of the content is the RMP EOF.
 
@@ -319,7 +321,7 @@ iMessenger converts the message text to and from "CML text" with the Web Library
 | `c` | CC | **CC** |
 | `a` | BCC | **BCC** |
 | `l`/`u`, `v`, `e` | To / CC / BCC | stored with an ellipsis and marked truncated; iMessenger then shows "Distribution list truncated" [inf: server-truncated lists] |
-| `r` | Reply-To | reply-to [inf]. The record field order subject, from, to, cc, bcc, replyTo, sentTo, body matches the Palm Mail DB; outgoing `r` is the "Reply To Address:" preference |
+| `r` | Reply-To | reply-to: Reply uses it (seen on the emulated Palm VII). The record field order subject, from, to, cc, bcc, replyTo, sentTo, body matches the Palm Mail DB; outgoing `r` is the "Reply To Address:" preference |
 | `n` | attachments | names of unsupported attachments, LF-separated. Shown as "The attachment(s): … are not supported" |
 | `z` | server data | **opaque server data** for this message. It is kept with the message and comes back in requests: §9.3, §9.5 |
 | `b` | Body | **Body** |
@@ -396,7 +398,7 @@ iMessenger sets the head fields cont_w / cont_l / cont_date as follows:
 | check-mail, resume flag set, saved id ≠ 0 | last stored id_w | last stored id_l | its date (+ the message's `z` server data as the CML blob) |
 | check-mail, resume flag set, no saved id | 0 | 2/5/9/16 | 0 |
 
-- The last row is set by the "out of sync" dialog: All / 3 / 7 / 14 days. So the value is days+2, and 2 = all [inf mapping, from the button order].
+- The last row is set by the "out of sync" dialog: All / 3 / 7 / 14 days. So the value is days+2, and 2 = all; 7 days were seen as (0,9) on the emulated Palm VII.
 - The resume flag is set:
   - at the end of a check, on a count mismatch, flags bit 0, or a message that could not be added;
   - when a check is interrupted;
@@ -578,4 +580,5 @@ from your mailbox after 30 days".
 
 ### 9.9 Open questions (mail)
 - The trigger of iMessenger's "Connection Timeout" text.
-- What the out-of-sync request (0, days+2) should bring back exactly (all mail of those days, again) [inf].
+- What Palm's server brought back for the out-of-sync request (0, days+2). Elaine sends the mails of those days (30 days
+  for All) and all that were not confirmed; the Palm VII stores them, and nothing comes twice at the next check.

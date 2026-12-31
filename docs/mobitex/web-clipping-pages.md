@@ -2,7 +2,7 @@
 
 Every Web Clipping feature, where it is defined, and how the emulated Palm VII (Palm OS 3.2, the ROM of a
 real unit) draws it, tried on 2026-12-20 against Elaine. Elaine's sample applications
-(`http://test.mobitex/apps`, the last entry of the test index; `tools/mobitex/elaine/apps.py`) use all of
+(`http://test.mobitex/apps`, "sample applications" in the test index; `tools/mobitex/elaine/apps.py`) use all of
 them. The CML layouts are in `11-cml-clipper.md` section 3.
 
 ## Sources

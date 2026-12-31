@@ -14,7 +14,7 @@ reply, as for unknown commands (13-errors.md).
 Activation (activation.py): datagrams 0x40 | sender (3) | addressee (3) | HPDATA payload, both ways, for the
 activation MAN; returned ones 0xC0 | ...; and the activation page .../cgi-bin/activation.cgi.
 New mail notices for the Palm i705 (mmgateway.py): with ELAINE_BASE_FIFO, the base's --fifo.
-Mail contents and datagrams in hex are logged only with ELAINE_DEBUG=1.
+Mail contents and datagrams in hex, the passwords in them included, are logged only with ELAINE_DEBUG=1.
 """
 import logging
 import os

@@ -59,7 +59,7 @@ Prototype: `ErrAlertCustom(err, errMsgP, preMsgP, postMsgP)` (SDK `ErrorBase.h`)
 - So the detail → inetErr table in `11-cml-clipper.md` §2.2 (HTTP 404 → 0x1430, 0xC2070001 → 0x144C, …) decides the inetErr, but **Clipper never shows that inetErr's text**.
 - 11 §2.2's advice ("use result 4 with the HTTP status for a page-specific message") therefore produces the server's text, not the Palm's 404 text.
 
-### 1.3 iMessenger (unverified)
+### 1.3 iMessenger
 
 Two places show results:
 - The **Transaction Results** form shows a summary.
@@ -108,7 +108,21 @@ Action texts:
 - In a **result 7** header, the text is CML-decoded, so it **must be CML-text** (10-ctp §9.1).
 - For any other result it is used raw. It is taken exactly as received, with no NUL added, so add a trailing 0x00 [inf].
 - Ack texts are always CML-decoded.
-- Server text appears **only in the Details log**, as `(Server Error Text: ` + text + `)\n\n`.
+- Server text appears **only in the Details log**, as `(Server Error Text: ` + text + `)\n\n`, and only when the hidden
+  "verbose errors" preference is on. Seen on the emulated Palm VII (2026-12-31): with it on
+  `(Server Error Text: Cannot deliver to: nobody)`, with it off no such line.
+
+### 1.4 Files on the Palm VIIx: Exg 1502
+
+Clipper hands a response that is neither CML nor a picture to the Exchange Manager. On the VIIx this always ends in
+*Exg 1502*:
+1. The radio driver sets bit 0 of the system global `commActivityFlags` (2FBh) when the radio starts and clears it
+   after the connection has closed.
+2. The Web Library calls ExgPut before it closes the connection.
+3. The exchange library's start returns 1502h while the bit is set, also for a transfer inside the Palm.
+
+With the bit cleared by hand in the emulator's debugger the same response is offered to Memo Pad, so the response is
+right and no server can avoid the error. A response without the URL field gives *Exg 1501* (no name for the file).
 
 ---
 
@@ -283,6 +297,7 @@ Reply to a Check & Send that carried **exactly one** send: unmodified `ctp.mail_
 | Clipper `(iNet 1447)` suffix for result 3, detail 0 | seen on the emulator (11 §2.2). The text body #71 is unverified |
 | Clipper detail ≠ 0 → server-text rule | **seen on the emulator** (2026-12-15): result 4, detail 404, "Page not found." (Elaine `http://test.mobitex/error`) shows an Information alert `Page not found. (404)` |
 | all other Clipper texts, `%08LX`, `<TE>` in server text | unverified; can be checked on the emulator by serving §3.1/§3.2 replies |
-| all iMessenger Results and Log texts, code bit layout, CML decode of result-7 text, Outbox retention | unverified; can be checked on the emulator (Check & Send with §3.2–§3.5 replies, then Details) |
+| iMessenger: refused send, Outbox retention, server text in the log, out-of-sync dialog | **seen on the emulated Palm VII** (2026-12-31) |
+| all other iMessenger Results and Log texts, code bit layout | unverified; can be checked on the emulator (Check & Send with §3.2–§3.5 replies, then Details) |
 | texts in §2.1 "cannot be reached" | unverified. They follow from the reason being read only when detail ≠ 0 (§1.2) |
 | INet timeout / lost-connection rows | [inf] |
