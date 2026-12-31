@@ -429,6 +429,23 @@ static int has_value(const model_t *model, const char *path, const char *name, c
 	return expected ? value && value->text && !strcmp(value->text, expected) : !value;
 }
 
+/* The answer to get for a component: its own values are taken, others are left out */
+static void test_values(void)
+{
+	model_t model = { 0 };
+	doc_t answer = { 0 };
+
+	take(&model, "{\"components\":[" COMPONENT("a") "," COMPONENT("a/ch0") "," COMPONENT("ab") "]}");
+	doc_read(&answer, strdup("{\"id\":1,\"ok\":true,\"values\":{\"a.state\":\"on\",\"a.gain\":2.5,\"a/ch0.state\":\"below\",\"ab.state\":\"beside\"}}"));
+	model_take_values(&model, "a", answer.nodes);
+	check(has_value(&model, "a", "state", "on") && has_value(&model, "a", "gain", "2.5"), "the values that were asked for");
+	check(has_value(&model, "a/ch0", "state", NULL) && has_value(&model, "ab", "state", NULL), "not those of other components");
+	model_take_values(&model, "gone", answer.nodes);
+	check(model.count == 3, "a component that is not there does not come by its values");
+	doc_free(&answer);
+	model_free(&model);
+}
+
 static void test_model(void)
 {
 	model_t model = { 0 };
@@ -497,6 +514,7 @@ int main(void)
 	test_pages();
 	test_moments();
 	test_two_programs();
+	test_values();
 	test_model();
 	test_happenings();
 	printf("%s\n", fails ? "FAILED" : "all passed");

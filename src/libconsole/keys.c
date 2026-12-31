@@ -1,6 +1,5 @@
 /* The keys of a terminal, read from the bytes that it sends (keys.h) */
 
-#include <stdlib.h>
 #include <string.h>
 #include "keys.h"
 #include "text.h"
@@ -9,6 +8,7 @@
 #define CTRL(letter)	((letter) & 0x1f)
 #define DEL		0x7f
 #define SEQUENCE_MAX	32		/* bytes; a longer one is dropped */
+#define NUMBER_MAX	1000		/* above all parameters that mean something */
 #define PASTE_BEGIN	200		/* the parameters of the marks of a paste */
 #define PASTE_END	201
 
@@ -47,7 +47,7 @@ static enum key letter_key(char letter)
 }
 
 /* The keys with a number and '~' */
-static enum key number_key(long number)
+static enum key number_key(int number)
 {
 	switch (number) {
 	case 1:
@@ -79,11 +79,22 @@ static int sequence_length(const keys_t *keys)
 	return (i < keys->len) ? (int)i + 1 : 0;
 }
 
+/* The first parameter of a complete sequence ESC [ */
+static int first_number(const keys_t *keys, size_t len)
+{
+	int number = 0;
+	size_t i;
+
+	for (i = 2; i < len && i < SEQUENCE_MAX && keys->bytes[i] >= '0' && keys->bytes[i] <= '9' && number < NUMBER_MAX; i++)
+		number = number * 10 + keys->bytes[i] - '0';
+	return number;
+}
+
 /* Take a complete sequence. KEY_NONE: it means nothing here */
 static enum key take_sequence(keys_t *keys, size_t len)
 {
 	const char last = keys->bytes[len - 1];
-	const long number = (keys->bytes[1] == '[') ? strtol(keys->bytes + 2, NULL, 10) : 0;
+	const int number = (keys->bytes[1] == '[') ? first_number(keys, len) : 0;
 
 	drop(keys, len);
 	if (last != '~')

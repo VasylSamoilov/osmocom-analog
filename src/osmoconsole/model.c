@@ -212,11 +212,11 @@ void model_take_values(model_t *model, const char *path, const json_node_t *answ
 
 	for (n = values ? values->child : NULL; n; n = n->next) {
 		name = path_split(n->key, &len);
-		if (!name || !path_below(n->key, path))
+		if (!name || strlen(path) != len || strncmp(n->key, path, len))
 			continue;
 		/* a component that has gone meanwhile does not come back by its values */
 		component = model_find(model, path);
-		if (component && strlen(path) == len)
+		if (component)
 			set_value(component, name, n);
 	}
 }

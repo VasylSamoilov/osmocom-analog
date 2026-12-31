@@ -17,7 +17,7 @@ It does not start or stop programs, and it has no sound.
 ## The pages
 
 **Overview** has a row for each program: version, process, start, state and driver of the radio, channels
-with their state, frequencies of the stations of `osmoradio`, waiting and sent messages, calls, and the
+with their state, transmit and receive frequencies of the radio, waiting and sent messages, calls, and the
 number of settings that were changed and not saved. Below are the last events of all programs. A program
 that starts comes in by itself, one that ends is taken off. One that has not answered for 5 seconds
 is marked.
