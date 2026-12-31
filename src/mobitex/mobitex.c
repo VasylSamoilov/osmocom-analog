@@ -3,6 +3,7 @@
 
 #define CHAN mobitex->sender.kanal
 
+#include <stddef.h>
 #include <stdio.h>
 #include <stdint.h>
 #include <stdlib.h>
@@ -2833,7 +2834,7 @@ typedef struct received_frame {
 } received_frame_t;
 
 #define FIELD(member, field_type, field_help) \
-	{ .name = #member, .type = field_type, .offset = offsetof(received_frame_t, member), .help = field_help }
+	{ .name = #member, .type = (field_type), .offset = offsetof(received_frame_t, member), .help = (field_help) }
 
 static const control_field_t frame_fields[] = {
 	FIELD(channel, CONTROL_TEXT, NULL),
@@ -2884,12 +2885,12 @@ static void mobitex_msg_receive(const char *channel, const char *base_id, uint8_
 		snprintf(text + pos, sizeof(text) - pos, ": %s", message);
 	msg_receive(text);
 	if (frame_type == MOBITEX_FT_MRM) {
-		frame.from = sender_man;
-		frame.to = dest_man;
+		frame.from = (int)sender_man;
+		frame.to = (int)dest_man;
 	} else if (sender_man)
-		frame.from = dest_man;
+		frame.from = (int)dest_man;
 	else
-		frame.to = dest_man;
+		frame.to = (int)dest_man;
 	control_event(&control_component, "received", &frame);
 }
 
@@ -2904,6 +2905,8 @@ int call_down_setup(int __attribute__((unused)) callref, const char __attribute_
 {
 	return -CAUSE_NORMAL;
 }
+
+struct timeval;
 
 void call_down_answer(int __attribute__((unused)) callref, struct timeval __attribute__((unused)) *tv_meter) {}
 

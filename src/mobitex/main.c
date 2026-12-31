@@ -1210,7 +1210,7 @@ static int msg_texthex_command(const char *line)
 	uint32_t man;
 	int len = -EINVAL;
 
-	if (word != strlen(name) || strncmp(line, name, word))
+	if (word != strlen(name) || strncmp(line, name, word) != 0)
 		return -ENOENT;
 	if (msg_word_man(&rest, &man) == 0)
 		len = osmo_hexparse(rest, text, sizeof(text));
