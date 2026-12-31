@@ -95,9 +95,10 @@ static void parse_header(const char *name, const char *value, http_request_t *re
 		req->upgrade = has_word(value, "websocket");
 	else if (!strcasecmp(name, "Connection"))
 		*connection_upgrade = has_word(value, "upgrade");
-	else if (!strcasecmp(name, "Cookie"))
-		list_value(value, ';', HTTP_COOKIE, req->cookie_token, sizeof(req->cookie_token));
-	else if (!strcasecmp(name, "Authorization") && !strncasecmp(value, "Bearer ", 7))
+	else if (!strcasecmp(name, "Cookie")) {
+		if (!list_value(value, ';', HTTP_COOKIE_TLS, req->cookie_token, sizeof(req->cookie_token)))
+			list_value(value, ';', HTTP_COOKIE, req->cookie_token, sizeof(req->cookie_token));
+	} else if (!strcasecmp(name, "Authorization") && !strncasecmp(value, "Bearer ", 7))
 		copy_text(req->bearer_token, sizeof(req->bearer_token), value + 7, strlen(value + 7));
 }
 
@@ -160,13 +161,13 @@ enum http_token_place http_token_place(const http_request_t *req, const char *to
 	return query ? HTTP_TOKEN_QUERY : HTTP_TOKEN_NONE;
 }
 
-int http_origin_ok(const http_request_t *req)
+int http_origin_ok(const http_request_t *req, int tls)
 {
 	const char *host;
 
 	if (!req->origin[0])
 		return 1;
-	if (!strncmp(req->origin, "http://", 7))
+	if (!tls && !strncmp(req->origin, "http://", 7))
 		host = req->origin + 7;
 	else if (!strncmp(req->origin, "https://", 8))
 		host = req->origin + 8;

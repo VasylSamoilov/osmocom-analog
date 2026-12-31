@@ -29,6 +29,8 @@
 #endif
 #define TOKEN_FILE	"web.token"
 #define RADIOS_FILE	".osmocom/analog/web-radios.json"	/* below the home directory */
+#define CERT_FILE	".osmocom/analog/web-tls.crt"		/* below the home directory */
+#define KEY_FILE	".osmocom/analog/web-tls.key"		/* below the home directory */
 #define TOKEN_BYTES	32
 #define FDS_MAX		(1 + WEB_CLIENT_MAX * (1 + WEB_UPSTREAM_MAX) + CHILD_MAX)
 
@@ -37,6 +39,8 @@ web_config_t web_config;
 static const char *listen_address = "127.0.0.1";
 static const char *listen_port = "8074";
 static const char *token_file;
+static const char *tls_cert, *tls_key;		/* of the user, NULL: the self-signed one */
+static char tls_fingerprint[TLS_FINGERPRINT_MAX];
 static volatile sig_atomic_t quit;
 
 static void print_help(const char *name)
@@ -53,6 +57,17 @@ static void print_help(const char *name)
 	printf("        File with the token that every request must carry (default =\n");
 	printf("        %s/%s). It is made with a random token and mode\n", CONTROL_PRIVATE_DIR, TOKEN_FILE);
 	printf("        0600 if it is missing. A file that others can read is not taken.\n");
+	printf("    --tls\n");
+	printf("        Serve HTTPS instead of HTTP%s. A browser gives its microphone\n", tls_built_in() ? "" : " (not built in)");
+	printf("        only to a page at 127.0.0.1 or over HTTPS. The certificate is\n");
+	printf("        self-signed: each device has to accept it once. It is made at the first\n");
+	printf("        start and kept in ~/%s, its key in\n", CERT_FILE);
+	printf("        ~/%s.\n", KEY_FILE);
+	printf("    --tls-cert <file>\n");
+	printf("        Certificate of your own for --tls (PEM, with its chain if it has one).\n");
+	printf("        It needs --tls-key.\n");
+	printf("    --tls-key <file>\n");
+	printf("        Key of the certificate given with --tls-cert (PEM, without password)\n");
 	printf("    --dir <directory>\n");
 	printf("        Directory of the control sockets (default = %s)\n", CONTROL_PRIVATE_DIR);
 	printf("    --web-root <directory>\n");
@@ -99,6 +114,15 @@ static int handle_options(int argc, char *argv[])
 		} else if (!strcmp(argv[i], "--token-file")) {
 			token_file = value;
 			rc = value ? 0 : -1;
+		} else if (!strcmp(argv[i], "--tls")) {
+			web_config.tls = 1;
+			continue;
+		} else if (!strcmp(argv[i], "--tls-cert")) {
+			tls_cert = value;
+			rc = value ? 0 : -1;
+		} else if (!strcmp(argv[i], "--tls-key")) {
+			tls_key = value;
+			rc = value ? 0 : -1;
 		} else if (!strcmp(argv[i], "--dir")) {
 			rc = take_text(web_config.dir, sizeof(web_config.dir), value);
 		} else if (!strcmp(argv[i], "--web-root")) {
@@ -115,6 +139,22 @@ static int handle_options(int argc, char *argv[])
 		i++;
 	}
 	return rc;
+}
+
+/* What the options for HTTPS ask for together. 0 or -1 with a message */
+static int check_tls_options(void)
+{
+	if (!tls_cert != !tls_key) {
+		fprintf(stderr, "--tls-cert and --tls-key are given together or not at all.\n");
+		return -1;
+	}
+	if (tls_cert)
+		web_config.tls = 1;
+	if (web_config.tls && !tls_built_in()) {
+		fprintf(stderr, "--tls: HTTPS is not built in, this osmo-web was compiled without GnuTLS.\n");
+		return -1;
+	}
+	return 0;
 }
 
 /* The directories that no option has named */
@@ -232,6 +272,34 @@ static int open_listen(void)
 	return fd;
 }
 
+/* The certificate for HTTPS, that of the user or the self-signed one for the address of the socket. 0 or -1 with
+ * a message */
+static int prepare_tls(int listen_fd)
+{
+	static char cert_file[400], key_file[400];
+	const char *home = getenv("HOME");
+	struct sockaddr_storage address = { 0 };
+	socklen_t len = sizeof(address);
+
+	if (!tls_cert) {
+		if (!home || (size_t)snprintf(cert_file, sizeof(cert_file), "%s/%s", home, CERT_FILE) >= sizeof(cert_file)
+		 || (size_t)snprintf(key_file, sizeof(key_file), "%s/%s", home, KEY_FILE) >= sizeof(key_file)) {
+			fprintf(stderr, "No place for the certificate, give --tls-cert and --tls-key.\n");
+			return -1;
+		}
+		web_make_directories(cert_file);
+		if (getsockname(listen_fd, (struct sockaddr *)&address, &len) < 0) {
+			fprintf(stderr, "The address of --listen is not known: %s\n", strerror(errno));
+			return -1;
+		}
+		if (tls_own_files(cert_file, key_file, (struct sockaddr *)&address, time(NULL)) < 0)
+			return -1;
+		tls_cert = cert_file;
+		tls_key = key_file;
+	}
+	return tls_load(tls_cert, tls_key, tls_fingerprint);
+}
+
 static void on_signal(int sig)
 {
 	(void)sig;
@@ -264,7 +332,7 @@ static int collect_fds(int listen_fd, struct pollfd *fds, fd_owner_t *owners)
 		client = &web_clients[i];
 		if (client->fd < 0)
 			continue;
-		fds[count] = (struct pollfd){ .fd = client->fd, .events = (short)(POLLIN | (client->out.len ? POLLOUT : 0)) };
+		fds[count] = (struct pollfd){ .fd = client->fd, .events = web_client_events(client) };
 		owners[count++] = (fd_owner_t){ client, NULL };
 		for (k = 0; k < WEB_UPSTREAM_MAX; k++) {
 			if (client->up[k].fd < 0)
@@ -297,7 +365,7 @@ static void serve_fds(const struct pollfd *fds, const fd_owner_t *owners, int co
 }
 
 /* Output to the browsers, and the end of those that are done or have failed */
-static void flush_clients(void)
+static void flush_clients(long long now)
 {
 	web_client_t *client;
 	int i;
@@ -306,6 +374,7 @@ static void flush_clients(void)
 		client = &web_clients[i];
 		if (client->fd < 0)
 			continue;
+		web_client_check_time(client, now);
 		if (!client->failed)
 			web_client_writable(client);
 		if (client->failed || (client->finish && !client->out.len))
@@ -335,7 +404,7 @@ static void main_loop(int listen_fd)
 		if (poll(fds, (nfds_t)(count + extra), WEB_STREAM_MS) < 0 && errno != EINTR)
 			break;
 		if (fds[0].revents & POLLIN)
-			web_client_accept(listen_fd);
+			web_client_accept(listen_fd, now_ms());
 		serve_fds(fds, owners, count);
 		now = now_ms();
 		scan = any_websocket() && now - scan_at >= WEB_SCAN_MS;
@@ -349,7 +418,7 @@ static void main_loop(int listen_fd)
 					web_upstream_streams(&web_clients[i]);
 			}
 		}
-		flush_clients();
+		flush_clients(now);
 	}
 }
 
@@ -361,6 +430,8 @@ int main(int argc, char *argv[])
 	rc = handle_options(argc, argv);
 	if (rc != 0)
 		return rc > 0 ? 0 : 2;
+	if (check_tls_options() < 0)
+		return 2;
 	if (default_directories() < 0 || read_token() < 0)
 		return 2;
 	if (web_config.radios_file[0] && web_store_load(web_config.radios_file) < 0)
@@ -372,8 +443,16 @@ int main(int argc, char *argv[])
 	listen_fd = open_listen();
 	if (listen_fd < 0)
 		return 2;
+	if (web_config.tls && prepare_tls(listen_fd) < 0) {
+		tls_unload();
+		close(listen_fd);
+		return 2;
+	}
 	ipv6 = strchr(listen_address, ':') != NULL;
-	printf("Open http://%s%s%s:%s/?token=%s\n", ipv6 ? "[" : "", listen_address, ipv6 ? "]" : "", listen_port, web_config.token);
+	printf("Open %s://%s%s%s:%s/?token=%s\n", web_config.tls ? "https" : "http", ipv6 ? "[" : "", listen_address, ipv6 ? "]" : "",
+		listen_port, web_config.token);
+	if (web_config.tls)
+		printf("Certificate %s, SHA-256 fingerprint %s\n", tls_cert, tls_fingerprint);
 	printf("Control sockets in %s, pages in %s, programs in %s, radios in %s\n", web_config.dir, web_config.web_root, web_config.bin_dir,
 		web_config.radios_file[0] ? web_config.radios_file : "no file");
 	fflush(stdout);
@@ -383,6 +462,7 @@ int main(int argc, char *argv[])
 			web_client_close(&web_clients[i]);
 	}
 	child_stop_all();
+	tls_unload();
 	close(listen_fd);
 	return 0;
 }

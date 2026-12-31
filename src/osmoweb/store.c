@@ -102,8 +102,7 @@ int web_store_load(const char *path)
 	return rc;
 }
 
-/* The directories above a file, each made with mode 0700 if it is missing */
-static void make_directories(const char *path)
+void web_make_directories(const char *path)
 {
 	char dir[sizeof(store_path)];
 	char *slash;
@@ -137,7 +136,7 @@ int web_store_save(const json_node_t *radios)
 		json_free(&out);
 		return rc;
 	}
-	make_directories(store_path);
+	web_make_directories(store_path);
 	snprintf(temp, sizeof(temp), "%s.new", store_path);
 	fd = open(temp, O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NOFOLLOW, 0600);
 	if (fd < 0) {

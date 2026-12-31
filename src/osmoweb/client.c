@@ -10,6 +10,8 @@
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <netinet/in.h>
+#include <netinet/tcp.h>
 #include "ws.h"
 #include "web.h"
 
@@ -31,13 +33,31 @@ void web_client_close(web_client_t *client)
 		if (client->up[i].fd >= 0)
 			web_upstream_close(client, &client->up[i], NULL);
 	}
+	if (client->tls)
+		tls_close(client->tls, !client->failed);
+	client->tls = NULL;
 	close(client->fd);
 	web_buffer_free(&client->in);
 	web_buffer_free(&client->out);
 	client->fd = -1;
 }
 
-void web_client_accept(int listen_fd)
+static void set_socket(int fd)
+{
+	const int on = 1, idle = WEB_GONE_MS / 2000, interval = 5, probes = 3;	/* seconds, seconds, count */
+	const unsigned int unanswered = WEB_GONE_MS;
+
+	/* a small message is sent at once and does not wait for the answer to the one before */
+	setsockopt(fd, IPPROTO_TCP, TCP_NODELAY, &on, sizeof(on));
+	/* a browser that is gone without a word gives its place and its microphone back */
+	setsockopt(fd, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on));
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPIDLE, &idle, sizeof(idle));
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPINTVL, &interval, sizeof(interval));
+	setsockopt(fd, IPPROTO_TCP, TCP_KEEPCNT, &probes, sizeof(probes));
+	setsockopt(fd, IPPROTO_TCP, TCP_USER_TIMEOUT, &unanswered, sizeof(unanswered));
+}
+
+void web_client_accept(int listen_fd, long long now)
 {
 	web_client_t *client = NULL;
 	int fd, i;
@@ -53,10 +73,59 @@ void web_client_accept(int listen_fd)
 		close(fd);
 		return;
 	}
+	set_socket(fd);
 	memset(client, 0, sizeof(*client));
+	client->fd = -1;
+	if (web_config.tls) {
+		client->tls = tls_open(fd);
+		if (!client->tls) {
+			close(fd);
+			return;
+		}
+	}
 	client->fd = fd;
+	client->since = now;
 	for (i = 0; i < WEB_UPSTREAM_MAX; i++)
 		web_upstream_init(&client->up[i]);
+}
+
+short web_client_events(const web_client_t *client)
+{
+	short handshake = client->tls ? tls_handshake_events(client->tls) : 0;
+
+	return handshake ? handshake : (short)(POLLIN | (client->out.len ? POLLOUT : 0));
+}
+
+void web_client_check_time(web_client_t *client, long long now)
+{
+	long long waited = now - client->since;
+
+	if (client->websocket || client->finish)
+		return;
+	if (waited >= WEB_REQUEST_MS || (waited >= WEB_HANDSHAKE_MS && client->tls && tls_handshake_events(client->tls)))
+		client->failed = 1;
+}
+
+/* Bytes from the browser, 0: it has closed, or a negative error */
+static ssize_t client_recv(web_client_t *client, void *data, size_t len)
+{
+	ssize_t n;
+
+	if (client->tls)
+		return tls_read(client->tls, data, len);
+	n = recv(client->fd, data, len, 0);
+	return n < 0 ? -errno : n;
+}
+
+/* The start of the output to the browser. The bytes taken, or a negative error */
+static ssize_t client_send(web_client_t *client)
+{
+	ssize_t n;
+
+	if (client->tls)
+		return tls_write(client->tls, client->out.data, client->out.len);
+	n = send(client->fd, client->out.data, client->out.len, MSG_NOSIGNAL);
+	return n < 0 ? -errno : n;
 }
 
 /* Bytes for a browser; one that leaves too much unread is closed */
@@ -165,7 +234,7 @@ static void respond_upgrade(web_client_t *client, const http_request_t *req)
 		respond(client, "426 Upgrade Required", "Sec-WebSocket-Version: 13\r\n", "WebSocket version 13 only.\n");
 		return;
 	}
-	if (!http_origin_ok(req)) {
+	if (!http_origin_ok(req, web_config.tls)) {
 		respond(client, "403 Forbidden", "", "The page comes from another address.\n");
 		return;
 	}
@@ -208,8 +277,8 @@ static void http_request(web_client_t *client, const http_request_t *req)
 		return;
 	}
 	if (place == HTTP_TOKEN_QUERY) {
-		snprintf(headers, sizeof(headers), "Location: %s\r\nSet-Cookie: " HTTP_COOKIE "=%s; Path=/; HttpOnly; SameSite=Strict\r\n",
-			req->path, web_config.token);
+		snprintf(headers, sizeof(headers), "Location: %s\r\nSet-Cookie: %s=%s; Path=/; HttpOnly; SameSite=Strict%s\r\n",
+			req->path, web_config.tls ? HTTP_COOKIE_TLS : HTTP_COOKIE, web_config.token, web_config.tls ? "; Secure" : "");
 		respond(client, "303 See Other", headers, "");
 		return;
 	}
@@ -319,22 +388,11 @@ static void http_input(web_client_t *client)
 	web_buffer_drop(&client->in, (size_t)used);
 }
 
-void web_client_readable(web_client_t *client)
+/* Bytes that a browser has sent, as requests or frames */
+static void client_input(web_client_t *client, const char *data, size_t len)
 {
-	char data[16384];
-	ssize_t n;
-
-	n = recv(client->fd, data, sizeof(data), 0);
-	if (n < 0 && (errno == EAGAIN || errno == EINTR))
-		return;
-	if (n <= 0) {
-		client->failed = 1;
-		return;
-	}
-	if (client->finish)
-		return;
 	/* one byte more than the data, for the end of a text in place */
-	if (web_buffer_add(&client->in, data, (size_t)n) < 0 || web_buffer_add(&client->in, "", 1) < 0) {
+	if (web_buffer_add(&client->in, data, len) < 0 || web_buffer_add(&client->in, "", 1) < 0) {
 		client->failed = 1;
 		return;
 	}
@@ -347,14 +405,43 @@ void web_client_readable(web_client_t *client)
 		ws_input(client);
 }
 
+/* A client that speaks HTTP where HTTPS is served gets one answer that is not encrypted */
+static void refuse_http(web_client_t *client)
+{
+	char data[16384];
+
+	tls_close(client->tls, 0);
+	client->tls = NULL;
+	if (recv(client->fd, data, sizeof(data), 0) > 0)
+		respond(client, "400 Bad Request", "", "This port speaks HTTPS only: open the address with https:// in front.\n");
+	else
+		client->failed = 1;
+}
+
+void web_client_readable(web_client_t *client)
+{
+	char data[16384];
+	ssize_t n;
+
+	do {
+		n = client_recv(client, data, sizeof(data));
+		if (n > 0 && !client->finish)
+			client_input(client, data, (size_t)n);
+		else if (n == -EPROTONOSUPPORT)
+			refuse_http(client);
+		else if (n <= 0 && n != -EAGAIN && n != -EINTR)
+			client->failed = 1;
+	} while (!client->failed && client->tls && tls_pending(client->tls));
+}
+
 void web_client_writable(web_client_t *client)
 {
 	ssize_t n;
 
-	if (!client->out.len)
+	if (!client->out.len && web_client_events(client) != POLLOUT)
 		return;
-	n = send(client->fd, client->out.data, client->out.len, MSG_NOSIGNAL);
-	if (n < 0 && (errno == EAGAIN || errno == EINTR))
+	n = client_send(client);
+	if (n == -EAGAIN || n == -EINTR)
 		return;
 	if (n < 0) {
 		client->failed = 1;

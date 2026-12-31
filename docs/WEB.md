@@ -51,7 +51,8 @@ way; the page shows each one that runs.
 - Echo cancelling, noise reduction and automatic level of the browser are off. Use a headset, or the phone hears
   itself from the loudspeaker.
 - A browser gives a microphone only to a page at `127.0.0.1` or `localhost` or over HTTPS. For another computer use the
-  tunnel of ssh below. Listening works at any address.
+  option `--tls` (see "HTTPS") or the tunnel of ssh, for a telephone or a tablet `--tls`. Listening works at any
+  address.
 
 ### The settings of a radio
 
@@ -98,6 +99,8 @@ the NTP time of the computer and corrects the carrier by itself; it has no store
 |---|---|
 | `--listen <address>[:<port>]` | where browsers connect, default `127.0.0.1:8074`. Another address of the computer lets other computers in; they need the token. |
 | `--token-file <file>` | the file with the token, default `$XDG_RUNTIME_DIR/osmocom/web.token`. It is made with a random token and mode 0600 if it is missing. A file that others can read is not taken. |
+| `--tls` | HTTPS instead of HTTP, see "HTTPS" |
+| `--tls-cert <file>`, `--tls-key <file>` | a certificate of your own for HTTPS and its key, both in PEM form, the certificate with its chain if it has one, the key without a password. They turn HTTPS on. |
 | `--dir <directory>` | the directory of the control sockets, default the private one of docs/CONTROL.md |
 | `--web-root <directory>` | the directory of the page files, default the installed one; if that does not exist, the directory `www` beside the `osmo-web` executable, which is where the pages are in the source tree |
 | `--bin-dir <directory>` | the directory of the programs to start, default where `osmo-web` itself is. A program that is not there is looked for in its directory of the source tree (`../<directory>/<program>`), so `osmo-web` started from the built source tree needs no option. |
@@ -112,12 +115,40 @@ Without it the answer is 401. A WebSocket is only made for a page that came from
 
 Who has the token can do what the user of `osmo-web` can do with the programs of this package:
 change them, start them with any options, stop those that were started from the pages. The
-connection is not encrypted. For another computer, carry it through a tunnel of ssh:
+connection is not encrypted without `--tls`. For another computer, use `--tls` or carry it through a
+tunnel of ssh:
 
     ssh -L 8074:127.0.0.1:8074 <computer with the radio>
 
 Limits: 16 browsers at once, a request line and headers of 8192 bytes, a message of 65536 bytes,
-page files only from the one directory and without sub-directories.
+page files only from the one directory and without sub-directories. A connection that has not sent a
+whole request after 30 seconds is closed, with `--tls` also one that has not finished the handshake
+after 10 seconds. A browser that is gone without closing its connection, such as a telephone that has left
+the WLAN, is given up after about 30 seconds.
+
+### HTTPS
+
+    osmo-web --tls --listen 192.168.1.10
+    Open https://192.168.1.10:8074/?token=<64 characters>
+    Certificate /home/<user>/.osmocom/analog/web-tls.crt, SHA-256 fingerprint 3F:0A:...
+
+With `--tls` a telephone, a tablet or another computer can use the microphone. The port then speaks HTTPS
+only (TLS 1.2 and 1.3); a request without encryption is answered with 400.
+
+The certificate is self-signed, so the browser of each device warns once. Compare the SHA-256
+fingerprint that it shows with the printed one, then accept it. The certificate and its key
+(`web-tls.key`, mode 0600) are made at the first start and kept. The certificate names `localhost`, the
+loopback addresses, the host name of the computer and the addresses of its interfaces at that time.
+
+- It is valid for a little more than a year. When it is over, or does not name the one address given with
+  `--listen`, the next start makes a new one for the same key and says so. Then each device has to accept it
+  again.
+- A key that others can read, a certificate without its key, and files of another form or of another user
+  are not taken and not replaced: `osmo-web` ends with a message and exit code 2.
+- To use a certificate of your own, give `--tls-cert` and `--tls-key`.
+
+HTTPS needs GnuTLS when the package is built (`libgnutls28-dev`; `./configure --without-gnutls` leaves
+it out).
 
 ## Starting and stopping programs
 
@@ -159,7 +190,7 @@ only within its range and an antenna only from the list. No program may use the 
 
 ## The WebSocket
 
-`ws://<address>/ws`. A text message is the name of a program, one blank, and one line of the
+`ws://<address>/ws`, with `--tls` `wss://<address>/ws`. A text message is the name of a program, one blank, and one line of the
 control socket (docs/CONTROL.md), in both directions and unchanged:
 
     > pocsag {"id":1,"op":"subscribe","addr":"","every":0.5}

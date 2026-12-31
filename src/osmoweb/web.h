@@ -7,6 +7,7 @@
 #include <poll.h>
 #include "../libcontrol/stream.h"
 #include "http.h"
+#include "tls.h"
 
 #define WEB_NAME		"osmo-web"	/* the name of the bridge itself in a message */
 #define WEB_CLIENT_MAX		16		/* browsers at once */
@@ -20,6 +21,9 @@
 #define WEB_STREAM_WHOLE	400000.0	/* values a second up to which a stream is sent whole */
 #define WEB_STREAM_MS		50		/* between two looks at the streams */
 #define WEB_SCAN_MS		2000		/* between two looks into the directory of the sockets */
+#define WEB_HANDSHAKE_MS	10000		/* from the connection to the end of the TLS handshake */
+#define WEB_REQUEST_MS		30000		/* from the connection to the end of the request head */
+#define WEB_GONE_MS		30000		/* without any answer of the browser to what was sent */
 
 typedef struct web_buffer {
 	char	*data;
@@ -51,9 +55,11 @@ typedef struct web_upstream {
 
 typedef struct web_client {
 	int		fd;		/* -1: the place is free */
+	tls_session_t	*tls;		/* NULL: not encrypted */
 	int		websocket;	/* the handshake is done */
 	int		finish;		/* close when all output is sent */
 	int		failed;		/* close now */
+	long long	since;		/* when it connected (ms, monotonic clock) */
 	web_buffer_t	in, out;
 	web_upstream_t	up[WEB_UPSTREAM_MAX];
 } web_client_t;
@@ -64,6 +70,7 @@ typedef struct web_config {
 	char	bin_dir[400];		/* of the programs to start */
 	char	radios_file[400];	/* of the picked radios */
 	char	token[HTTP_TOKEN_MAX];
+	int	tls;			/* HTTPS only */
 } web_config_t;
 
 extern web_config_t web_config;
@@ -76,9 +83,11 @@ void web_buffer_free(web_buffer_t *buffer);
 
 /* client.c */
 void web_clients_init(void);
-void web_client_accept(int listen_fd);
+void web_client_accept(int listen_fd, long long now);	/* now: ms, monotonic clock */
+short web_client_events(const web_client_t *client);	/* what poll() has to wait for */
 void web_client_readable(web_client_t *client);
 void web_client_writable(web_client_t *client);
+void web_client_check_time(web_client_t *client, long long now);	/* fails one that sends no request */
 void web_client_close(web_client_t *client);
 /* A text message "<name> <json>" to one browser, or to all with client NULL */
 void web_client_text(web_client_t *client, const char *name, const char *json, size_t len);

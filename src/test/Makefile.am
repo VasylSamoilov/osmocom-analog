@@ -173,6 +173,11 @@ noinst_PROGRAMS += test_sdr_rate
 CHECK_RUNS += test_sdr_rate
 endif
 
+if HAVE_GNUTLS
+noinst_PROGRAMS += test_web_tls
+CHECK_RUNS += test_web_tls
+endif
+
 test_options_SOURCES = test_options.c
 
 test_options_LDADD = \
@@ -1159,6 +1164,12 @@ test_web_LDADD = \
 	$(top_builddir)/src/osmoweb/libosmoweb.a \
 	$(top_builddir)/src/libcontrol/libcontrol.a \
 	-lm
+
+test_web_tls_SOURCES = test_web_tls.c
+
+test_web_tls_LDADD = \
+	$(top_builddir)/src/osmoweb/libosmoweb.a \
+	$(GNUTLS_LIBS)
 
 test_settings_list_LDADD = \
 	$(top_builddir)/src/libsettings/libsettings.a \

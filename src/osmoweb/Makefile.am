@@ -1,6 +1,7 @@
 AM_CPPFLAGS = -Wall -Wextra -Wmissing-prototypes -g $(all_includes) \
 	$(SOAPY_CFLAGS) \
 	$(UHD_CFLAGS) \
+	$(GNUTLS_CFLAGS) \
 	-DWEB_ROOT=\"$(pkgdatadir)/www\"
 
 bin_PROGRAMS = osmo-web osmo-sdr-list
@@ -10,6 +11,7 @@ noinst_LIBRARIES = libosmoweb.a
 libosmoweb_a_SOURCES = \
 	http.c \
 	ws.c \
+	tls.c \
 	sha1.c \
 	sdr_form.c
 
@@ -18,6 +20,7 @@ noinst_HEADERS = \
 	child.h \
 	http.h \
 	ws.h \
+	tls.h \
 	sha1.h \
 	sdr_form.h \
 	store.h
@@ -42,6 +45,11 @@ osmo_sdr_list_LDADD = \
 	libosmoweb.a \
 	$(top_builddir)/src/libcontrol/libcontrol.a \
 	-lm
+
+if HAVE_GNUTLS
+AM_CPPFLAGS += -DHAVE_GNUTLS
+osmo_web_LDADD += $(GNUTLS_LIBS)
+endif
 
 if HAVE_SOAPY
 AM_CPPFLAGS += -DHAVE_SOAPY

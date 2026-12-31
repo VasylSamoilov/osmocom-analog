@@ -12,7 +12,7 @@ typedef struct http_request {
 	char	method[8];
 	char	path[256];			/* without the query */
 	char	query_token[HTTP_TOKEN_MAX];	/* token=<t> of the query */
-	char	cookie_token[HTTP_TOKEN_MAX];	/* the cookie HTTP_COOKIE */
+	char	cookie_token[HTTP_TOKEN_MAX];	/* of HTTP_COOKIE_TLS, or else of HTTP_COOKIE */
 	char	bearer_token[HTTP_TOKEN_MAX];	/* Authorization: Bearer <t> */
 	char	host[160];
 	char	origin[200];
@@ -21,7 +21,9 @@ typedef struct http_request {
 	int	upgrade;			/* Upgrade: websocket with Connection: Upgrade */
 } http_request_t;
 
+/* Two names, because a browser does not let an answer over HTTP replace a cookie that was set over HTTPS */
 #define HTTP_COOKIE	"osmo_web_token"
+#define HTTP_COOKIE_TLS	"osmo_web_token_tls"
 
 /* Where a request carries the token */
 enum http_token_place {
@@ -41,8 +43,8 @@ enum http_token_place http_token_place(const http_request_t *req, const char *to
 /* 1 if two texts are equal; the time depends only on the length of the first */
 int http_same_text(const char *expected, const char *given);
 
-/* 1 if the request has no Origin, or the Origin is http://<Host> or https://<Host> */
-int http_origin_ok(const http_request_t *req);
+/* 1 if the request has no Origin, or the Origin is https://<Host> or, without tls, http://<Host> */
+int http_origin_ok(const http_request_t *req, int tls);
 
 /* The name of the page file a path asks for ("/" is index.html), NULL if the path is not one
  * file name of letters, digits, '.', '-' and '_' that begins with a letter or digit */

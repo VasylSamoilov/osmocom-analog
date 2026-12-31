@@ -36,6 +36,7 @@ AC_ARG_WITH([rtlsdr], [AS_HELP_STRING([--with-rtlsdr], [compile with the RTL-SDR
 AC_ARG_WITH([flac], [AS_HELP_STRING([--with-flac], [read and write FLAC files (libwave); libFLAC is loaded at run time, the build needs only dlopen() @<:@default=check@:>@]) ], [], [with_flac="check"])
 AC_ARG_WITH([imagemagick], [AS_HELP_STRING([--with-imagemagick], [compile with ImageMagick support @<:@default=check@:>@]) ], [], [with_imagemagick="check"])
 AC_ARG_WITH([fuse], [AS_HELP_STRING([--with-fuse], [compile with FUSE support @<:@default=check@:>@]) ], [], [with_fuse="check"])
+AC_ARG_WITH([gnutls], [AS_HELP_STRING([--with-gnutls], [compile osmo-web with HTTPS by GnuTLS @<:@default=check@:>@]) ], [], [with_gnutls="check"])
 AS_IF([test "x$with_alsa" != xno], [PKG_CHECK_MODULES(ALSA, alsa >= 1.0, with_alsa=yes, with_alsa=no)])
 AS_IF([test "x$with_uhd" != xno], [PKG_CHECK_MODULES(UHD, uhd >= 3.0.0, with_sdr=yes with_uhd=yes, with_uhd=no)])
 AS_IF([test "x$with_soapy" != xno], [PKG_CHECK_MODULES(SOAPY, SoapySDR >= 0.8.0, soapy_0_8_0_or_higher="-DSOAPY_0_8_0_OR_HIGHER", soapy_0_8_0_or_higher=)])
@@ -52,6 +53,8 @@ AS_IF([test "x$with_fuse" == xcheck], [PKG_CHECK_MODULES(FUSE, fuse3 >= 0.30.0, 
 AS_IF([test "x$with_fuse" == xcheck], [PKG_CHECK_MODULES(FUSE, fuse2 >= 0.29.0, with_fuse=yes, with_fuse=check)])
 AS_IF([test "x$with_fuse" == xcheck], [PKG_CHECK_MODULES(FUSE, fuse >= 0.29.0, with_fuse=yes, with_fuse=check)])
 AS_IF([test "x$with_fuse" == xcheck], with_fuse=no)
+dnl 3.6.5: TLS 1.3
+AS_IF([test "x$with_gnutls" != xno], [PKG_CHECK_MODULES(GNUTLS, gnutls >= 3.6.5, with_gnutls=yes, with_gnutls=no)])
 AM_CONDITIONAL(HAVE_ALSA, test "x$with_alsa" == "xyes" )
 AM_CONDITIONAL(HAVE_UHD, test "x$with_uhd" == "xyes" )
 AM_CONDITIONAL(HAVE_SOAPY, test "x$with_soapy" == "xyes" )
@@ -62,6 +65,7 @@ AM_CONDITIONAL(HAVE_SDR, test "x$with_sdr" == "xyes" )
 AM_CONDITIONAL(HAVE_MAGICK6, test "x$with_imagemagick6" == "xyes" )
 AM_CONDITIONAL(HAVE_MAGICK7, test "x$with_imagemagick7" == "xyes" )
 AM_CONDITIONAL(HAVE_FUSE, test "x$with_fuse" == "xyes" )
+AM_CONDITIONAL(HAVE_GNUTLS, test "x$with_gnutls" == "xyes" )
 dnl FUSE requires 64-bit off_t, add flag for 32-bit systems
 AC_CHECK_SIZEOF([void *])
 AS_IF([test "x$with_fuse" == "xyes" -a "$ac_cv_sizeof_void_p" = "4"],[FUSE_CFLAGS="$FUSE_CFLAGS -D_FILE_OFFSET_BITS=64"])
@@ -73,6 +77,7 @@ AS_IF([test "x$with_rtlsdr" == "xyes"],[AC_MSG_NOTICE( Compiling with the RTL-SD
 AS_IF([test "x$with_flac" == "xyes"],[AC_MSG_NOTICE( Compiling with FLAC files: libFLAC loaded at run time )], [AC_MSG_NOTICE( FLAC files not supported (--without-flac or no dlopen). )])
 AS_IF([test "x$with_imagemagick6" == "xyes" || "x$with_imagemagick7" == "xyes"],[AC_MSG_NOTICE( Compiling with ImageMagick )],[AC_MSG_NOTICE( ImageMagick not supported. Consider adjusting the PKG_CONFIG_PATH environment variable if you installed software in a non-standard prefix. )])
 AS_IF([test "x$with_fuse" == "xyes"],[AC_MSG_NOTICE( Compiling with FUSE )],[AC_MSG_NOTICE( FUSE not supported. There will be no analog modem support. Consider adjusting the PKG_CONFIG_PATH environment variable if you installed software in a non-standard prefix. )])
+AS_IF([test "x$with_gnutls" == "xyes"],[AC_MSG_NOTICE( Compiling osmo-web with HTTPS by GnuTLS )],[AC_MSG_NOTICE( GnuTLS not supported: osmo-web has no HTTPS. Consider adjusting the PKG_CONFIG_PATH environment variable if you installed software in a non-standard prefix. )])
 
 AS_IF([test "x$with_alsa" != "xyes" -a "x$with_sdr" != "xyes"],[AC_MSG_NOTICE( Without sound nor SDR support this project does not make sense. Please support sound card for analog transceivers or better SDR!" )],[])
 
