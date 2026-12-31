@@ -1,10 +1,10 @@
 #!/usr/bin/env python3
 """palm-ident.py: read and set the Mobitex identity and server key of a Palm VII, VIIx or i705 over HotSync.
 
-Pure Python (standard library only): the HotSync protocol stacks (serial: SLP framing, PADP packets, CMP
-handshake; USB: NetSync packets and their handshake; DLP over both) are implemented here, and the Palm's
-own system calls are run through DLP RPC, so nothing has to be installed on the Palm. Palm OS 3.x (the
-Palm VII 3.2, the VIIx 3.5) and 4.1 (the i705).
+Pure Python (standard library only; the business commands also need pycryptodome): the HotSync protocol
+stacks (serial: SLP framing, PADP packets, CMP handshake; USB: NetSync packets and their handshake; DLP
+over both) are implemented here, and the Palm's own system calls are run through DLP RPC, so nothing has
+to be installed on the Palm. Palm OS 3.x (the Palm VII 3.2, the VIIx 3.5) and 4.1 (the i705).
 
   palm-ident.py [-p /dev/ttyUSB0 | -p usb] [-b 57600] COMMAND
     -p usb               a Palm on USB (the i705's cradle), through the Linux kernel's visor driver; its
@@ -21,8 +21,18 @@ Palm VII 3.2, the VIIx 3.5) and 4.1 (the i705).
                          Activate program stores them
     deactivate           MAN 0 and no user name, on the Palm i705 also no user number and no address: the unit
                          is as before its first activation; the server key stays
-    restore FILE         write back what activate or deactivate saved: both first save the activation of the
-                         unit into activation-<MAN>-<time>.json in the current directory
+    business show        Palm i705: the Business mail account of MultiMail and the state of its key
+    business set [ADDRESS]
+                         set the account up as Palm's desktop software did: it becomes visible, gets a key
+                         unless it has one, and the user's own address. MultiMail must have been started once.
+                         The key goes into a key file for the program that encrypts the mail: --key-file, or
+                         business-key-<MAN>.json in the current directory. MultiMail 1.2: not tested
+    business new-key     another key: mail that was encrypted with the old one can no longer be read
+    business remove --yes
+                         delete the key on the Palm and hide the account
+    restore FILE         write back what activate, deactivate or the business commands saved: they first save
+                         what they change into activation-<MAN>-<time>.json or
+                         business-saved-<MAN>-<time>.json in the current directory
     del-download         Palm i705: delete the "Activation Download" database that an interrupted activation
                          leaves (Activate then shows "Download Error"). The Palm opens it at each soft reset
                          and then cannot delete it: hold the scroll-up button during a reset, which
@@ -39,7 +49,9 @@ Library keeps the key it used last (it would otherwise go on using the old one).
 set-key and activate also set the Palm's clock and time zone to this computer's.
 """
 import argparse
+import base64
 import datetime
+import errno
 import glob
 import json
 import os
@@ -47,6 +59,7 @@ import select
 import signal
 import struct
 import sys
+import tempfile
 import termios
 import time
 import zoneinfo
@@ -99,7 +112,12 @@ class Port:
             data, self.ahead = self.ahead[:n], self.ahead[n:]
             return data
         r, _, _ = select.select([self.fd], [], [], timeout)
-        return os.read(self.fd, n) if r else b''
+        if not r:
+            return b''
+        data = os.read(self.fd, n)
+        if not data:                # the end of the file: a port that is gone
+            raise OSError(errno.EIO, 'the port is gone')
+        return data
 
     def peek(self, timeout):
         """The next byte, which read() returns again; b'' after timeout seconds without any."""
@@ -467,6 +485,9 @@ FIRST_TXID, LAST_TXID = 1, 0xFE
 DLP_READ_USER_INFO, DLP_READ_SYS_INFO, DLP_DELETE_DB = 0x10, 0x12, 0x1A
 DLP_GET_TIME, DLP_SET_TIME = 0x13, 0x14
 DLP_PROCESS_RPC, DLP_OPEN_CONDUIT, DLP_END_OF_SYNC = 0x2D, 0x2E, 0x2F
+DLP_OPEN_DB, DLP_CREATE_DB, DLP_CLOSE_DB, DLP_READ_OPEN_DB_INFO = 0x17, 0x18, 0x19, 0x2B
+DLP_READ_RECORD, DLP_WRITE_RECORD, DLP_DELETE_RECORD, DLP_READ_RECORD_IDS = 0x20, 0x21, 0x22, 0x31
+DLP_READ_APP_PREF, DLP_WRITE_APP_PREF, DLP_FIND_DB = 0x34, 0x35, 0x39
 DLP_RESPONSE = 0x80           # set in the command byte of an answer
 DLP_ARG_FIRST_ID = 0x20
 DLP_ARG_WORD_SIZE = 0x80      # argument id flags: the size is 16 bits, or 32 bits
@@ -475,8 +496,16 @@ DLP_ARG_BYTE_LIMIT, DLP_ARG_WORD_LIMIT = 0x100, 0x10000   # argument sizes an 8-
 DLP_ANSWER_HEADER_BYTES = 4   # command, argument count, error (2)
 
 
+DLP_ERR_NOT_FOUND = 5
+DLP_ERROR_TEXTS = {DLP_ERR_NOT_FOUND: 'not found', 7: 'the database is open on the Palm',
+                   10: 'the database cannot be opened, a program on the Palm may use it',
+                   16: 'not enough memory on the Palm'}
+
+
 class DLPError(Exception):
-    pass
+    def __init__(self, text, code=None):
+        super().__init__(text + (' (%s)' % DLP_ERROR_TEXTS[code] if code in DLP_ERROR_TEXTS else ''))
+        self.code = code            # the error in the Palm's answer
 
 
 class CmpWakeup(NamedTuple):
@@ -640,7 +669,7 @@ class HotSync:
             raise ProtocolError('DLP answer 0x%02x to command 0x%02x' % (answer[0], cmd))
         err = struct.unpack('>H', answer[2:4])[0]
         if err:
-            raise DLPError('DLP command 0x%02x: error %d' % (cmd, err))
+            raise DLPError('DLP command 0x%02x: error %d' % (cmd, err), err)
         return dlp_answer_arguments(answer)
 
     def rpc(self, trap, params, reply='int'):
@@ -912,10 +941,14 @@ def drop_key_cache(hs):
         print('  "Local Security Database": not there, nothing cached')
 
 
+def use_elaine_modules():
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'elaine'))
+
+
 def key_record(arg):
     """The Key2 record from hex or from a palmsec.py key file."""
     if os.path.isfile(arg):
-        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'elaine'))
+        use_elaine_modules()
         import palmsec
         return palmsec.Key.load(arg).record()
     return bytes.fromhex(arg)
@@ -1108,6 +1141,9 @@ def command_deactivate(hs, _args):
 def command_restore(hs, args):
     if args.saved['serial'] != serial_number(hs):
         raise ProtocolError('%s is of another unit' % args.args[0])
+    if 'business' in args.saved:
+        restore_business(hs, args.saved['business'])
+        return
     for creator, pid, _ in ACTIVATION_RECORDS:
         record = args.saved['records']['%s %d' % (creator, pid)]
         write_record(hs, creator, pid, bytes.fromhex(record) if record else None)
@@ -1133,12 +1169,374 @@ def command_del_download(hs, _args):
         print('"Activation Download" deleted')
 
 
+# ---------------------------------------------------------------- the Business mail account of the i705
+
+MAIL_CREATOR = 'asc3'         # MultiMail
+MESSAGES_DB, KEY_DB = 'MultiMail Messages', 'MultiMail SData'
+OTHER_EDITION_DBS = ('MultiMailPRO2 Messages', 'MMPROIII Messages')
+KEY_DB_TYPE = 'Dat9'
+MAIL_VERSIONS = (0x0400, 0x0420)      # MultiMail 1.0 and 1.2
+KEY_RECORDS_KEPT = 2          # old key records that stay when a new one is added; the Palm uses the last
+# preferences of account 1
+PREF_ACCOUNT, PREF_OWN_ADDRESS, PREF_NAME, PREF_USER = 0x01, 0x1E, 0x23, 0x24
+PREF_PASSWORD, PREF_GATEWAY, PREF_MAILBOX = 0x25, 0x28, 0x29
+ACCOUNT_TYPE_BUSINESS = 4     # the first word of the account's settings
+ACCOUNT_NAME = 'Business'
+HIDDEN_PREFIX = '@@'          # MultiMail does not show an account whose name starts so
+PREF_ALL_BYTES = 0xFFFF
+PREF_SAVED = 0x80
+DB_READ, DB_WRITE, DB_EXCLUSIVE = 0x80, 0x40, 0x20
+RECORD_BY_ID = '>BxIHH'       # handle, record id, offset, number of bytes (FFFFh: all)
+DELETE_ONE_RECORD = 0
+FIND_DB_ATTRIBUTES = 0x80
+PRIVATE_FILE_MODE = 0o600
+NO_CLIENT = 'start MultiMail on the Palm once, then try again'
+
+
+class AppPref(NamedTuple):
+    version: int
+    size: int                 # on the Palm; data can be shorter
+    data: bytes
+
+
+class DbInfo(NamedTuple):
+    attributes: int
+    version: int
+
+
+class KeyRecord(NamedTuple):
+    attributes: int
+    category: int
+    data: bytes
+
+
+class Business(NamedTuple):
+    """The account as it is on the Palm"""
+    man: int
+    version: int              # of the message database; the preferences and the key database get the same
+    name: str
+    address: str              # the user's own
+    mailbox: str              # the hidden mailbox at the server
+    key_db: object            # DbInfo, or None when there is no key database
+    records: list             # KeyRecord, the oldest first
+
+
+def app_pref_get(hs, pref, size=PREF_ALL_BYTES):
+    """The saved preference of MultiMail with its first size bytes, or None if it is not there"""
+    request = struct.pack('>IHHBx', fourcc(MAIL_CREATOR), pref, size, PREF_SAVED)
+    try:
+        answer = hs.dlp(DLP_READ_APP_PREF, [request])[0]
+    except DLPError as error:
+        if error.code == DLP_ERR_NOT_FOUND:
+            return None
+        raise
+    version, actual, returned = struct.unpack_from('>HHH', answer)
+    return AppPref(version, actual, answer[6:6 + returned])
+
+
+def app_pref_set(hs, pref, version, data):
+    """Write a saved preference of MultiMail and read it back; no bytes: the Palm removes it"""
+    hs.dlp(DLP_WRITE_APP_PREF, [struct.pack('>IHHHBx', fourcc(MAIL_CREATOR), pref, version, len(data),
+                                            PREF_SAVED) + data])
+    written = app_pref_get(hs, pref)
+    if (written.data if written else b'') != data:
+        raise ProtocolError('the preference %02Xh does not read back as written' % pref)
+
+
+def pref_text(hs, pref):
+    found = app_pref_get(hs, pref)
+    return found.data.split(b'\0')[0].decode('latin-1') if found else ''
+
+
+def db_name(name):
+    return name.encode('latin-1') + b'\0'
+
+
+def db_info(hs, name):
+    """The attributes and version of a database, or None if it is not there"""
+    try:
+        answer = hs.dlp(DLP_FIND_DB, [bytes([FIND_DB_ATTRIBUTES, 0]) + db_name(name)])[0]
+    except DLPError as error:
+        if error.code == DLP_ERR_NOT_FOUND:
+            return None
+        raise
+    return DbInfo(struct.unpack_from('>H', answer, 12)[0], struct.unpack_from('>H', answer, 22)[0])
+
+
+def db_open(hs, name, mode):
+    return hs.dlp(DLP_OPEN_DB, [bytes([0, mode]) + db_name(name)])[0][0]
+
+
+def db_create(hs, name, kind, info):
+    return hs.dlp(DLP_CREATE_DB, [struct.pack('>IIBxHH', fourcc(MAIL_CREATOR), fourcc(kind), 0, *info)
+                                  + db_name(name)])[0][0]
+
+
+def record_ids(hs, handle):
+    count = struct.unpack('>H', hs.dlp(DLP_READ_OPEN_DB_INFO, [bytes([handle])])[0])[0]
+    if not count:
+        return []
+    answer = hs.dlp(DLP_READ_RECORD_IDS, [struct.pack('>BBHH', handle, 0, 0, count)])[0]
+    return list(struct.unpack_from('>%dI' % struct.unpack_from('>H', answer)[0], answer, 2))
+
+
+def record_read(hs, handle, record_id):
+    answer = hs.dlp(DLP_READ_RECORD, [struct.pack(RECORD_BY_ID, handle, record_id, 0, 0xFFFF)])[0]
+    return KeyRecord(answer[8], answer[9], answer[10:])
+
+
+def record_add(hs, handle, record):
+    """Write a record at the end of the open database"""
+    hs.dlp(DLP_WRITE_RECORD, [struct.pack('>BBIBB', handle, 0x80, 0, record.attributes, record.category)
+                              + record.data])
+
+
+def key_records(hs):
+    handle = db_open(hs, KEY_DB, DB_READ)
+    records = [record_read(hs, handle, record_id) for record_id in record_ids(hs, handle)]
+    hs.dlp(DLP_CLOSE_DB, [bytes([handle])])
+    return records
+
+
+def check_mail_client(hs):
+    """The version of MultiMail's message database, once the Palm is one whose Business account can be set"""
+    for name in OTHER_EDITION_DBS:
+        if db_info(hs, name):
+            raise ProtocolError('"%s" is on the Palm: another edition of MultiMail' % name)
+    messages, account = db_info(hs, MESSAGES_DB), app_pref_get(hs, PREF_ACCOUNT)
+    if not messages or not account:
+        raise ProtocolError(NO_CLIENT)
+    if messages.version not in MAIL_VERSIONS:
+        raise ProtocolError('"%s" has the unknown version %04Xh' % (MESSAGES_DB, messages.version))
+    if account.data[:2] != struct.pack('>H', ACCOUNT_TYPE_BUSINESS):
+        raise ProtocolError('account 1 of MultiMail is not the Business account')
+    return messages.version
+
+
+def is_hidden(name):
+    return not name or name.startswith(HIDDEN_PREFIX)
+
+
+def read_business(hs):
+    identity = nvpref_get(hs, 'rdio', 3, RADIO_IDENTITY_BYTES) if is_i705(hs) else None
+    if not identity or len(identity) != RADIO_IDENTITY_BYTES:
+        raise ProtocolError('only an activated Palm i705 has a Business mail account')
+    man = radio_identity(identity).man
+    if man < MAN_ACTIVATED_MIN:
+        raise ProtocolError('activate the Palm first')
+    version, key_db = check_mail_client(hs), db_info(hs, KEY_DB)
+    return Business(man, version, pref_text(hs, PREF_NAME), pref_text(hs, PREF_OWN_ADDRESS),
+                    pref_text(hs, PREF_MAILBOX), key_db, key_records(hs) if key_db else [])
+
+
+def palm_key(cipher, records):
+    """The key that the Palm uses, or None when it has none or a damaged one"""
+    try:
+        return cipher.record_key(records[-1].data) if records else None
+    except ValueError:
+        return None
+
+
+def key_file_name(args, man):
+    return args.key_file or 'business-key-%06X.json' % man
+
+
+def key_file_read(name):
+    """The content of a key file, {} if there is none"""
+    try:
+        with open(name) as file:
+            content = json.load(file)
+        base64.b64decode(content['key'], validate=True)
+        return content
+    except FileNotFoundError:
+        return {}
+    except (ValueError, KeyError, TypeError):
+        raise ProtocolError('%s is not a key file' % name) from None
+
+
+def private_file_replace(name, content):
+    """Write a JSON file that only its owner can read; a file of this name is replaced in one step"""
+    number, temporary = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(name)))   # mode 0600
+    with open(number, 'w') as file:
+        json.dump(content, file, indent=1)
+    os.replace(temporary, name)
+
+
+def key_file_write(name, old, account, key):
+    """Bring the key file to the state of the Palm"""
+    text = base64.b64encode(key).decode('ascii')
+    content = {'man': '%06X' % account.man, 'key': text, 'mailbox': account.mailbox,
+               'address': account.address, 'name': account.name,
+               'created': old['created'] if old.get('key') == text and 'created' in old else int(time.time())}
+    if content != old:
+        private_file_replace(name, content)
+    print('key file:', name)
+
+
+def save_business(hs, account, key_file, old_key_file):
+    """What the business commands overwrite, into a new file for the command restore"""
+    prefs = {}
+    for pref in (PREF_NAME, PREF_OWN_ADDRESS):
+        found = app_pref_get(hs, pref)
+        prefs['%02X' % pref] = {'version': found.version, 'data': found.data.hex()} if found else None
+    records = [[record.attributes, record.category, record.data.hex()] for record in account.records]
+    saved = {'preferences': prefs,
+             'key database': {**account.key_db._asdict(), 'records': records} if account.key_db else None,
+             'key file': {'name': os.path.abspath(key_file), 'content': old_key_file}}
+    name = 'business-saved-%06X-%s.json' % (account.man, time.strftime('%Y%m%d-%H%M%S'))
+    with open(os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, PRIVATE_FILE_MODE), 'w') as file:
+        json.dump({'serial': serial_number(hs), 'business': saved}, file, indent=1)
+    print('the account so far is saved in %s (with its keys: keep it private)' % name)
+
+
+def add_key(hs, account, record):
+    """Add a key record at the end of the key database and read it back"""
+    if account.key_db:
+        handle = db_open(hs, KEY_DB, DB_READ | DB_WRITE | DB_EXCLUSIVE)
+        for old in record_ids(hs, handle)[:-KEY_RECORDS_KEPT]:
+            hs.dlp(DLP_DELETE_RECORD, [struct.pack('>BBI', handle, DELETE_ONE_RECORD, old)])
+    else:
+        handle = db_create(hs, KEY_DB, KEY_DB_TYPE, DbInfo(0, account.version))
+    record_add(hs, handle, KeyRecord(0, 0, record))
+    written = record_read(hs, handle, record_ids(hs, handle)[-1])
+    if written.data != record:
+        raise ProtocolError('the key does not read back as written')
+    hs.dlp(DLP_CLOSE_DB, [bytes([handle])])
+
+
+def key_text(key, key_file):
+    """What the key on the Palm and the key file are to each other"""
+    if not key_file:
+        return 'there is no key file'
+    same = key and base64.b64encode(key).decode('ascii') == key_file['key']
+    return 'the same as in the key file' if same else 'NOT the one in the key file'
+
+
+def show_login(hs, account):
+    """What the account needs to fetch mail at the server; the password only as set or not"""
+    print('  hidden mailbox:', account.mailbox or 'none')
+    print('  user name:', pref_text(hs, PREF_USER) or 'none')
+    password = app_pref_get(hs, PREF_PASSWORD, 0)
+    print('  password:', 'set' if password and password.size > 1 else 'none')
+    print('  gateway:', pref_text(hs, PREF_GATEWAY) or 'none')
+
+
+def business_show(hs, args):
+    account = read_business(hs)
+    print('Business account: "%s", %s' % (account.name, 'hidden' if is_hidden(account.name) else 'visible'))
+    print('  own address:', account.address or 'none')
+    show_login(hs, account)
+    print('  MultiMail database version: %04Xh' % account.version)
+    key, name = palm_key(args.cipher, account.records), key_file_name(args, account.man)
+    print('  key records: %d%s' % (len(account.records),
+                                   ', the last one is damaged' if account.records and not key else ''))
+    if key:
+        print('  key: %s (%s)' % (key_text(key, key_file_read(name)), name))
+
+
+def business_write(hs, args, account, new_key):
+    """Set the name, the address and, if there is one, the new key; then the key file"""
+    name = key_file_name(args, account.man)
+    old_file, key = key_file_read(name), new_key or palm_key(args.cipher, account.records)
+    if not os.access(os.path.dirname(os.path.abspath(name)), os.W_OK):
+        raise ProtocolError('%s cannot be written' % name)
+    wanted = account._replace(name=ACCOUNT_NAME if is_hidden(account.name) else account.name,
+                              address=args.address or account.address)
+    if new_key or wanted != account:
+        save_business(hs, account, name, old_file)
+    for pref, old, new in ((PREF_NAME, account.name, wanted.name),
+                           (PREF_OWN_ADDRESS, account.address, wanted.address)):
+        if old != new:
+            app_pref_set(hs, pref, account.version, new.encode('ascii') + b'\0')
+    if new_key:
+        add_key(hs, account, args.cipher.key_record(new_key))
+        print('a new key is on the Palm')
+    key_file_write(name, old_file, wanted, key)
+
+
+def business_set(hs, args):
+    account = read_business(hs)
+    key, name = palm_key(args.cipher, account.records), key_file_name(args, account.man)
+    old_file = key_file_read(name)
+    if key and old_file and base64.b64decode(old_file['key']) != key:
+        raise ProtocolError('the key on the Palm is not the one in %s: nothing is changed. "business '
+                            'new-key" makes a new key for both; to use the key of the Palm, move the file '
+                            'away and run "business set" again' % name)
+    if account.records and not key:
+        print('the last key record on the Palm is damaged: a new key is made')
+    show_login(hs, account)
+    business_write(hs, args, account, None if key else args.cipher.new_key())
+    print('the Business account is set%s' % (', the key stays' if key else ''))
+    if not account.mailbox:
+        print('it has no hidden mailbox address yet: the server gives it at the activation')
+    if not (args.address or account.address):
+        print('it has no own address yet: business set ADDRESS')
+
+
+def business_new_key(hs, args):
+    account = read_business(hs)
+    if is_hidden(account.name):
+        raise ProtocolError('the account is not set up: use "business set"')
+    print('new key: the Palm can no longer read mail that was encrypted with the old one')
+    business_write(hs, args, account, args.cipher.new_key())
+
+
+def business_remove(hs, args):
+    account = read_business(hs)
+    name, hidden = key_file_name(args, account.man), HIDDEN_PREFIX + ACCOUNT_NAME
+    if not account.key_db and account.name == hidden:
+        print('the Business account is not set up')
+        return
+    save_business(hs, account, name, key_file_read(name))
+    if account.key_db:
+        hs.dlp(DLP_DELETE_DB, [bytes([0, 0]) + db_name(KEY_DB)])
+    if account.name != hidden:
+        app_pref_set(hs, PREF_NAME, account.version, db_name(hidden))
+    print('the Business account is hidden again and has no key; the key file, if any, stays')
+
+
+def restore_key_db(hs, saved):
+    """The key database as it was saved (None: there was none)"""
+    if db_info(hs, KEY_DB):
+        hs.dlp(DLP_DELETE_DB, [bytes([0, 0]) + db_name(KEY_DB)])
+    if saved:
+        handle = db_create(hs, KEY_DB, KEY_DB_TYPE, DbInfo(saved['attributes'], saved['version']))
+        for attributes, category, data in saved['records']:
+            record_add(hs, handle, KeyRecord(attributes, category, bytes.fromhex(data)))
+        hs.dlp(DLP_CLOSE_DB, [bytes([handle])])
+
+
+def restore_business(hs, saved):
+    version = check_mail_client(hs)
+    restore_key_db(hs, saved['key database'])
+    for pref, old in saved['preferences'].items():
+        if old:
+            app_pref_set(hs, int(pref, 16), old['version'], bytes.fromhex(old['data']))
+        else:
+            app_pref_set(hs, int(pref, 16), version, b'')
+    print('the Business account is as it was')
+    name, content = saved['key file']['name'], saved['key file']['content']
+    if content:
+        private_file_replace(name, content)
+        print('key file:', name)
+    elif os.path.exists(name):
+        print('%s was not there before: it holds a key that the Palm no longer has' % name)
+
+
+BUSINESS_COMMANDS = {'show': business_show, 'set': business_set, 'new-key': business_new_key,
+                     'remove': business_remove}
+
+
+def command_business(hs, args):
+    BUSINESS_COMMANDS[args.args[0]](hs, args)
+
+
 COMMANDS = {'info': command_info, 'read': lambda hs, _args: show_identity(hs),
             'read-key': lambda hs, _args: show_key(hs), 'set-key': command_set_key,
             'del-key': command_del_key, 'activate': command_activate, 'deactivate': command_deactivate,
             'restore': command_restore, 'del-download': command_del_download,
             'battery': lambda hs, _args: show_battery(hs), 'clock': lambda hs, _args: show_clock(hs),
-            'set-clock': command_set_clock}
+            'set-clock': command_set_clock, 'business': command_business}
 
 
 def time_argument(text):
@@ -1168,11 +1566,41 @@ def set_clock_arguments(ap, args):
         ap.error('as: set-clock "2026-12-31 16:20" Europe/Kyiv, or: set-clock now GMT+02:00')
 
 
+def man_argument(ap, args):
+    if not 1 <= len(args) <= ACTIVATE_ARGS_MAX:
+        ap.error('activate MAN [USER or ADDRESS]')
+    man = int(args[0], 0)
+    if not MAN_ACTIVATED_MIN <= man <= MAN_MAX:
+        ap.error('MAN must be 0x30..0xFFFFFF')
+    return man
+
+
+def business_arguments(ap, a):
+    action, rest = (a.args[0], a.args[1:]) if a.args else ('', [])
+    if action not in BUSINESS_COMMANDS or len(rest) > (action == 'set'):
+        ap.error('business show | set [ADDRESS] | new-key | remove --yes')
+    a.address = rest[0] if rest else ''
+    if a.address and not (a.address.isascii() and a.address.isprintable() and ' ' not in a.address
+                          and '@' in a.address and len(a.address) < ADDRESS_BYTES):
+        ap.error('business set ADDRESS: an e-mail address')
+    if action == 'remove' and not a.yes:
+        ap.error('business remove deletes the key on the Palm, which then cannot read mail encrypted with '
+                 'it: confirm with --yes')
+    use_elaine_modules()
+    try:
+        import mailcipher
+    except ImportError as error:
+        ap.error('business needs the Python package pycryptodome (%s)' % error)
+    a.cipher = mailcipher
+
+
 def parse_arguments():
     ap = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     ap.add_argument('-p', '--port', default='/dev/ttyUSB0', help='serial port, or "usb"')
     ap.add_argument('-b', '--baud', type=int, default=57600, choices=sorted(BAUDS))
     ap.add_argument('-d', '--debug', action='store_true', help='print every packet')
+    ap.add_argument('--key-file', help='business: the key file (default: business-key-<MAN>.json here)')
+    ap.add_argument('--yes', action='store_true', help='business remove: really do it')
     ap.add_argument('command', choices=list(COMMANDS))
     ap.add_argument('args', nargs='*')
     a = ap.parse_args()
@@ -1184,17 +1612,15 @@ def parse_arguments():
             ap.error('the key must be the 54-byte Key2 record (palmsec.py pub prints it)')
     if a.command == 'set-clock':
         a.when, a.zone = set_clock_arguments(ap, a.args)
+    if a.command == 'business':
+        business_arguments(ap, a)
     if a.command == 'restore':
         if len(a.args) != 1:
             ap.error('restore FILE')
         with open(a.args[0]) as file:
             a.saved = json.load(file)
     if a.command == 'activate':
-        if not 1 <= len(a.args) <= ACTIVATE_ARGS_MAX:
-            ap.error('activate MAN [USER or ADDRESS]')
-        a.man = int(a.args[0], 0)
-        if not MAN_ACTIVATED_MIN <= a.man <= MAN_MAX:
-            ap.error('MAN must be 0x30..0xFFFFFF')
+        a.man = man_argument(ap, a.args)
     return a
 
 
