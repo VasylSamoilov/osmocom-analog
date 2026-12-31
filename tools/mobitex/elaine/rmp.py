@@ -10,6 +10,7 @@ from bitstream import BitReader, BitWriter
 
 DATAGRAM_MAX = 512            # bytes per datagram, the header included
 PARTS_TIMEOUT_S = 60.0        # parts of a request still incomplete after this are dropped
+PARTS_MAX = 128               # datagrams of one request, about 60 KB
 
 log = logging.getLogger('elaine')
 
@@ -66,6 +67,10 @@ class Reassembly:
         reader = BitReader(datagram)
         last, seq = reader.bit(), reader.uintv()
         payload = reader.rest()
+        if seq >= PARTS_MAX:
+            log.info('  RMP: datagram seq %d from MAN=%06X port %d dropped, a request has at most %d',
+                     seq, man, palm_port, PARTS_MAX)
+            return None
         now = time.time()
         self._drop_stale(now)
         key = (man, palm_port)
