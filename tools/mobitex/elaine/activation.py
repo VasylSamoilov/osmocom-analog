@@ -444,7 +444,7 @@ DOWNLOAD_CHUNK = 4096         # a response of exactly this many bytes makes Acti
 DOWNLOAD_OFFSET_MASK = 0xFFFF # the offset is a signed 16-bit count on the Palm
 DOWNLOAD_NAME = 'Activation Download'
 DOWNLOAD_LAUNCH = 0x8007
-DOWNLOAD_CODE_BYTES = 150     # the application's code, before its text and the mail settings
+DOWNLOAD_CODE_BYTES = 178     # the application's code, before its text and the databases
 PRC_ATTRIBUTES = 0x0001       # dmHdrAttrResDB
 PRC_VERSION = 1
 PRC_DATE = 0xB0000000         # seconds since 1904, any date
@@ -453,18 +453,28 @@ PRC_ENTRY = '>4sHI'
 PRC_ENTRY_BYTES = 10
 PRC_GAP = 2                   # the two bytes after the resource list
 
+# After the application has returned 0, Activate launches the Wireless panel with code 0x8007: the panel takes
+# its settings from the database WirelessPanelSetup, if there is one, and switches the radio accordingly.
+WIRELESS_NAME = b'WirelessPanelSetup'
+WIRELESS_TYPE, WIRELESS_CREATOR = b'WLSP', b'wlsp'
+WIRELESS_ATTRIBUTES = 0x0008  # dmHdrAttrBackup, as the panel itself sets it
+WIRELESS_RECORD = '>HHBBBB84x'    # version, mode, start hour and minute, end hour and minute of "Scheduled"
+WIRELESS_ALWAYS_ON = 1        # mode: 0 Always Off, 1 Always On, 2 Scheduled
 
-def _download_code(user_id, email, mail_settings):
+
+def _download_code(user_id, email, databases):
     """68000 code of the downloaded application, entered with no arguments: it takes its launch code
     and parameter block from SysAppStartup, and SysAppExit closes its database. On DOWNLOAD_LAUNCH it
     copies the text after the code (NUL included) to the buffer the parameter block points to at +8 and
-    installs mail_settings, a database image, in place of a database of that name. It returns 0."""
+    installs each of databases, a list of database images, in place of a database of that name. It returns 0
+    also when a database could not be installed."""
     text = ('%s\n%s\n' % (user_id, email)).encode('latin-1') + b'\0'
-    text += bytes(len(text) % 2)          # the image has to start at an even address
-    image = DOWNLOAD_CODE_BYTES + len(text)
-    # the image is copied to a memory chunk of its own: its last record is as long as the chunk's end allows
-    # pc-relative offsets count from the instruction's second word, at 56 and 102 in the two uses of image
-    size = len(mail_settings)
+    text += bytes(len(text) % 2)          # what follows has to start at an even address
+    # after the text, for each database: its length (2 bytes), its image, a zero byte if the length is odd;
+    # a length of 0 ends the list
+    images = b''.join(struct.pack('>H', len(image)) + image + bytes(len(image) % 2) for image in databases)
+    # an image is copied to a memory chunk of its own: its last record is as long as the chunk's end allows
+    # a pc-relative offset counts from the instruction's second word, at 60 where the list is used
     return bytes.fromhex(
         '4E56FFF4'                        # link   a6, #-12
         + '486EFFF4'                      # pea    -12(a6): the globals
@@ -473,16 +483,20 @@ def _download_code(user_id, email, mail_settings):
         + '4E4FA08F'                      # trap   #15, SysAppStartup
         + '4FEF000C'                      # lea    12(a7), a7
         + '4A40'                          # tst.w  d0
-        + '6676'                          # bne.b  the end: it could not start
+        + '66000092'                      # bne.w  the end: it could not start
         + '206EFFFC'                      # movea.l -4(a6), a0
         + '0C50%04X' % DOWNLOAD_LAUNCH    # cmpi.w #launch, (a0): the launch code
-        + '6656'                          # bne.b  the exit
+        + '6670'                          # bne.b  the exit
         + '20680002'                      # movea.l 2(a0), a0: the parameter block
         + '22680008'                      # movea.l 8(a0), a1: the buffer
-        + '41FA0066'                      # lea    text(pc), a0
+        + '41FA0080'                      # lea    text(pc), a0
         + '12D8'                          # move.b (a0)+, (a1)+
         + '66FC'                          # bne.b  back, up to the NUL
-        + '487A%04X' % (image - 56)       # pea    image(pc): it starts with the database's name
+        + '2F0A'                          # move.l a2, -(a7)
+        + '45FA%04X' % (DOWNLOAD_CODE_BYTES + len(text) - 60)  # lea list(pc), a2
+        + '4A5A'                          # tst.w  (a2)+: the next database, a2 at its image
+        + '6754'                          # beq.b  the end of the list
+        + '2F0A'                          # move.l a2, -(a7): the image starts with the database's name
         + '4267'                          # clr.w  -(a7): card 0
         + '4E4FA045'                      # trap   #15, DmFindDatabase
         + '5C8F'                          # addq.l #6, a7
@@ -492,20 +506,28 @@ def _download_code(user_id, email, mail_settings):
         + '4267'                          # clr.w  -(a7)
         + '4E4FA042'                      # trap   #15, DmDeleteDatabase
         + '5C8F'                          # addq.l #6, a7
-        + '4878%04X' % size               # pea    size
+        + '3F2AFFFE'                      # move.w -2(a2), -(a7): the length, low word
+        + '4267'                          # clr.w  -(a7): high word
         + '4E4FA013'                      # trap   #15, MemPtrNew
         + '588F'                          # addq.l #4, a7
         + '2008'                          # move.l a0, d0
-        + '671E'                          # beq.b  the exit: no memory
+        + '671E'                          # beq.b  over the installation: no memory
         + '2F08'                          # move.l a0, -(a7): the chunk, for the last two calls
-        + '4878%04X' % size               # pea    size
-        + '487A%04X' % (image - 102)      # pea    image(pc)
+        + '3F2AFFFE'                      # move.w -2(a2), -(a7): the length, low word
+        + '4267'                          # clr.w  -(a7): high word
+        + '2F0A'                          # move.l a2, -(a7)
         + '2F08'                          # move.l a0, -(a7)
         + '4E4FA026'                      # trap   #15, MemMove
         + '4FEF000C'                      # lea    12(a7), a7
         + '4E4FA07F'                      # trap   #15, DmCreateDatabaseFromImage
         + '4E4FA012'                      # trap   #15, MemChunkFree
         + '588F'                          # addq.l #4, a7
+        + '302AFFFE'                      # move.w -2(a2), d0
+        + '5240'                          # addq.w #1, d0
+        + '0240FFFE'                      # andi.w #-2, d0: the length, rounded up to an even number
+        + 'D4C0'                          # adda.w d0, a2
+        + '60A8'                          # bra.b  to the next database
+        + '245F'                          # movea.l (a7)+, a2: the end of the list
         + '2F2EFFF4'                      # move.l -12(a6), -(a7): the exit
         + '2F2EFFF8'                      # move.l -8(a6), -(a7)
         + '2F2EFFFC'                      # move.l -4(a6), -(a7)
@@ -513,7 +535,7 @@ def _download_code(user_id, email, mail_settings):
         + '4FEF000C'                      # lea    12(a7), a7
         + '7000'                          # moveq  #0, d0
         + '4E5E'                          # unlk   a6: the end
-        + '4E75') + text + mail_settings  # rts
+        + '4E75') + text + images + bytes(2)  # rts
 
 
 def _prc(name, db_type, creator, resources):
@@ -528,17 +550,26 @@ def _prc(name, db_type, creator, resources):
     return head + entries + bytes(PRC_GAP) + data
 
 
+def wireless_settings():
+    """The settings of the Wireless panel, as a database image: Always On, with the panel's default times"""
+    import mailsetup
+    record = struct.pack(WIRELESS_RECORD, 1, WIRELESS_ALWAYS_ON, 8, 0, 20, 0)
+    return mailsetup.palm_database(WIRELESS_NAME, WIRELESS_ATTRIBUTES, 0, WIRELESS_TYPE, WIRELESS_CREATOR,
+                                   [record])
+
+
 def download_application(man, user, domain):
     """The application (a PRC file image) a Palm i705 with this MAN downloads and runs"""
     import mailsetup
-    code = _download_code(man, '%s@%s' % (user, domain), mailsetup.database(user, domain))
+    databases = [mailsetup.database(user, domain), wireless_settings()]
+    code = _download_code(man, '%s@%s' % (user, domain), databases)
     return _prc(DOWNLOAD_NAME, b'appl', b'gafu', [(b'code', 1, code)])
 
 
 def download(man, url, spool, domain):
     """The part of the i705 download that url asks for (its offset), or None when MAN man has no
     account here. The user id is the MAN in decimal, the address <user name>@domain; the mail settings
-    (mailsetup.py) come with it."""
+    (mailsetup.py) and the setting Always On of the radio come with it."""
     import lz77
     import mmgateway
     account = next((a for a in load_accounts(spool).values() if a['man'] == man), None)

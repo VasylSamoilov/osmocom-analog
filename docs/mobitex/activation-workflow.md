@@ -82,9 +82,10 @@ On a real i705 `read`, `set-key`, `deactivate`, `clock` and `set-clock` work
 with a wrong date. On a real i705 with its clock in December 1999 the Clock alarm did not ring, and pushed mail, which
 MMNotify fetches from a 40 s alarm, was fetched minutes late or only after a program that sets an alarm was opened.
 With the date and time set, three mails in a row were fetched 43 or 44 s after the notice, the last one after
-`set-clock` (2026-12-31). Why the alarms fail before that is not known.
+`set-clock` (2026-12-31). Why the alarms failed before is not known: on the emulated i705 they run in 1999 too.
 
-A HotSync has to end properly: the Palm turns its alarm notifications off when it starts and on again when it ends.
+The Palm turns its alarm notifications off when a HotSync starts and on again when it ends or the Palm has given up
+the link.
 The tool ends it also after an error and after Ctrl-C (it finishes the request it is at), and says so when the Palm did
 not confirm the end: then cancel the HotSync on the Palm.
 
@@ -258,6 +259,14 @@ button Run MultiMail; MultiMail takes the settings over when it starts. Tested o
 after the activation with no settings entered. `DmCreateDatabaseFromImage` gets a memory chunk of its own: called with
 an address inside the application's code it ended in a Fatal Exception. The settings are in RAM: after a loss of power
 fetch them again from `http://setup.mobitex/`.
+
+**Radio Always On.** The application also creates the database `WirelessPanelSetup` with the mode Always On (type
+`WLSP`, creator `wlsp`, one record of 0x5C bytes: version 1, mode 1, 8:00 to 20:00 for "Scheduled", then zeros).
+It does not switch the radio itself: after it has returned 0 and the user id is stored, the ROM's activation program
+launches the Wireless panel with code 0x8007, and the panel copies the record into its own database `WirelessPanel`
+and switches the radio on. The user sets nothing; a mode chosen before the activation is replaced. If the database
+cannot be created, the activation still succeeds and the radio keeps its old mode. The setting is in RAM: after a
+loss of power choose Always On in Preferences, Wireless. Tested on the emulated i705, not yet on a real one.
 
 **New mail notices** (push) need a unit that has these settings: `web-clipping-and-mail.md`, "Palm i705: new mail
 notices".

@@ -658,7 +658,7 @@ class HotSync:
         return (a0 if reply == 'ptr' else d0), rpc_buffers(answer, params)
 
     def end(self, reason=END_NORMAL):
-        """Ends the session. The Palm keeps its alarm notifications off until a session has ended."""
+        """Ends the session. The Palm turns its alarm notifications on again when a session has ended."""
         if not self.port:
             return
         try:

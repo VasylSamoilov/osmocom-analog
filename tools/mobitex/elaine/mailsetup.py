@@ -22,19 +22,25 @@ DATE = 3092515200                           # creation and modification: 2001-12
 RECORD_DIRTY = 0x40
 
 
+def palm_database(name, attributes, version, db_type, creator, records):
+    """The image of a Palm record database"""
+    head = struct.pack(HEADER, name, attributes, version, DATE, DATE, 0, 0, 0, 0, db_type, creator, 0, 0,
+                       len(records))
+    index, body = b'', b''
+    start = len(head) + 8 * len(records) + 2    # 8 bytes of index per record, then 2 bytes of padding
+    for number, record in enumerate(records, 1):
+        index += struct.pack('>IB3s', start + len(body), RECORD_DIRTY, number.to_bytes(3, 'big'))
+        body += record
+    return head + index + b'\0\0' + body
+
+
 def database(user, domain):
     """The Palm database file with the e-mail address and the user name, in the form Palm's own setup
     program writes them; the other settings are empty. Without a user name the Palm does not fetch the mail
     of a new mail notice."""
     texts = ['%s@%s' % (user, domain), '%s//%s' % (user, domain)]
     records = [text.encode('latin-1') + b'\0' for text in texts] + [b'\0'] * (RECORDS - len(texts))
-    head = struct.pack(HEADER, NAME, 0, VERSION, DATE, DATE, 0, 0, 0, 0, TYPE, CREATOR, 0, 0, RECORDS)
-    index, body = b'', b''
-    start = len(head) + 8 * RECORDS + 2     # 8 bytes of index per record, then 2 bytes of padding
-    for number, record in enumerate(records, 1):
-        index += struct.pack('>IB3s', start + len(body), RECORD_DIRTY, number.to_bytes(3, 'big'))
-        body += record
-    return head + index + b'\0\0' + body
+    return palm_database(NAME, 0, VERSION, TYPE, CREATOR, records)
 
 
 def answer(man, conversion):
