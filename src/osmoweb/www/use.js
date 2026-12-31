@@ -24,6 +24,9 @@ function rtmsPaging(area, phones) {
 	return (phones === '7' ? 196 : 192) + digit;
 }
 
+/* A task that listens does not read the config file: a line "tx" in it would turn the transmitter on, and -R does not turn it off. */
+const LISTEN = ['--no-config', '-R'];
+
 /* Options of all telephone networks. With -t 0 a call shows when the phone rings and when it answers; with the
  * default of the programs it counts as answered at once, because the network plays the ringing tone itself. */
 const TELEPHONE = ['--headless', '-t', '0'];
@@ -36,7 +39,7 @@ const TASKS = [
 	{
 		id: 'fm-listen', group: 'Listen', label: 'FM broadcast radio with RDS', program: 'osmoradio', page: 'radio', needs: ['rx'],
 		fields: [['freq', 'Frequency (MHz)', '', 'narrow'], ['stereo', 'Stereo', true, 'check'], ['rds', 'RDS', true, 'check']],
-		args: f => ['-R', '-f', hzOf(f.freq), '-M', 'fm'].concat(f.stereo ? ['-S'] : [], f.rds ? ['--rds'] : []),
+		args: f => LISTEN.concat(['-f', hzOf(f.freq), '-M', 'fm'], f.stereo ? ['-S'] : [], f.rds ? ['--rds'] : []),
 		ready: f => Number(f.freq) > 0, missing: 'Give a frequency.',
 	},
 	{
@@ -53,7 +56,7 @@ const TASKS = [
 		id: 'pager-listen', group: 'Listen', label: 'Pager messages on air', page: 'pager', needs: ['rx'],
 		fields: [['system', 'System', 'pocsag', ['pocsag', 'flexpager', 'golay', 'ermes']], ['channels', 'Channels (MHz or numbers, blanks between)', '', '']],
 		program: f => f.system,
-		args: f => ['-R', '--headless'].concat(channelArgs(f)),
+		args: f => LISTEN.concat(['--headless'], channelArgs(f)),
 		ready: f => words(f.channels).length > 0, missing: 'Give a channel.',
 	},
 	{
