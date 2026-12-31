@@ -68,6 +68,7 @@ LINK_HTTPS = 0x010
 LINK_HREF = 0x020
 LINK_LOCAL = 0x040            # a fragment of this page
 LINK_LOCAL_REF = 0x100        # handled on the device (PQA page, file:, mailto:, palm:): no over-the-air mark
+LINK_BINARY = 0x200           # a file: Palm OS 3.5 asks for it unconverted (ctpConvNone) and stores it
 LINK_FLAG_BITS = 10
 LOCAL_SCHEMES = ('file:', 'mailto:', 'palm:', 'palmcall:')
 
@@ -272,9 +273,11 @@ class CML:
         self.tag('history')
         self.textz(text)
 
-    def link(self, href=None, page=None, fragment=None, title=None, button=False):
-        """Pushes. button: drawn as a rounded button instead of underlined text"""
-        flags = (LINK_BUTTON if button else 0) | (LINK_TITLE if title else 0)
+    def link(self, href=None, page=None, fragment=None, title=None, button=False,  # noqa: PLR0913
+             binary=False):
+        """Pushes. button: drawn as a rounded button instead of underlined text. binary: the target is a
+        file to store, not a page"""
+        flags = (LINK_BUTTON if button else 0) | (LINK_TITLE if title else 0) | (LINK_BINARY if binary else 0)
         if page is not None:
             flags |= LINK_LOCAL_REF | LINK_PAGE | (LINK_FRAGMENT if fragment else 0)
         elif href is not None:
@@ -1328,7 +1331,10 @@ class _HTML(html.parser.HTMLParser):
             if href.startswith('#'):
                 self.ops('link', None, None, href[1:], title, 'button' in a)
             else:
-                self.ops('link', self._url(href), None, None, title, 'button' in a)
+                # Only our own pages (they have a folder) mark files. The href is one of http://test.mobitex/files/:
+                # those go whole, a file under pages/ is cut to the 1 KB that Web Clipping names as its limit.
+                binary = [True] if 'download' in a and self.base_dir else []
+                self.ops('link', self._url(href), None, None, title, 'button' in a, *binary)
             self.stack.append('a')
         elif a.get('name'):
             self.ops('anchor', a['name'])

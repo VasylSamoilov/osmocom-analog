@@ -18,6 +18,7 @@ BASE_HOST = socket.gethostbyname(_base)                 # only datagrams from he
 BASE_PORT = int(_base_port) if _base_port else None     # and from this port, if one is given
 SPOOL = os.environ.get('ELAINE_SPOOL', os.path.join(HERE, 'spool'))
 PAGES = os.environ.get('ELAINE_PAGES', os.path.join(HERE, 'pages'))
+FILES = os.environ.get('ELAINE_FILES', os.path.join(HERE, 'files'))    # files for the Palms (filepages.py)
 # the domain of our users; the From of mail the Palms send is <MAN>@DOMAIN (a Palm sends no From)
 DOMAIN = os.environ.get('ELAINE_DOMAIN', 'mobitex.local')
 BODY_MAX = int(os.environ.get('ELAINE_BODY_MAX', '5000'))   # a longer body goes in parts (Get More)

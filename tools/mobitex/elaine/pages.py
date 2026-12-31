@@ -192,7 +192,8 @@ TEST_INDEX = (('features', 'all features'), ('min', 'minimal page'), ('max', 'ma
               ('size/2048', '2048 bytes'), ('size/4096', '4096 bytes'), ('size/8192', '8192 bytes'),
               ('images', 'embedded images'), ('error', 'error reply'), ('form', 'forms (GET, POST)'),
               ('hr', 'horizontal rules'), ('no-such-page', 'missing page (404)'),
-              ('https://test.mobitex/secure', 'secure page (https)'), ('apps', 'sample applications'))
+              ('https://test.mobitex/secure', 'secure page (https)'), ('apps', 'sample applications'),
+              ('files', 'files for the Palm'))
 
 
 def _link(page, href, text):
@@ -521,7 +522,11 @@ def primer1_response(page, primer):
 def url_response(url, post=None, extensions=(), conversion=ctp.CONV_CML, primer=None, os41=False):
     """The response to a URL; with primer (conversion 4 only), the smaller of Primer1 LZ77 and 5-bit CML.
     os41: the request came from Palm OS 4.1, whose pictures follow ELAINE_BITMAP_V2."""
-    result = url_result(url, post)
+    import filepages
+    file_response = filepages.unasked_file(url, conversion, os41)
+    if file_response is not None:
+        return file_response
+    result = filepages.page(url, os41) or url_result(url, post)
     if isinstance(result, ErrorReply):
         return result.response
     compressions = cml.BITMAP_V2_MODES.get(settings.BITMAP_V2, ()) if os41 else ()
@@ -562,7 +567,13 @@ def native_response(url, post, conversion, http_header, max_kb, part):
     """A URL response in the content's own format, as INetLib applications ask for it: content type,
     the HTTP response header in front if asked. A response longer than the client takes ((max_kb + 1)
     KB, the header too) is cut into parts: result ctpWarnTruncated, the part the request names.
-    With LZ77 (ctpConvNoneLZ77) the bytes are in Palm's LZ77 format (lz77.py)."""
+    With LZ77 (ctpConvNoneLZ77) the bytes are in Palm's LZ77 format (lz77.py). The files of filepages.py
+    go whole, whatever size the client names."""
+    if conversion == ctp.CONV_NONE:
+        import filepages
+        file_response = filepages.file_response(url)
+        if file_response is not None:
+            return file_response
     native = native_for(url, post)
     if native is None:
         return not_found(url).response
