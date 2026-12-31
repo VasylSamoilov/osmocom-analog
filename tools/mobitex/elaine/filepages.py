@@ -5,7 +5,9 @@ Palm OS 4.1 (i705), databases: palm:PLMR.appl?http://test.mobitex/files?file=NAM
 ROM's Download application. It adds &offset=N, takes pieces of 4096 bytes and ends at a shorter piece.
 Palm OS 4.1, other files: an ordinary link; the reply names its content type.
 Palm OS 3.5 (VIIx): a link with cml.LINK_BINARY to http://test.mobitex/files/NAME. The Palm asks with
-ctpConvNone and hands the reply to the application registered for the extension.
+ctpConvNone and hands the reply to its exchange library, which refuses it with error Exg 1502: it does not
+start while the radio is on (bit 0 of commActivityFlags, 2FBh), and the Palm hands the file over before it
+closes the connection.
 Palm OS 3.2 (VII): cannot receive files. Its requests for a page are the same as those of the VIIx, but
 it ignores LINK_BINARY and asks for the file as CML, so a page answers it."""
 import logging
@@ -34,7 +36,7 @@ TYPES = {'.prc': ('program', DATABASE_TYPE), '.pdb': ('database', DATABASE_TYPE)
 DATABASE_HEADER = struct.calcsize(mailsetup.HEADER)
 DATABASE_NAME = 32            # bytes of the name, its zero byte included
 RECORD_ENTRY = '>I4x'         # offset of the record, attributes and id
-NO_FILES = 'A Palm VII cannot receive files. A Palm VIIx can, from the list of files.\n'
+NO_FILES = 'A Palm VII cannot receive files, a Palm i705 can.\n'
 
 log = logging.getLogger('elaine')
 
@@ -173,7 +175,7 @@ def _link(page, file, os41):
 def _list_page(os41):
     page = cml.CML('Files')
     if not os41:
-        page.text('A Palm VII cannot receive files, a Palm VIIx can.\n')
+        page.text('Only a Palm i705 can store files. A Palm VIIx gets them and refuses them (Exg 1502).\n')
     offered = files()
     for file in offered:
         if file.refusal:

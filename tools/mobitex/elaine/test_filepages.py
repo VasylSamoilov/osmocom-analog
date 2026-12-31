@@ -186,7 +186,7 @@ class List(Folder):
     def test_links_of_palm_os_3(self):
         page = self.listed()
         self.assertEqual(links(page), {'http://test.mobitex/files/' + name: 0x220 for name in self.contents})
-        self.assertIn(b'A Palm VII cannot receive files', page)
+        self.assertIn(b'Only a Palm i705 can store files', page)
         self.assertIn(b'memo, 200 bytes', page)
 
     def test_links_of_palm_os_4_1(self):
