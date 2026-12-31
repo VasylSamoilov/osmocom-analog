@@ -358,6 +358,17 @@ void init_bch(void);
 
 int8_t get_bit(gsc_t *gsc);
 void golay_msg_send(const char *buffer);
+/* What the checks of golay_page found out about a message */
+typedef struct golay_page_prepared {
+	enum gsc_msg_type	type;		/* after auto */
+	char			data[256];	/* the text as sent (escapes converted); for voice the path of the audio file */
+	uint8_t			codes[256];	/* alpha: the codes of the codepage */
+	int			code_count;
+} golay_page_prepared_t;
+
+/* The checks of golay_page; it queues nothing. 0, or -EINVAL with the reason in why. For voice it only tests that the
+ * file can be read: whether it is a wave file that can be played shows when it is sent. */
+int golay_page_prepare(const char *address, enum gsc_msg_type type, const char *text, golay_page_prepared_t *p, char *why, size_t len);
 /* Put a message into the queue; polarity 0.0: that of the channel. Its number, or -errno with the reason in why */
 int golay_page(const char *address, enum gsc_msg_type type, const char *text, int priority, double polarity, char *why, size_t len);
 extern const pages_ops_t golay_pages;

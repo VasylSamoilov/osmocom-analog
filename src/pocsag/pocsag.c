@@ -780,17 +780,25 @@ static int is_numeric(char c)
 	return (c >= '0' && c <= '9') || (c && strchr("RU -[]", c));
 }
 
-int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length, char *why, size_t len)
+/* A page that passed every check of pocsag_page(); message (the caller's buffer) holds the payload as it is sent */
+typedef struct pocsag_prepared {
+	pocsag_t		*pocsag;
+	uint32_t		ric;
+	enum pocsag_function	function;
+	enum pocsag_msg_type	type;
+	int			length, speed;
+	double			polarity;
+} pocsag_prepared_t;
+
+/* All checks and the encoding of a page; it queues nothing and changes nothing. message has room for text_length + 1 bytes. 0, or -errno with the reason in why */
+static int pocsag_prepare(const pocsag_page_t *page, const char *text, size_t text_length, char *message, pocsag_prepared_t *p, char *why, size_t len)
 {
 	sender_t *sender = sender_head;
 	pocsag_t *pocsag;
 	enum pocsag_msg_type type = page->type;
 	enum pocsag_function function;
-	char message[text_length + 1];
 	int length = text_length, i, rc, speed;
 	double polarity;
-	struct timeval tv;
-	pocsag_msg_t *msg;
 	uint32_t ric;
 
 	while (page->kanal && sender && strcmp(sender->kanal, page->kanal))
@@ -811,9 +819,18 @@ int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length,
 	if (type == POCSAG_MSG_TYPE_AUTO)
 		type = !length ? POCSAG_MSG_TYPE_TONE : (i == length) ? POCSAG_MSG_TYPE_NUMERIC : POCSAG_MSG_TYPE_ALPHA;
 	if (type == POCSAG_MSG_TYPE_NUMERIC && i < length) {
-		snprintf(why, len, "Invalid character in numeric message: '%c'. Valid are: 0-9 R U space - [ ]", message[i]);
+		unsigned char bad = message[i];
+		char shown[8] = { (char)bad, '\0' };
+
+		/* a code that cannot be shown (NUL ends the string) is given as <0xNN>, like the text of a message */
+		if (bad < 0x20 || bad > 0x7e)
+			snprintf(shown, sizeof(shown), "<0x%02X>", bad);
+		snprintf(why, len, "Invalid character in numeric message: '%s'. Valid are: 0-9 R U space - [ ]", shown);
 		return -EINVAL;
 	}
+	/* a tone has no payload, whatever text came with it */
+	if (type == POCSAG_MSG_TYPE_TONE)
+		length = 0;
 	if (type == POCSAG_MSG_TYPE_ALPHA && length && pocsag_encode_text(page->charset, message, &length, why, len) < 0)
 		return -EINVAL;
 
@@ -826,8 +843,28 @@ int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length,
 			 pocsag->default_speed, (pocsag->default_polarity < 0) ? "normal" : "inverted");
 		return -EINVAL;
 	}
+	p->pocsag = pocsag;
+	p->ric = ric;
+	p->function = function;
+	p->type = type;
+	p->length = length;
+	p->speed = speed;
+	p->polarity = polarity;
+	return 0;
+}
 
-	msg = pocsag_msg_create(pocsag, 0, ric, function, type, message, length, speed, polarity, page->priority);
+int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length, char *why, size_t len)
+{
+	char message[text_length + 1];
+	pocsag_prepared_t p;
+	struct timeval tv;
+	pocsag_msg_t *msg;
+	int rc;
+
+	rc = pocsag_prepare(page, text, text_length, message, &p, why, len);
+	if (rc < 0)
+		return rc;
+	msg = pocsag_msg_create(p.pocsag, 0, p.ric, p.function, p.type, message, p.length, p.speed, p.polarity, page->priority);
 	pages_text(&msg->page, text, text_length);
 	msg->retransmit_max = page->repeat;
 	msg->retransmit_interval = page->interval;
@@ -835,8 +872,8 @@ int pocsag_page(const pocsag_page_t *page, const char *text, size_t text_length,
 	osmo_gettimeofday(&tv, NULL);
 	msg->next_send_time = (double)tv.tv_sec + tv.tv_usec / 1e6 + page->delay;
 	LOGP(DPOCSAG, LOGL_INFO, "Message %d queued: RIC=%d type=%s function=%s charset=%s-%s-%s len=%d repeat=%d delay=%.1f interval=%.1f\n",
-	     msg->page.id, ric, pocsag_msg_type_name(type), pocsag_function_name[function],
-	     page->charset->vendor, page->charset->model, page->charset->charset, length, page->repeat, page->delay, page->interval);
+	     msg->page.id, p.ric, pocsag_msg_type_name(p.type), pocsag_function_name[p.function],
+	     page->charset->vendor, page->charset->model, page->charset->charset, p.length, page->repeat, page->delay, page->interval);
 	return msg->page.id;
 }
 
@@ -921,35 +958,94 @@ static const setting_t page_args[] = {
 	{ .name = NULL }
 };
 
-static int run_page(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+/* The page of the arguments of page and check, with its text as it is sent: the length of the text, or -errno */
+static int page_from_args(const page_args_t *a, pocsag_page_t *page, char *text, char *why, size_t len)
 {
-	const page_args_t *a = args;
 	const pocsag_t *pocsag = (pocsag_t *)sender_head;
-	pocsag_page_t page = {
+
+	*page = (pocsag_page_t){
 		.type = a->type, .repeat = a->repeat, .interval = a->interval, .delay = a->delay,
 		.priority = (a->priority == PAGE_PRIORITY_HIGH),
 		.speed = a->speed ? atoi(speed_choices[a->speed]) : 0,
 		.polarity = (a->polarity == 1) ? -1.0 : (a->polarity == 2) ? 1.0 : 0.0,
 	};
-	char text[sizeof(a->text)];
-	int rc;
-
 	if (!pocsag || !pocsag->tx) {
 		snprintf(why, len, "the transmitter is not enabled");
 		return -ENODEV;
 	}
-	page.charset = a->charset[0] ? pager_charset_lookup("pocsag", a->charset) : pocsag->charset;
-	if (!page.charset) {
+	page->charset = a->charset[0] ? pager_charset_lookup("pocsag", a->charset) : pocsag->charset;
+	if (!page->charset) {
 		snprintf(why, len, "'%s' is not a POCSAG codepage", a->charset);
 		return -EINVAL;
 	}
-	snprintf(page.to, sizeof(page.to), "%s", a->to);
+	snprintf(page->to, sizeof(page->to), "%s", a->to);
 	/* the control characters as they are shown: <LF> */
-	rc = scan_message(a->text, strlen(a->text), text, sizeof(text));
+	return scan_message(a->text, strlen(a->text), text, sizeof(a->text));
+}
+
+static int run_page(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	pocsag_page_t page;
+	char text[sizeof(((page_args_t *)0)->text)];
+	int rc;
+
+	rc = page_from_args(args, &page, text, why, len);
+	if (rc < 0)
+		return rc;
 	rc = pocsag_page(&page, text, rc, why, len);
 	if (rc < 0)
 		return rc;
 	json_integer(result, "msg", rc);
+	return 0;
+}
+
+static const control_field_t check_result[] = {
+	{ .name = "ok", .type = CONTROL_BOOL, .help = "page would not be refused for the arguments; the state of the queue and channel at send time can differ" },
+	{ .name = "reason", .type = CONTROL_STRING, .help = "why page refuses it, empty when ok" },
+	{ .name = "address", .type = CONTROL_STRING, .help = "RIC and function as the queue shows it" },
+	{ .name = "address_rx", .type = CONTROL_STRING, .help = "as a received message shows it" },
+	{ .name = "type", .type = CONTROL_STRING, .help = "tone, numeric or alpha, after auto" },
+	{ .name = "charset", .type = CONTROL_STRING, .help = "codepage of an alpha text, empty otherwise" },
+	{ .name = "length", .type = CONTROL_INT, .help = "bytes of the payload as it is sent" },
+	{ .name = "codes_hex", .type = CONTROL_STRING, .help = "the payload of an alpha message in the codes of the codepage" },
+	{ .name = "speed", .type = CONTROL_INT, .unit = "bit/s", .help = "of the message" },
+	{ .name = "polarity", .type = CONTROL_STRING, .help = "normal or inverted" },
+	{ .name = NULL }
+};
+
+/* The checks of page and the encoding, nothing is queued, kept or sent. A refusal is a result. */
+static int run_check(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	pocsag_page_t page;
+	pocsag_prepared_t p;
+	char text[sizeof(((page_args_t *)0)->text)], message[sizeof(text) + 1], address[32], codes[2 * sizeof(text) + 1] = "", charset[200] = "";
+	int rc, i;
+
+	rc = page_from_args(args, &page, text, why, len);
+	if (rc >= 0)
+		rc = pocsag_prepare(&page, text, rc, message, &p, why, len);
+	if (rc < 0) {
+		json_bool(result, "ok", 0);
+		json_string(result, "reason", why);
+		return 0;
+	}
+	if (p.type == POCSAG_MSG_TYPE_ALPHA) {
+		snprintf(charset, sizeof(charset), "%s-%s-%s", page.charset->vendor, page.charset->model, page.charset->charset);
+		for (i = 0; i < p.length; i++)
+			sprintf(codes + 2 * i, "%02x", (unsigned char)message[i]);
+	}
+	json_bool(result, "ok", 1);
+	json_string(result, "reason", "");
+	snprintf(address, sizeof(address), "%07d%s", p.ric, pocsag_function_name[p.function]);
+	json_string(result, "address", address);
+	snprintf(address, sizeof(address), "%d%s", p.ric, pocsag_function_name[p.function]);
+	json_string(result, "address_rx", address);
+	json_string(result, "type", pocsag_msg_type_name(p.type));
+	json_string(result, "charset", charset);
+	json_integer(result, "length", p.length);
+	json_string(result, "codes_hex", codes);
+	json_integer(result, "speed", p.speed);
+	json_string(result, "polarity", (p.polarity < 0) ? "normal" : "inverted");
 	return 0;
 }
 
@@ -984,6 +1080,7 @@ static const control_required_t page_required[] = { { "to", "[0-9]+[A-Da-d]?" },
 
 static const control_action_t page_actions[] = {
 	{ .name = "page", .help = "send a message", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = page_result, .run = run_page },
+	{ .name = "check", .help = "what page would do with these arguments, without queueing or sending", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = check_result, .run = run_check },
 	{ .name = NULL }
 };
 

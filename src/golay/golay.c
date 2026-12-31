@@ -207,14 +207,15 @@ static void normalize_input_escapes(char *dst, const char *src, int dstsize)
 
 static int address_function(const char *address);
 
-/* Create message, or NULL with the reason in why */
-static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *text, enum gsc_msg_type type, char *why, size_t len)
+/* The checks of golay_msg_create without allocating or queueing anything: the type after auto, the text
+ * as sent (escapes converted) and, for alpha, its codes. 0, or -EINVAL with the reason in why. */
+static int golay_msg_prepare(const gsc_t *gsc, const char *address, const char *text, enum gsc_msg_type type, golay_page_prepared_t *p, char *why, size_t len)
 {
-	gsc_msg_t *msg;
+	const char *bad = NULL;
 
 	if (address_function(address) < 0) {
 		snprintf(why, len, "Address '%s' is not 6 digits, / and the address number 1-4, cannot page!", address);
-		return NULL;
+		return -EINVAL;
 	}
 	/* Motorola GSC guide, Appendix I: "For 'N' Codes - Non-Battery Saver
 	 * Systems G1 G0 should never equal 40 or 90 regardless of value
@@ -224,18 +225,47 @@ static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *
 
 		if (g1g0 == 40 || g1g0 == 90) {
 			snprintf(why, len, "Address '%s': G1G0 %d is not a code of a non-battery saver (N) system, cannot page!", address, g1g0);
-			return NULL;
+			return -EINVAL;
 		}
 	}
-	if (strlen(text) > sizeof(msg->data) - 1) {
-		snprintf(why, len, "Given text is too long (at most %d characters), cannot page!", (int)sizeof(msg->data) - 1);
-		return NULL;
+	if (strlen(text) > sizeof(p->data) - 1) {
+		snprintf(why, len, "Given text is too long (at most %d characters), cannot page!", (int)sizeof(p->data) - 1);
+		return -EINVAL;
 	}
 
 	/* The type is set by the sender. Without one: tone only without a
 	 * message, alphanumeric with one */
 	if (type == TYPE_AUTO)
 		type = text[0] ? TYPE_ALPHA : TYPE_TONE;
+
+	p->type = type;
+	p->code_count = 0;
+	/* Convert any "<0xNN>" escapes in the input to raw bytes before storing;
+	 * the escape form is longer than its byte, so this never overflows. */
+	normalize_input_escapes(p->data, text, (int)sizeof(p->data));
+
+	/* Alphanumeric: every character needs a code in the codepage */
+	if (type == TYPE_ALPHA) {
+		p->code_count = pager_charset_encode_text(golay_charset, p->data, (int)strlen(p->data),
+							  p->codes, (int)sizeof(p->codes), &bad);
+		if (p->code_count < 0) {
+			p->code_count = 0;
+			snprintf(why, len, "Message refused: character at '%.8s' has no code in codepage %s-%s-%s.",
+			     bad ? bad : "", golay_charset->vendor, golay_charset->model, golay_charset->charset);
+			return -EINVAL;
+		}
+	}
+	return 0;
+}
+
+/* Create message, or NULL with the reason in why */
+static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *text, enum gsc_msg_type type, char *why, size_t len)
+{
+	golay_page_prepared_t p;
+	gsc_msg_t *msg;
+
+	if (golay_msg_prepare(gsc, address, text, type, &p, why, len) < 0)
+		return NULL;
 
 	LOGP(DGOLAY, LOGL_INFO, "Creating msg instance to page address '%s'.\n", address);
 
@@ -248,24 +278,8 @@ static gsc_msg_t *golay_msg_create(gsc_t *gsc, const char *address, const char *
 
 	/* init */
 	memcpy(msg->address, address, MIN(sizeof(msg->address) - 1, strlen(address) + 1));
-	msg->type = type;
-	/* Convert any "<0xNN>" escapes in the input to raw bytes before storing;
-	 * the escape form is longer than its byte, so this never overflows. */
-	normalize_input_escapes(msg->data, text, (int)sizeof(msg->data));
-
-	/* Alphanumeric: every character needs a code in the codepage */
-	if (type == TYPE_ALPHA) {
-		uint8_t codes[sizeof(msg->data)];
-		const char *bad = NULL;
-
-		if (pager_charset_encode_text(golay_charset, msg->data, (int)strlen(msg->data),
-					      codes, (int)sizeof(codes), &bad) < 0) {
-			snprintf(why, len, "Message refused: character at '%.8s' has no code in codepage %s-%s-%s.",
-			     bad ? bad : "", golay_charset->vendor, golay_charset->model, golay_charset->charset);
-			free(msg);
-			return NULL;
-		}
-	}
+	msg->type = p.type;
+	memcpy(msg->data, p.data, sizeof(msg->data));
 
 	/* Message is returned without linking into any queue.
 	 * The caller is responsible for calling scheduler_enqueue()
@@ -3575,6 +3589,15 @@ int golay_page(const char *address, enum gsc_msg_type type, const char *text, in
 	return msg->page.id;
 }
 
+int golay_page_prepare(const char *address, enum gsc_msg_type type, const char *text, golay_page_prepared_t *p, char *why, size_t len)
+{
+	const gsc_t *gsc = (gsc_t *) sender_head;
+
+	if (golay_validate_msg(address, type, text, why, len) < 0)
+		return -EINVAL;
+	return golay_msg_prepare(gsc, address, text, type, p, why, len);
+}
+
 
 void golay_msg_send(const char *text)
 {
@@ -3725,6 +3748,58 @@ static int run_page(void __attribute__((unused)) *obj, const void *args, json_ou
 	return 0;
 }
 
+static const control_field_t check_result[] = {
+	{ .name = "ok", .type = CONTROL_BOOL, .help = "page would not refuse the arguments; the queue is not looked at, and for voice only that the file can be read" },
+	{ .name = "reason", .type = CONTROL_STRING, .help = "why page refuses it, empty when ok" },
+	{ .name = "address", .type = CONTROL_STRING, .help = "123456/1" },
+	{ .name = "type", .type = CONTROL_STRING, .help = "tone, voice, alpha or numeric, after auto" },
+	{ .name = "charset", .type = CONTROL_STRING, .help = "codepage of an alpha text, empty otherwise" },
+	{ .name = "length", .type = CONTROL_INT, .help = "bytes of the text as sent (voice: of the path)" },
+	{ .name = "codes_hex", .type = CONTROL_STRING, .help = "the text of an alpha message in the codes of the codepage" },
+	{ .name = "polarity", .type = CONTROL_STRING, .help = "normal or inverted" },
+	{ .name = "voice", .type = CONTROL_STRING, .help = "voice only: a readable file is not proof of playable audio; the format and the length are not checked, the transmitter opens it at send time" },
+	{ .name = NULL }
+};
+
+/* The checks of page, nothing is queued, numbered or sent. A refusal is a result. */
+static int run_check(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	const page_args_t *a = args;
+	const gsc_t *gsc = (gsc_t *) sender_head;
+	golay_page_prepared_t p;
+	char address[9], codes[2 * sizeof(p.codes) + 1] = "", charset[200] = "";
+	int rc, i;
+
+	if (!gsc || !gsc->tx) {
+		snprintf(why, len, "the transmitter is not enabled");
+		rc = -ENODEV;
+	} else if (golay_parse_address(a->to, address) < 0) {
+		snprintf(why, len, "address '%s' is not 123456/1, 7, 6 or 5 digits", a->to);
+		rc = -EINVAL;
+	} else
+		rc = golay_page_prepare(address, a->type, a->text, &p, why, len);
+	if (rc < 0) {
+		json_bool(result, "ok", 0);
+		json_string(result, "reason", why);
+		return 0;
+	}
+	if (p.type == TYPE_ALPHA) {
+		snprintf(charset, sizeof(charset), "%s-%s-%s", golay_charset->vendor, golay_charset->model, golay_charset->charset);
+		for (i = 0; i < p.code_count; i++)
+			sprintf(codes + 2 * i, "%02x", p.codes[i]);
+	}
+	json_bool(result, "ok", 1);
+	json_string(result, "reason", "");
+	json_string(result, "address", address);
+	json_string(result, "type", type_choices[p.type]);
+	json_string(result, "charset", charset);
+	json_integer(result, "length", (int)strlen(p.data));
+	json_string(result, "codes_hex", codes);
+	json_string(result, "polarity", ((a->polarity == 1) ? 1.0 : (a->polarity == 2) ? -1.0 : gsc->fsk_polarity) < 0 ? "inverted" : "normal");
+	json_string(result, "voice", (p.type == TYPE_VOICE) ? "file is readable; playable audio is not checked" : "");
+	return 0;
+}
+
 static void get_page(const void *obj, page_info_t *info)
 {
 	const gsc_msg_t *msg = obj;
@@ -3756,6 +3831,7 @@ static const control_required_t page_required[] = { { "to", "[0-9]{5,7}|[0-9]{6}
 
 static const control_action_t page_actions[] = {
 	{ .name = "page", .help = "send a message", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = page_result, .run = run_page },
+	{ .name = "check", .help = "what page would do with these arguments, without queueing or sending", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = check_result, .run = run_check },
 	{ .name = NULL }
 };
 

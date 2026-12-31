@@ -1026,6 +1026,19 @@ int flex_kanji_key(const char *key);
 /* The options of the program */
 void flex_page_defaults(flex_page_opts_t *o);
 
+/* What flex_page_prepare found out about a message to a single capcode */
+typedef struct flex_page_prepared {
+	uint64_t		capcode;
+	enum flex_msg_type	msg_type;	/* after auto and Kanji */
+	int			length;		/* of the data as sent */
+	int			blocking, display_rtl, phase;
+} flex_page_prepared_t;
+
+/* The checks of flex_page, the data as sent in buf (len * 4 + 17 bytes); it queues nothing and does not look at the queue.
+ * 0, or -errno with the reason in why */
+int flex_page_prepare(const char *to, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *buf, int size,
+		      flex_page_prepared_t *p, char *why, size_t why_len);
+
 /* Put a message for a capcode, or for a temporary group of several, into the queue. Its number, or -errno with the reason in why */
 int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len);
 int flex_page_group(const char *members, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len);

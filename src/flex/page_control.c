@@ -97,13 +97,11 @@ static int frames(double seconds)
 	return (n < 1) ? 1 : n;
 }
 
-static int run_page(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+/* The options of a message from the arguments of page and check. 0, or -errno with the reason in why */
+static int page_options(const page_args_t *a, flex_page_opts_t *o, char *why, size_t len)
 {
-	const page_args_t *a = args;
 	const flex_t *flex = (flex_t *)sender_head;
-	char text[sizeof(a->text)];
 	flex_page_opts_t opts;
-	int length, rc;
 
 	flex_page_defaults(&opts);
 	if (a->charset[0]) {
@@ -148,7 +146,20 @@ static int run_page(void __attribute__((unused)) *obj, const void *args, json_ou
 	opts.instr_type = a->itype - 1;
 	opts.instr_slot = a->islot;
 	opts.instr_frame = a->iframe;
+	*o = opts;
+	return 0;
+}
 
+static int run_page(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	const page_args_t *a = args;
+	char text[sizeof(a->text)];
+	flex_page_opts_t opts;
+	int length, rc;
+
+	rc = page_options(a, &opts, why, len);
+	if (rc < 0)
+		return rc;
 	length = flex_scan_message(a->text, strlen(a->text), text, sizeof(text));
 	if (strchr(a->to, ' '))
 		rc = flex_page_group(a->to, a->type ? type_choices[a->type] : length ? "alpha" : "tone", &opts, text, length, why, len);
@@ -157,6 +168,83 @@ static int run_page(void __attribute__((unused)) *obj, const void *args, json_ou
 	if (rc < 0)
 		return rc;
 	json_integer(result, "msg", rc);
+	return 0;
+}
+
+static const control_field_t check_result[] = {
+	{ .name = "ok", .type = CONTROL_BOOL, .help = "page would not refuse the arguments; the queue is not looked at, so a full queue can still refuse it at send time; a temporary group (spaces in to) is not checked" },
+	{ .name = "reason", .type = CONTROL_STRING, .help = "why page refuses it, empty when ok" },
+	{ .name = "address", .type = CONTROL_STRING, .help = "capcode as the queue shows it" },
+	{ .name = "address_rx", .type = CONTROL_STRING, .help = "as a received message shows it" },
+	{ .name = "type", .type = CONTROL_STRING, .help = "after auto; hex for Kanji" },
+	{ .name = "charset", .type = CONTROL_STRING, .help = "codepage of an alpha text or of Kanji, empty otherwise" },
+	{ .name = "status", .type = CONTROL_STRING, .help = "ok; invalid: page refuses the arguments, see reason; unsupported: check does not preview it (a temporary group), page may still accept it" },
+	{ .name = "length", .type = CONTROL_INT, .help = "length of the payload as it is sent, in the unit of length_unit" },
+	{ .name = "length_unit", .type = CONTROL_STRING, .help = "bytes, or hex_digits (4 bits each) for the types hex and secure with sectype binary, and for Kanji" },
+	{ .name = "codes_hex", .type = CONTROL_STRING, .help = "the payload of an alpha message in the codes of the codepage; for the type hex its digits as they are" },
+	{ .name = "speed", .type = CONTROL_INT, .unit = "bit/s", .help = "of the message" },
+	{ .name = "polarity", .type = CONTROL_STRING, .help = "normal or inverted" },
+	{ .name = NULL }
+};
+
+static void check_refused(json_out_t *result, const char *status, const char *why)
+{
+	json_bool(result, "ok", 0);
+	json_string(result, "reason", why);
+	json_string(result, "status", status);
+}
+
+/* What page does with these arguments up to the queue: nothing is queued, numbered or sent. A refusal is a result. */
+static int run_check(void __attribute__((unused)) *obj, const void *args, json_out_t *result, char *why, size_t len)
+{
+	const page_args_t *a = args;
+	char text[sizeof(a->text)], buf[sizeof(a->text) * 4 + 17], address[32], charset[200] = "";
+	static char codes[sizeof(a->text) * 8 + 40];
+	flex_page_prepared_t p;
+	flex_page_opts_t opts;
+	int length, i, kanji;
+
+	if (page_options(a, &opts, why, len) < 0) {
+		check_refused(result, "invalid", why);
+		return 0;
+	}
+	if (strchr(a->to, ' ')) {
+		check_refused(result, "unsupported", "a temporary group is not checked: page it to see what it does");
+		return 0;
+	}
+	length = flex_scan_message(a->text, strlen(a->text), text, sizeof(text));
+	if (flex_page_prepare(a->to, type_choices[a->type], &opts, text, length, buf, sizeof(buf), &p, why, len) < 0) {
+		check_refused(result, "invalid", why);
+		return 0;
+	}
+	kanji = opts.kanji && p.msg_type == FLEX_MSG_TYPE_HEX && a->type != FLEX_MSG_TYPE_HEX;
+	codes[0] = '\0';
+	if (kanji) {
+		snprintf(charset, sizeof(charset), "generic-generic-kanji");
+		snprintf(codes, sizeof(codes), "%.*s", p.length, buf);
+	} else if (p.msg_type == FLEX_MSG_TYPE_HEX) {
+		snprintf(codes, sizeof(codes), "%.*s", p.length, buf);
+	} else if (p.msg_type == FLEX_MSG_TYPE_ALPHA) {
+		snprintf(charset, sizeof(charset), "%s-%s-%s", opts.charset->vendor, opts.charset->model, opts.charset->charset);
+		for (i = 0; i < p.length; i++)
+			sprintf(codes + 2 * i, "%02x", (unsigned char)buf[i]);
+	}
+	json_bool(result, "ok", 1);
+	json_string(result, "reason", "");
+	snprintf(address, sizeof(address), "%llu", (unsigned long long)p.capcode);
+	json_string(result, "address", address);
+	snprintf(address, sizeof(address), "%09llu", (unsigned long long)p.capcode);
+	json_string(result, "address_rx", address);
+	json_string(result, "type", type_choices[p.msg_type]);
+	json_string(result, "charset", charset);
+	json_string(result, "status", "ok");
+	json_integer(result, "length", p.length);
+	/* a registration acknowledgment is one byte, its operation code, whatever the sectype */
+	json_string(result, "length_unit", (p.msg_type == FLEX_MSG_TYPE_HEX
+	    || (p.msg_type == FLEX_MSG_TYPE_SECURE && opts.secure_encoding == FLEX_SEC_ENC_BINARY)) ? "hex_digits" : "bytes");
+	json_string(result, "codes_hex", codes);
+	json_integer(result, "speed", opts.speed);
+	json_string(result, "polarity", (opts.polarity < 0) ? "inverted" : "normal");
 	return 0;
 }
 
@@ -372,6 +460,7 @@ static const control_field_t network_change_result[] = {
 
 static const control_action_t page_actions[] = {
 	{ .name = "page", .help = "send a message", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = page_result, .run = run_page },
+	{ .name = "check", .help = "what page would do with these arguments, without queueing or sending; one capcode only", .args = page_args, .args_size = sizeof(page_args_t), .required = page_required, .result = check_result, .run = run_check },
 	{ .name = "sysmsg", .help = "send a system message to all pagers of a kind", .args = sysmsg_args, .args_size = sizeof(sysmsg_args_t), .result = page_result, .run = run_sysmsg },
 	{ .name = "ers", .help = "send the pattern on which pagers synchronize again", .run = run_ers },
 	{ .name = "network_change", .help = "other parameters of the network (--network): the messages under way are completed, then frames without messages follow for one repeat unit, then the new values are sent; messages wait meanwhile", .args = network_args, .args_size = sizeof(network_args_t), .result = network_change_result, .run = run_network_change },

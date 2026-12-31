@@ -92,12 +92,15 @@ noinst_PROGRAMS = \
 	test_pocsag_repeat \
 	test_pocsag_capcode \
 	test_pocsag_page \
+	test_pocsag_check \
 	test_pocsag_end \
 	test_golay_page \
+	test_golay_check \
 	test_ermes_page \
 	test_flex_speed \
 	test_flex_repeat \
 	test_flex_page \
+	test_flex_check \
 	test_fir_window \
 	test_settings_list \
 	test_web \
@@ -132,12 +135,15 @@ CHECK_RUNS = \
 	test_pocsag_repeat \
 	test_pocsag_capcode \
 	test_pocsag_page \
+	test_pocsag_check \
 	test_pocsag_end \
 	test_golay_page \
+	test_golay_check \
 	test_ermes_page \
 	test_flex_speed \
 	test_flex_repeat \
 	test_flex_page \
+	test_flex_check \
 	test_fir_window \
 	test_dms \
 	test_nmt_sms \
@@ -381,6 +387,10 @@ test_golay_batch_LDADD += \
 	$(RPITX_LIBS)
 endif
 
+test_golay_check_SOURCES = test_golay_check.c ../golay/golay.c ../golay/dsp.c ../golay/image.c
+test_golay_check_CPPFLAGS = $(AM_CPPFLAGS)
+test_golay_check_LDADD = $(test_golay_page_LDADD)
+
 test_golay_page_SOURCES = test_golay_page.c ../golay/golay.c ../golay/dsp.c ../golay/image.c
 
 test_golay_page_LDADD = \
@@ -581,6 +591,10 @@ test_pocsag_capcode_LDADD += \
 	$(RPITX_LIBS)
 endif
 
+test_pocsag_check_SOURCES = test_pocsag_check.c ../pocsag/pocsag.c ../pocsag/frame.c ../pocsag/dsp.c ../pocsag/image.c
+test_pocsag_check_CPPFLAGS = $(AM_CPPFLAGS)
+test_pocsag_check_LDADD = $(test_pocsag_page_LDADD)
+
 test_pocsag_page_SOURCES = test_pocsag_page.c ../pocsag/pocsag.c ../pocsag/frame.c ../pocsag/dsp.c ../pocsag/image.c
 
 test_pocsag_page_LDADD = \
@@ -778,6 +792,10 @@ test_flex_repeat_LDADD += \
 	$(SOAPY_LIBS) \
 	$(RPITX_LIBS)
 endif
+
+test_flex_check_SOURCES = test_flex_check.c ../flex/page.c ../flex/page_control.c ../flex/flex.c ../flex/frame.c ../flex/scheduler.c ../flex/n_counter.c ../flex/biw_carousel.c ../flex/dsp.c ../flex/image.c
+test_flex_check_CPPFLAGS = $(AM_CPPFLAGS)
+test_flex_check_LDADD = $(test_flex_page_LDADD)
 
 test_flex_page_SOURCES = test_flex_page.c ../flex/page.c ../flex/page_control.c ../flex/flex.c ../flex/frame.c ../flex/scheduler.c ../flex/n_counter.c ../flex/biw_carousel.c ../flex/dsp.c ../flex/image.c
 

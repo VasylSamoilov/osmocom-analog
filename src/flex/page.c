@@ -605,14 +605,14 @@ static void set_message_options(flex_msg_t *msg, const flex_page_opts_t *opts)
 	}
 }
 
-int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len)
+/* buf: Kanji takes 4 hex digits a byte at most; an instruction is a number */
+int flex_page_prepare(const char *to, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *buf, int size,
+		      flex_page_prepared_t *p, char *why, size_t why_len)
 {
 	flex_t *flex = (flex_t *)sender_head;
-	char msg_buf[len * 4 + 17];	/* Kanji: 4 hex digits a byte at most; an instruction as a number */
 	int message_length = len, blocking = opts->blocking_length, display_rtl = opts->hex_display_rtl, phase = opts->phase;
 	enum flex_msg_type mtype;
 	capcode_parsed_t cp;
-	flex_msg_t *msg;
 	uint64_t capcode;
 	int rc;
 
@@ -640,9 +640,9 @@ int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, co
 			LOGP(DFLEX, LOGL_INFO, "CAPCODE: applying phase=%s from non-standard alpha '%c'.\n", flex_phase_name(phase), cp.alpha);
 	}
 
-	memcpy(msg_buf, text, len);
-	msg_buf[len] = '\0';
-	rc = prepare_text(type, opts, &mtype, msg_buf, sizeof(msg_buf), &message_length, &blocking, &display_rtl, why, why_len);
+	memcpy(buf, text, len);
+	buf[len] = '\0';
+	rc = prepare_text(type, opts, &mtype, buf, size, &message_length, &blocking, &display_rtl, why, why_len);
 	if (rc < 0)
 		return rc;
 
@@ -659,15 +659,43 @@ int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, co
 
 	/* an instruction given by options is sent as the number of its data */
 	if (mtype == FLEX_MSG_TYPE_INSTRUCTION && opts->instr_type >= 0)
-		message_length = snprintf(msg_buf, sizeof(msg_buf), "%u", instruction_data(opts, msg_buf));
+		message_length = snprintf(buf, size, "%u", instruction_data(opts, buf));
 
 	/* a registration acknowledgment is only its operation code (STD-43A 3.10.1.4) */
 	if (mtype == FLEX_MSG_TYPE_SECURE && opts->secure_encoding == FLEX_SEC_ENC_REGACK)
-		message_length = snprintf(msg_buf, sizeof(msg_buf), "%c", FLEX_SEC_REGACK_OPCODE);
-	if (flex_msg_validate(mtype, msg_buf, message_length, opts->secure_encoding)) {
+		message_length = snprintf(buf, size, "%c", FLEX_SEC_REGACK_OPCODE);
+	if (flex_msg_validate(mtype, buf, message_length, opts->secure_encoding)) {
 		snprintf(why, why_len, "the text is not valid for type %s (length %d)", flex_msg_type_name(mtype), message_length);
 		return -EINVAL;
 	}
+	p->capcode = capcode;
+	p->msg_type = mtype;
+	p->length = message_length;
+	p->blocking = blocking;
+	p->display_rtl = display_rtl;
+	p->phase = phase;
+	return 0;
+}
+
+int flex_page(const char *to, const char *type, const flex_page_opts_t *opts, const char *text, int len, char *why, size_t why_len)
+{
+	flex_t *flex = (flex_t *)sender_head;
+	char msg_buf[len * 4 + 17];
+	flex_page_prepared_t p;
+	enum flex_msg_type mtype;
+	uint64_t capcode;
+	flex_msg_t *msg;
+	int message_length, blocking, display_rtl, phase, rc;
+
+	rc = flex_page_prepare(to, type, opts, text, len, msg_buf, sizeof(msg_buf), &p, why, why_len);
+	if (rc < 0)
+		return rc;
+	capcode = p.capcode;
+	mtype = p.msg_type;
+	message_length = p.length;
+	blocking = p.blocking;
+	display_rtl = p.display_rtl;
+	phase = p.phase;
 
 	msg = flex_msg_create(flex, capcode, mtype, msg_buf, message_length);
 	if (!msg) {
