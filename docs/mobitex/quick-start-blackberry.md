@@ -103,8 +103,8 @@ Bramble logs every datagram, each mail in and out, and the service books it send
    Bramble answers it with the gateway MAN as the default gateway. A handheld already set for a
    gateway MAN needs that MAN routed to Bramble (`--gateway-term-man`).
 3. **Service book.** Before the first mail Bramble sends the handheld its e-mail service record
-   (the gateway route). The handheld keeps the first record of a UID; to change it, remove the old
-   record on the handheld (Options → Service Book) so the new one takes.
+   (the gateway route). To get the records again after a change, choose Register Now on the handheld
+   (Options → Network Settings) and accept a bold entry in Options → Service Book.
 4. **Mail to the handheld:** drop a file in the inbox and it goes out once the base has said hello:
 
    ```
@@ -162,6 +162,6 @@ done.
 |---|---|
 | The handheld finds no coverage, or no frames from it in `base.log` | the base's frequency (`PPM`, the channel); give it a few minutes after a restart (step 4.1) |
 | Mail to the handheld does not arrive | the inbox path (`spool/inbox/<MAN in hex>/`), that the base said hello to Bramble, that the gateway MAN is routed (`--gateway-term-man`) |
-| A new service book does not take | the handheld keeps the first record of a UID; remove the old one on the handheld (Options → Service Book) |
+| A new service book does not take | open the bold entry on the handheld (Options → Service Book) and choose Accept; if there is none, Register Now (Options → Network Settings) |
 | Encrypted mail does not arrive | the key file (`<MAN in hex>.key`), that the handheld acknowledged the keyed mail record, `pycryptodome` installed |
 | The handheld replies through the wrong (plain) mail record | the keyed record is not accepted yet: open the bold entry in the handheld's service book (View Entry) and choose Accept (`provisioning-blackberry.md`) |

@@ -140,9 +140,16 @@ the version byte 0x10, then fields of tag, length and value, then 0:
 The handheld acknowledges each datagram. Bramble then notes the UID in `spool/state/<MAN>.json` and
 does not send that record again until the handheld sends a new registration request. It does so on its
 own when it has no gateway, for example after a wipe, and with the menu item Register Now in Options >
-Network Settings (seen in the simulator with software 2.5). An encrypted record sent again may have to
-be accepted again (below). A record that is not acknowledged within two minutes is sent again at the
-next occasion.
+Network Settings. A record that is not acknowledged within two minutes is sent again at the next
+occasion.
+
+### Changing a record
+
+A record sent again with the same UID replaces the old one on software 2.1: on a real unit Register Now
+changed the name of the mail record from "Bramble" to "Bramble secure". A record sent again can appear as
+a second entry in bold, titled "Verify New Service Record" and with Gateway MAN `<No Gateway>`. Open it and
+choose Accept: the bold entry disappears and the normal entry with that UID stays. Software 2.5 in the
+simulator ignored a record with a UID it had.
 
 ### Encrypted mail needs a step on the handheld
 
@@ -156,9 +163,9 @@ an encrypted record in addition to its plain one:
 4. The next reply came through `G101102`, encrypted, and Bramble read it.
 
 The plain record is named "Bramble", the encrypted one "Bramble secure". A handheld that got its
-encrypted record under the old name "Bramble" keeps that name. From outside, Bramble's log warns about
-each mail that such a handheld sends unencrypted, and `key_in_use` in `spool/state/<MAN>.json` says
-whether its last mail was encrypted.
+encrypted record under the old name "Bramble" gets the new name with Register Now. From outside,
+Bramble's log warns about each mail that a handheld with a key sends unencrypted, and `key_in_use` in
+`spool/state/<MAN>.json` says whether its last mail was encrypted.
 
 The key travels in the record unprotected. Whoever receives the downlink at that moment has it.
 
@@ -190,8 +197,8 @@ After that, mail went both ways.
 
 ## Not known or not done
 
-- Removing or replacing a record over the air has not been tried on a real unit. Records can be
-  deleted on the handheld.
+- Deleting a record over the air has not been tried. Records can be deleted on the handheld; whether it
+  then takes a record with the same UID again is not known.
 - What the handheld does with the address lookup and browser records on software 2.1: it
   acknowledges them, but neither program has been used on a real unit.
 - Our units also send HPDATA with protocol id 5 to MAN 0x018AA0. It is not IPv4 and the base drops

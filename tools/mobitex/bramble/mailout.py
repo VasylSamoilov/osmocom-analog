@@ -32,9 +32,10 @@ class MailOut:
 
     def ensure_service_book(self, h):
         """The handheld's programs have no service without a service record (mail: CMIME,
-        address lookup: ALP); a handheld keeps the first record of a UID and ignores later
-        ones. A record counts as given when the handheld acknowledges it; one that came back
-        or is not acknowledged within two minutes is sent again."""
+        address lookup: ALP). A record with a UID that the handheld has may need the user's
+        consent on the handheld (see rimproto.py), so none is repeated needlessly. A record
+        counts as given when the handheld acknowledges it; one that came back or is not
+        acknowledged within two minutes is sent again."""
         have = set(h.state.get('service_books', []))
         if h.state.get('service_book'):
             have.add(h.state['service_book'])

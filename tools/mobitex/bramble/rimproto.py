@@ -441,7 +441,8 @@ def registration_text(data):
 # = 2), 0x28 host routing (the gateway MAN, needed on a handheld without a routing table),
 # 0x32 description, 9 application data (for mail: the address types it serves, below), 0x14 the
 # key of the service: 1, its name (0-terminated, <realm>+<key set>+<version>), 16 bytes. The key
-# is not protected in the record. A handheld ignores a second record with a UID it already has.
+# is not protected in the record. A second record with a UID that the handheld has: software 2.1
+# replaces the old one and may list the new one in bold until the user accepts it; 2.5 ignores it.
 
 ADDR_ALL = 0x1C1E   # address types a service serves (bit n = type n): e-mail 2, phone 4, fax 8,
                     # one-way pager 0x10, PIN 0x400, IVR 0x800, I@P 0x1000
