@@ -130,6 +130,17 @@ table.pairs td { overflow-wrap: anywhere; }
 table.facts { width: auto; }
 table.facts th { padding-right: var(--s5); }
 
+/* The board of a phone network: channels and phones, beside them the calls and what happens */
+.board { display: grid; grid-template-columns: 1fr; gap: 0 var(--s4); align-items: start; }
+.board > div { min-width: 0; }
+.board .card { overflow-x: auto; }
+.board table.keyed { display: table; }
+.board table.keyed .time, .board table.keyed .state-cell { min-width: 0; white-space: normal; }
+.board table.keyed td.words { min-width: 90px; }
+.activity { max-height: 300px; overflow-y: auto; }
+.activity > div { display: grid; grid-template-columns: 90px 1fr; gap: var(--s2); padding: var(--s1) 0; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+.activity > div:last-child { border-bottom: 0; }
+
 /* Texts of programs */
 code, .mono { font-family: var(--mono); font-size: 13px; }
 pre { font: 12px/1.45 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
@@ -150,6 +161,7 @@ canvas.pick { cursor: crosshair; }
 
 @media (min-width: 1100px) {
 	.split { grid-template-columns: 1fr 1fr; }
+	.board { grid-template-columns: 3fr 2fr; }
 	.columns { grid-template-columns: 2fr 3fr; }
 	.groups { grid-template-columns: 4fr 3fr 3fr; }
 	.group.rx { grid-column: 2; }
