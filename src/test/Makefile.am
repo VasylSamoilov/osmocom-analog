@@ -1351,6 +1351,9 @@ test_msgrec_SOURCES = test_msgrec.c
 test_msgrec_LDADD = \
 	$(top_builddir)/src/libmsgrec/libmsgrec.a \
 	$(top_builddir)/src/libsettings/libsettings.a \
+	$(top_builddir)/src/liblogging/liblogging.a \
+	$(LIBOSMOCC_LIBS) \
+	$(LIBOSMOCORE_LIBS) \
 	-lm
 
 test_subaudible_dec_SOURCES = test_subaudible_dec.c

@@ -83,7 +83,8 @@ int msgrec_open(msgrec_t *m, double start_unix);
 /* audio, -1 .. 1 (clipped), channels as given at init; split at max (fields: the open's, as
  * given to msgrec_set_fields) */
 void msgrec_write(msgrec_t *m, double *const *samples, int n);
-/* fields: JSON members ("\"a\": 1, \"b\": \"x\"", no braces) of the caller, or NULL */
+/* 1: kept, 0: shorter than min or none was open, -errno: it could not be written.
+ * fields: JSON members ("\"a\": 1, \"b\": \"x\"", no braces) of the caller, or NULL */
 int msgrec_close(msgrec_t *m, const char *fields);
 /* the fields a split part gets (the open message's so far) */
 void msgrec_set_fields(msgrec_t *m, const char *fields);

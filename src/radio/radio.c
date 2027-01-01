@@ -1913,9 +1913,10 @@ static void radio_rx_record(radio_t *radio, sample_t **samples, int audio_num)
 		} else {
 			msgrec_status_t s;
 
-			msgrec_close(&radio->rx_rec, f);
-			msgrec_get_status(&radio->rx_rec, &s);
-			LOGP(DRADIO, LOGL_NOTICE, "RX message %s: %.1f s\n", s.name, s.length_s);
+			if (msgrec_close(&radio->rx_rec, f) > 0) {
+				msgrec_get_status(&radio->rx_rec, &s);
+				LOGP(DRADIO, LOGL_NOTICE, "RX message %s: %.1f s\n", s.name, s.length_s);
+			}
 		}
 	}
 	if (!open)

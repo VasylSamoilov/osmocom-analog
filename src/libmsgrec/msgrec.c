@@ -10,6 +10,7 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include "../liblogging/logging.h"
 #include "msgrec.h"
 
 const setting_t msgrec_settings[] = {
@@ -151,28 +152,32 @@ static int is_base_name(const char *name, size_t len)
 		&& name[digits + 4] == '-' && strspn(name + digits + 5, "0123456789") == len - digits - 5;
 }
 
+/* A file could not be made or written: counted and logged. Returns rc */
+static int failed(msgrec_t *m, const char *path, int rc)
+{
+	m->st.errors++;
+	bump(m);
+	LOGP(DWAVE, LOGL_ERROR, "Received message: '%s' cannot be written (%s).\n", path, strerror(-rc));
+	return rc;
+}
+
 static int open_part(msgrec_t *m)
 {
 	char base[MSGREC_BASE_MAX];
 	int rc;
 
+	m->st.recording = 0;
 	resolve_dir(m->cfg.dir, m->st.dir, sizeof(m->st.dir));
 	rc = make_dir(m->st.dir);
-	if (rc < 0) {
-		m->st.errors++;
-		bump(m);
-		return rc;
-	}
+	if (rc < 0)
+		return failed(m, m->st.dir, rc);
 	m->part_start = m->start_unix + (m->part - 1) * m->cfg.max_s;
 	base_name(m, base, sizeof(base));
 	snprintf(m->st.name, sizeof(m->st.name), "%s", base);
 	snprintf(m->tmp_wav, sizeof(m->tmp_wav), "%s/.%s.wav", m->st.dir, base);
 	m->fp = fopen(m->tmp_wav, "wb");
-	if (!m->fp) {
-		m->st.errors++;
-		bump(m);
-		return -errno;
-	}
+	if (!m->fp)
+		return failed(m, m->tmp_wav, -errno);
 	setvbuf(m->fp, NULL, _IOFBF, 1 << 16);
 	wav_header(m->fp, (int)m->rate, m->channels, 0);
 	m->frames = 0;
@@ -265,7 +270,7 @@ static void trim(msgrec_t *m)
 	free(names);
 }
 
-/* the open part ends: kept (renamed, its JSON) or deleted (too short) */
+/* the open part ends: kept (renamed, its JSON), 1, or deleted (too short), 0. -errno: not written */
 static int close_part(msgrec_t *m, const char *fields, int more)
 {
 	char wav[MSGREC_NAME_MAX + 16], json[MSGREC_NAME_MAX + 16], tmp_json[MSGREC_NAME_MAX + 16];
@@ -275,11 +280,14 @@ static int close_part(msgrec_t *m, const char *fields, int more)
 
 	if (!m->fp)
 		return 0;
-	fflush(m->fp);
-	fseek(m->fp, 0, SEEK_SET);
+	/* an error of any write since the start stays set in the stream */
+	errno = 0;
+	if (fflush(m->fp) != 0 || ferror(m->fp) || fseek(m->fp, 0, SEEK_SET) != 0)
+		rc = errno ? -errno : -EIO;
 	wav_header(m->fp, (int)m->rate, m->channels, m->frames);
-	if (fclose(m->fp) != 0)
-		rc = -EIO;
+	errno = 0;
+	if (fclose(m->fp) != 0 && rc == 0)
+		rc = errno ? -errno : -EIO;
 	m->fp = NULL;
 	m->st.recording = more;
 	bump(m);
@@ -293,6 +301,8 @@ static int close_part(msgrec_t *m, const char *fields, int more)
 	snprintf(tmp_json, sizeof(tmp_json), "%s/.%s.json", m->st.dir, m->st.name);
 	if (rc == 0 && rename(m->tmp_wav, wav) < 0)
 		rc = -errno;
+	if (rc < 0)
+		unlink(m->tmp_wav);
 	fp = (rc == 0) ? fopen(tmp_json, "w") : NULL;
 	if (fp) {
 		fprintf(fp, "{\n  \"program\": \"%s\",\n  \"message\": %lu,\n  \"part\": %d,\n  \"more\": %s,\n", m->program ? m->program : "",
@@ -303,19 +313,20 @@ static int close_part(msgrec_t *m, const char *fields, int more)
 		if (fields && fields[0])
 			fprintf(fp, ",\n  %s", fields);
 		fprintf(fp, "\n}\n");
-		if (fclose(fp) != 0 || rename(tmp_json, json) < 0)
+		if (ferror(fp))
 			rc = -EIO;
+		if (fclose(fp) != 0 || (rc == 0 && rename(tmp_json, json) < 0))
+			rc = -EIO;
+		if (rc < 0)
+			unlink(tmp_json);
 	} else if (rc == 0)
 		rc = -errno;
-	if (rc < 0) {
-		m->st.errors++;
-		bump(m);
-		return rc;
-	}
+	if (rc < 0)
+		return failed(m, wav, rc);
 	m->st.messages++;
 	bump(m);
 	trim(m);
-	return 0;
+	return 1;
 }
 
 void msgrec_write(msgrec_t *m, double *const *samples, int n)

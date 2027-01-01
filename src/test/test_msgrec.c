@@ -9,6 +9,8 @@
 #include <dirent.h>
 #include <unistd.h>
 #include <sys/stat.h>
+#include <sys/resource.h>
+#include <signal.h>
 #include "../libmsgrec/msgrec.h"
 
 #define RATE	8000
@@ -85,6 +87,55 @@ static long file_size(const char *path)
 	struct stat s;
 
 	return (stat(path, &s) == 0) ? (long)s.st_size : -1;
+}
+
+/* a disk that takes no more: the largest file of this process is limited, so a write fails */
+static void test_errors(const char *dir)
+{
+	msgrec_t m;
+	msgrec_cfg_t c;
+	msgrec_status_t s;
+	struct rlimit old, small;
+	int all, hidden, wav, json;
+
+	empty(dir);
+	msgrec_init(&m, RATE, 1, "test");
+	msgrec_get_cfg(&m, &c);
+	c.on = 1;
+	c.max_s = 2.0;
+	snprintf(c.dir, sizeof(c.dir), "%s", dir);
+	msgrec_apply(&m, &c);
+
+	check(msgrec_open(&m, 1000000100.0) == 0, "a message opens");
+	feed(&m, 1.0);
+	check(msgrec_close(&m, NULL) == 1, "close tells that it is kept");
+
+	signal(SIGXFSZ, SIG_IGN);
+	getrlimit(RLIMIT_FSIZE, &old);
+	small = old;
+	small.rlim_cur = 70000;
+	msgrec_open(&m, 1000000200.0);
+	setrlimit(RLIMIT_FSIZE, &small);
+	m.cfg.max_s = 20.0;
+	feed(&m, 10.0);
+	check(msgrec_close(&m, NULL) < 0, "a write that fails is told at the end");
+	setrlimit(RLIMIT_FSIZE, &old);
+	msgrec_get_status(&m, &s);
+	count(dir, &all, &hidden, &wav, &json);
+	check(s.errors == 1 && s.messages == 1 && !s.recording, "it is counted as an error, not as a message");
+	check(hidden == 0 && wav == 1 && json == 1, "and leaves no file");
+
+	/* the next part cannot be opened */
+	m.cfg.max_s = 2.0;
+	msgrec_open(&m, 1000000300.0);
+	feed(&m, 1.0);
+	snprintf(m.cfg.dir, sizeof(m.cfg.dir), "/dev/null/messages");
+	feed(&m, 2.0);
+	msgrec_get_status(&m, &s);
+	check(!s.recording && s.errors == 2 && s.messages == 2, "no next part: the first is kept, nothing is recorded any more");
+	check(msgrec_close(&m, NULL) == 0, "nothing to close");
+	msgrec_exit(&m);
+	empty(dir);
 }
 
 int main(int argc, char **argv)
@@ -194,7 +245,7 @@ int main(int argc, char **argv)
 	check(msgrec_apply(&m, &c) == -EINVAL, "max <= min: refused");
 
 	msgrec_exit(&m);
-	empty(dir);
+	test_errors(dir);
 	rmdir(dir);
 	printf("%d of %d checks failed\n", fails, checks);
 	return fails ? 1 : 0;
