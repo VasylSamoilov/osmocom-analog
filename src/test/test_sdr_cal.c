@@ -225,6 +225,13 @@ int main(void)
 	config_reset();
 	sdr_cal_device("uhd", "TESTSERIAL", NULL, "internal", 1, 1);
 	check(sdr_config->rx_ppm == -4.45, "... and applied on the internal one");
+	config_reset();
+	sdr_cal_device("uhd", "TESTSERIAL", NULL, SDR_CAL_CLOCK_UNKNOWN, 1, 1);
+	check(sdr_config->rx_ppm == 0.0 && !strcmp(sdr_cal_clock(0), SDR_CAL_CLOCK_UNKNOWN), "a clock source that is not known gets none");
+	sdr_cal_reset();
+	check(!strcmp(sdr_cal_clock(0), "internal"), "nothing is open");
+	sdr_cal_device("soapy", "", NULL, "external", 0, 1);
+	check(sdr_cal_found(0, driver, sizeof(driver), id, sizeof(id)) < 0 && !strcmp(sdr_cal_clock(0), "external"), "a device without an identity tells its clock source");
 
 	/* clean up */
 	{

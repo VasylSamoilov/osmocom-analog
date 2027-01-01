@@ -540,7 +540,7 @@ const char *sdr_cal_clock(int tx)
 {
 	const struct found *f = tx ? &found_tx : &found_rx;
 
-	return f->valid ? f->clock : "internal";
+	return f->clock[0] ? f->clock : "internal";
 }
 
 static void age_text(time_t t, char *buf, size_t size)
@@ -568,6 +568,10 @@ void sdr_cal_device(const char *driver, const char *serial, const char *port, co
 	if (!driver || (!tx && !rx))
 		return;
 	clock_name(source, sizeof(source), clock);
+	if (tx)
+		snprintf(found_tx.clock, sizeof(found_tx.clock), "%s", source);
+	if (rx)
+		snprintf(found_rx.clock, sizeof(found_rx.clock), "%s", source);
 	/* the identity: the given one, the serial, else the port */
 	if (sdr_config && sdr_config->calibration_id) {
 		snprintf(id, sizeof(id), "%s", sdr_config->calibration_id);
@@ -589,13 +593,11 @@ void sdr_cal_device(const char *driver, const char *serial, const char *port, co
 		found_tx.valid = 1;
 		snprintf(found_tx.driver, sizeof(found_tx.driver), "%s", driver);
 		snprintf(found_tx.id, sizeof(found_tx.id), "%s", id);
-		snprintf(found_tx.clock, sizeof(found_tx.clock), "%s", source);
 	}
 	if (rx) {
 		found_rx.valid = 1;
 		snprintf(found_rx.driver, sizeof(found_rx.driver), "%s", driver);
 		snprintf(found_rx.id, sizeof(found_rx.id), "%s", id);
-		snprintf(found_rx.clock, sizeof(found_rx.clock), "%s", source);
 	}
 	if (!sdr_config || sdr_config->no_calibration)
 		return;

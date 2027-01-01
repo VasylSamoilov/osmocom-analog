@@ -522,6 +522,10 @@ static void store_result(const calibrate_result_t *r, double ppm, char *text, si
 		snprintf(text, tsize, "(not stored: %d tower(s) disagree)", r->disagree);
 		return;
 	}
+	if (!strcmp(sdr_cal_clock(0), SDR_CAL_CLOCK_UNKNOWN)) {
+		snprintf(text, tsize, "(not stored: the device does not tell its clock source)");
+		return;
+	}
 	if (strcasecmp(sdr_cal_clock(0), "internal") && sdr_clock_status(&clock) == 0 && clock.ref_locked == 0) {
 		snprintf(text, tsize, "(not stored: the clock source '%s' is not locked)", sdr_cal_clock(0));
 		return;

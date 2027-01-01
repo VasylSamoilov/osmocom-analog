@@ -71,15 +71,20 @@ int sdr_cal_usb_port(unsigned vendor, const unsigned *products, int n_products, 
 /* the same for an RTL2832U stick (the common vendor:product ids) */
 int sdr_cal_rtl_port(const char *serial, char *buf, size_t size);
 
+#define SDR_CAL_CLOCK_UNKNOWN	"unknown"
+
 /* A driver opened a device, before it tunes: its identity (serial, else the
  * port path; --sdr-calibration-id wins) for the directions it serves; the
  * newest entry becomes their ppm unless given (--sdr-ppm, --sdr-tx-ppm,
  * --sdr-rx-ppm) or --sdr-no-calibration. port may be NULL. clock is the clock
- * source it runs on, NULL or "" for a device with its own crystal only. */
+ * source it runs on, NULL or "" for a device with its own crystal only,
+ * SDR_CAL_CLOCK_UNKNOWN when the device did not tell it: no stored correction
+ * belongs to that one. */
 void sdr_cal_device(const char *driver, const char *serial, const char *port, const char *clock, int tx, int rx);
 /* the TX or RX device's identity as found (recalibrate stores under the one of RX); 0 or -ENOENT */
 int sdr_cal_found(int tx, char *driver, size_t dsize, char *id, size_t isize);
-/* the clock source that the TX or RX device was opened with ("internal" if it has no other) */
+/* the clock source that the TX or RX device was opened with ("internal" if it has no other, or no
+ * device is open), also of a device without an identity */
 const char *sdr_cal_clock(int tx);
 /* forget what was found (a new sdr_open) */
 void sdr_cal_reset(void);

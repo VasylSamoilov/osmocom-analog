@@ -612,7 +612,8 @@ int soapy_open(size_t channel, const char *_device_args, const char *_stream_arg
 	{
 		char *source = SoapySDRDevice_getClockSource(inst->sdr);
 
-		sdr_cal_device("soapy", serial, port, source, tx_frequency != 0.0, rx_frequency != 0.0);
+		/* an empty name is the answer of a device without a choice */
+		sdr_cal_device("soapy", serial, port, source ? source : SDR_CAL_CLOCK_UNKNOWN, tx_frequency != 0.0, rx_frequency != 0.0);
 		free(source);
 	}
 

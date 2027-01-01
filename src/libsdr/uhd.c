@@ -630,7 +630,7 @@ static int uhd_open_device(size_t channel, const char *_device_args, const char 
 			}
 		}
 		if (uhd_usrp_get_clock_source(inst->usrp, 0, source, sizeof(source)) != UHD_ERROR_NONE)
-			source[0] = '\0';
+			strcpy(source, SDR_CAL_CLOCK_UNKNOWN);
 		sdr_cal_device("uhd", serial, NULL, source, tx_frequency != 0.0, rx_frequency != 0.0);
 	}
 
