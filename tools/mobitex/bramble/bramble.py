@@ -62,14 +62,15 @@ that Bramble has heard from; the message goes to its inbox as a mail from <sende
 Unknown or invalid: 0xFE 0x23.
 
 A handheld gets a service book (its e-mail service record, gateway route included) before the
-first mail Bramble sends it or the first datagram it sends; Bramble keeps in
-spool/state/<MAN>.json that it has one. Not done: the handheld's registration with a real
+first mail Bramble sends it or the first datagram it sends. A record that is new or has changed is
+sent in the same way, and a mail tells the user about it; what the handheld has acknowledged is in
+spool/state/<MAN>.json (service_book.py prints it). Not done: the handheld's registration with a real
 network's registrar. Mail for a handheld with a key waits until it has its record.
 
 Modules: settings.py (the environment), handheld.py (what Bramble keeps per handheld), delivery.py
-(datagrams to the handheld), mailin.py and mailout.py (mail from and to it), services.py
-(registration, browser, PIN messages, lookup), rimproto.py and rimlz.py (the formats), ippp.py and
-wml.py (the browser's protocol and pages).
+(datagrams to the handheld), mailin.py and mailout.py (mail from and to it), service_book.py (its
+service records), services.py (registration, browser, PIN messages, lookup), rimproto.py and
+rimlz.py (the formats), ippp.py and wml.py (the browser's protocol and pages).
 """
 
 import os
@@ -85,6 +86,7 @@ from delivery import Delivery
 from handheld import Handheld
 from mailin import MailIn
 from mailout import MailOut
+from service_book import NOTICE_PATH, RECORD_PATH, ServiceBook
 from services import Services
 from settings import BASE_HOST, BASE_PORT, CT_DATA, KEYS, LISTEN, MAN, REG_MAN, REG_PORT, SPOOL, log
 
@@ -99,9 +101,9 @@ STRANGERS_LOGGED = 100      # addresses logged at most when datagrams come from 
 HEADER_BYTES = 8            # type, MAN, sender, class/type
 
 
-class Bramble(Delivery, MailIn, MailOut, Services):
+class Bramble(Delivery, MailIn, MailOut, ServiceBook, Services):
     """The gateway: the base's datagrams in, the parts of the gateway (delivery, mail in and out,
-    services) for what they carry"""
+    service book, services) for what they carry"""
 
     def __init__(self):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
@@ -124,11 +126,8 @@ class Bramble(Delivery, MailIn, MailOut, Services):
         h.inflight.pop(p.id, None)
         f = h.sending.pop(p.id, None)
         log('MAN %06X: datagram %d acknowledged%s' % (h.man, p.id, f and ' (%s)' % os.path.basename(f) or ''))
-        if f and f.startswith('sb:'):
-            uid = f[3:]
-            h.sb_sent.pop(uid, None)
-            h.state['service_books'] = sorted(set(h.state.get('service_books', [])) | {uid})
-            h.save()
+        if f and f.startswith((RECORD_PATH, NOTICE_PATH)):
+            self.service_acknowledged(h, f)
         elif f and not f.startswith('pin:'):
             h.refs.pop(f, None)
             self.delivered(h.man, f)

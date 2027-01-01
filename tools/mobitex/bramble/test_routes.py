@@ -34,6 +34,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 4099
 GW = 0x0186BF
 REG_PORT = 3                    # MDP port of the registration
+SERVICES = 3                    # service records of a handheld: mail, lookup, web
 A = 1000001         # the sender (MAN 0F4241)
 B = 1234567         # another handheld of ours (MAN 12D687)
 NOBODY = 7654321
@@ -71,10 +72,12 @@ class Base:
         self.s.bind(('127.0.0.1', 0))
         self.s.settimeout(0.2)
         self.asm = {}
+        self.acknowledge = True
         self.got = []           # (MAN, kind, value)
         self.did = {}
         self.records = {}       # MAN -> service records it got
         self.routes = []        # (MAN, answer to its registration request)
+        self.notices = []       # (MAN, text) of the mails about new or changed services
 
     def send(self, data):
         self.s.sendto(data, ('127.0.0.1', PORT))
@@ -107,7 +110,7 @@ class Base:
         dg = self.asm.setdefault(man, rp.MdpAssembler()).add(p)
         if not dg:
             return None
-        if dg.ack:
+        if dg.ack and self.acknowledge:
             self.mpak(man, bytes([dg.id]))
         return man, dg
 
@@ -126,6 +129,10 @@ class Base:
                     self.records.setdefault(man, []).append(rp.container_parse(g.content)[0])
                 continue
             content, meta = rp.container_parse(g.content, KEYS.get(man))
+            if b'Services updated' in content:
+                assert not meta['coding'] & rp.CIPHER_MASK, 'readable without the key'
+                self.notices.append((man, answer(content)[1]))
+                continue
             assert bool(meta['coding'] & rp.CIPHER_MASK) == (man in KEYS), 'mail enciphered only with a key'
             assert g.fields == [(rp.GME_TAG_GATEWAY, b'G101102' if man in KEYS else b'G101101')]
             self.got.append((man,) + answer(content))
@@ -253,6 +260,7 @@ def check_registration(b):
     b.mpak(B, b'\x00')
     b.poll(time.time() + 1)
     assert b.records[B] == first, 'the records are not repeated without a request'
+    assert not b.notices, 'no notice about the first set of records'
     b.did[B] = b.did.get(B, 0) % 127 + 1
     for part in rp.mdp_build(b.did[B], b'\x22\x07', sport=REG_PORT, dport=REG_PORT):
         b.mpak(B, part)
@@ -261,7 +269,72 @@ def check_registration(b):
     b.mpak(B, b'\x00')
     b.poll(time.time() + 1)
     assert b.records[B] == first * 2, 'the records are sent again after the request'
+    assert [man for man, _ in b.notices] == [B], 'one notice about them'
     print('registration: route answered, the %d service records sent again' % len(first))
+
+
+def services_of(spool, man, drop=False):
+    """The status of a handheld's services; drop: take it out of the state file"""
+    path = os.path.join(spool, 'state', '%06X.json' % man)
+    with open(path) as f:
+        state = json.load(f)
+    services = state.pop('services')
+    if drop:
+        with open(path, 'w') as f:
+            json.dump(state, f)
+    return services
+
+
+def start(env, log):
+    """Bramble and a base that has said hello to it"""
+    br = subprocess.Popen([sys.executable, os.path.join(HERE, 'bramble.py')], env=env, stdout=log,
+                          stderr=subprocess.STDOUT)
+    time.sleep(0.8)
+    b = Base()
+    b.send(b'\x5F')
+    return br, b
+
+
+def stop(br):
+    br.terminate()
+    br.wait()
+
+
+def after_restart(env, log, man, acknowledge=True):
+    """(records, notices) that a handheld gets when it is heard after a start of Bramble"""
+    br, b = start(env, log)
+    try:
+        b.acknowledge = acknowledge
+        b.mpak(man, b'\x00')
+        b.poll(time.time() + 1.5)
+    finally:
+        stop(br)
+    return b.records.get(man, []), b.notices
+
+
+def check_versions(env, log, spool):
+    """A state file without versions counts as up to date; a changed record is sent with its flags reset,
+    then acknowledged and announced in one notice; records that have not changed are not sent"""
+    services_of(spool, B, drop=True)
+    assert after_restart(env, log, B) == ([], []), 'nothing changed'
+    assert all('version' in e for e in services_of(spool, B).values())
+    changed = dict(env, BRAMBLE_DOMAIN='changed.local')
+    records, notices = after_restart(changed, log, B, acknowledge=False)
+    assert len(records) == SERVICES and not notices, 'no notice before the records are acknowledged'
+    assert all(e['sent'] and e['notify'] and not e['received'] and not e['notified']
+               for e in services_of(spool, B).values()), 'the flags are reset'
+    records, notices = after_restart(changed, log, B)
+    assert len(records) == SERVICES and len(notices) == 1, 'changed records are sent, with one notice'
+    assert 'Bramble, Bramble lookup, Bramble web' in notices[0][1], notices
+    assert all(e['received'] and e['notified'] and e['notice_received']
+               for e in services_of(spool, B).values())
+    assert after_restart(changed, log, B) == ([], []), 'sent once'
+    records, notices = after_restart(dict(changed, BRAMBLE_ADDRESS_TYPES='0x041E'), log, B)
+    assert len(records) == 1 and 'handheld: Bramble.' in notices[0][1], 'only the mail record has changed'
+    status = subprocess.run([sys.executable, os.path.join(HERE, 'service_book.py')], env=env, check=True,
+                            stdout=subprocess.PIPE, text=True).stdout
+    assert 'handheld %06X' % B in status and 'notice received 20' in status, status
+    print('versions: a changed service is sent again, its flags reset, acknowledged, and announced once')
 
 
 def check_hook_hangs(b):
@@ -317,21 +390,18 @@ def main():
                BRAMBLE_KEYS=write_key(os.path.join(tmp, 'keys')), BRAMBLE_HOOKS=os.path.abspath(hooks),
                PYTHONDONTWRITEBYTECODE='1', BRAMBLE_HOOK_TIMEOUT='3' if standin else '60')
     log = open(os.path.join(tmp, 'bramble.log'), 'w')
-    br = subprocess.Popen([sys.executable, os.path.join(HERE, 'bramble.py')], env=env, stdout=log,
-                          stderr=subprocess.STDOUT)
+    br, b = start(env, log)
     ok = False
     try:
-        time.sleep(0.8)
-        b = Base()
-        b.send(b'\x5F')
         # B is heard from first (a mail of its own), so it is a handheld of ours
         b.mail(B, 'frank@example.org', 'hi', 'B is here.\n', 100)
         assert b.wait(B, 'confirm', 100) == (100, ['frank@example.org'])
         run_checks(b, spool, hooks, standin)
+        stop(br)
+        check_versions(env, log, spool)
         ok = True
     finally:
-        br.terminate()
-        br.wait()
+        stop(br)
         log.close()
         if ok:
             shutil.rmtree(tmp)

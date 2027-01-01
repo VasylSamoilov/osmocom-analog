@@ -1,12 +1,10 @@
-"""Mail to the handheld: the files of spool/inbox/<MAN>/ as mails (or notices), and the service books a
-handheld needs before any of them"""
+"""Mail to the handheld: the files of spool/inbox/<MAN>/ as mails (or notices)"""
 import email.parser
 import os
 import time
 
 import rimproto as rp
-from settings import (ADDRESS_TYPES, ALP_SERVICE, FIRST, IPPP_SERVICE, KEY_NAME, KEY_SERVICE, KEYS, MAN,
-                      REF_MAX, SENT_KEEP, SERVICE, SERVICE_BOOK_AGAIN_S, SPOOL, address_of, log)
+from settings import FIRST, KEYS, REF_MAX, SENT_KEEP, SPOOL, log
 
 NOTICE_KINDS = ('system', 'network', 'registration')
 CONFIRM_READ = b'\x02'          # field 0xF8: a read receipt is asked
@@ -29,31 +27,6 @@ def _text_and_attachments(msg):
 
 class MailOut:
     """Mail to the handheld (a part of Bramble)"""
-
-    def ensure_service_book(self, h):
-        """The handheld's programs have no service without a service record (mail: CMIME,
-        address lookup: ALP). A record with a UID that the handheld has may need the user's
-        consent on the handheld (see rimproto.py), so none is repeated needlessly. A record
-        counts as given when the handheld acknowledges it; one that came back or is not
-        acknowledged within two minutes is sent again."""
-        have = set(h.state.get('service_books', []))
-        if h.state.get('service_book'):
-            have.add(h.state['service_book'])
-        key = KEYS.get(h.man)
-        mail_uid = (KEY_SERVICE if key else SERVICE).decode()
-        mail_name = 'Bramble secure' if key else 'Bramble'
-        for cid, uid, name, desc, types in (
-                ('CMIME', mail_uid, mail_name, 'Bramble gateway', ADDRESS_TYPES),
-                ('ALP', ALP_SERVICE.decode(), 'Bramble lookup', 'Bramble address lookup', None),
-                ('IPPP', IPPP_SERVICE.decode(), 'Bramble web', 'Bramble web gateway', None)):
-            if uid in have or time.time() - h.sb_sent.get(uid, 0) < SERVICE_BOOK_AGAIN_S:
-                continue
-            rec = rp.service_book_build(uid, MAN, name=name, address=address_of(h.man), cid=cid,
-                                        description=desc, address_types=types,
-                                        key=key if cid == 'CMIME' else None, key_name=KEY_NAME)
-            self.send_datagram(h, rp.service_book_gme(h.new_txid(), rec), 'service book %s (%s)' % (uid, cid),
-                               'sb:' + uid)
-            h.sb_sent[uid] = time.time()
 
     def scan_inbox(self):
         root = os.path.join(SPOOL, 'inbox')

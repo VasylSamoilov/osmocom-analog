@@ -5,6 +5,7 @@ import time
 
 import rimproto as rp
 from handheld import Outgoing
+from service_book import NOTICE_PATH, RECORD_PATH
 from settings import (CT_DATA, KEY_NAME, KEY_SERVICE, KEYS, LOST_AFTER, MAN, RESENDS, RETRY_AFTER_S, SERVICE,
                       SPOOL, STORED, WINDOW, backoff, log)
 
@@ -76,8 +77,8 @@ class Delivery:
                 del h.inflight[did]
                 f = h.sending.pop(did, None)
                 log('MAN %06X: %s (datagram %d) not acknowledged, given up' % (h.man, item.what, did))
-                if f and f.startswith('sb:'):
-                    h.sb_sent.pop(f[3:], None)
+                if f and f.startswith((RECORD_PATH, NOTICE_PATH)):
+                    self.service_lost(h, f)
                 elif f and not f.startswith('pin:'):
                     h.retry[f] = now + RETRY_AFTER_S
             self.expire_browser(h, now)
@@ -106,9 +107,8 @@ class Delivery:
         # the handheld is out of reach: hold the rest instead of sending it into the void
         h.hold = max(h.hold, time.time() + backoff(item.tries if item else 1))
         self.pump(h)
-        if f and f.startswith('sb:'):
-            h.sb_sent.pop(f[3:], None)      # sent again with the next mail or contact
-            log('MAN %06X: service book %s not delivered, sent again later' % (man, f[3:]))
+        if f and f.startswith((RECORD_PATH, NOTICE_PATH)):
+            self.service_lost(h, f)
         elif f and f.startswith('pin:'):
             log('MAN %06X: relayed PIN message not delivered' % man)
         elif f:

@@ -17,7 +17,7 @@ class Outgoing:
     """An envelope for a handheld, waiting or in flight"""
     envelope: bytes
     what: str                   # for the log
-    path: Optional[str]         # its inbox file, 'sb:<UID>' or 'pin:<MAN>'; None for a reply or notice
+    path: Optional[str]         # its inbox file, 'sb:<UID>', 'sbnote:<UIDs>' or 'pin:<MAN>'; None for a reply
     tries: int = 0              # times it came back
     not_before: float = 0.0     # waiting: not sent before this time
     sent: float = 0.0           # in flight: when it was sent
@@ -35,6 +35,7 @@ class Handheld:
         self.inflight = {}      # datagram id -> Outgoing sent, not yet acknowledged
         self.hold = 0           # after a return: send nothing new before this time
         self.sb_sent = {}       # service book UID -> time sent, until acknowledged
+        self.sb_notice = 0      # time the mail about new services was sent, until acknowledged
         self.web = {}           # browser connection id -> ippp.Connection
         self.txid = int(time.time()) & TXID_MASK
         self.state_file = state_file(man)
@@ -74,6 +75,7 @@ class Handheld:
         for k in ('service_books', 'service_book', 'key_in_use'):
             self.state.pop(k, None)
         self.sb_sent.clear()
+        self.sb_notice = 0
 
     def note_key_use(self, encrypted):
         """Whether the last mail of a handheld with a key was encrypted: in its state file (key_in_use),

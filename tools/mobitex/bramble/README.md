@@ -14,6 +14,7 @@ The format, layer by layer, is in `docs/mobitex/blackberry.md` and at the top of
 Files: `bramble.py` (the datagrams from the base and the loop), `settings.py` (the environment
 and the log), `handheld.py` (what is kept per handheld), `delivery.py` (datagrams to the
 handheld, resends and give-ups), `mailin.py` and `mailout.py` (mail from and to the handheld),
+`service_book.py` (the service records and their status),
 `services.py` (registration, browser, PIN messages, address lookup), `rimproto.py` and
 `rimlz.py` (the formats), `ippp.py` and `wml.py` (the browser's protocol and pages).
 
@@ -40,8 +41,22 @@ Before its first mail to a handheld (or when a handheld first sends something) B
 a service book: its e-mail service record with the gateway route (`spool/state/<MAN>.json`
 remembers it). A registration request makes Bramble send the service book again: a wiped handheld
 sends one on its own, and the menu item Register Now in its Network Settings sends one too. The base
-says hello to Bramble when it starts, so mail can go to a handheld that has not sent anything. A state file that cannot be read is kept as `<MAN>.json.bad`, and the
-handheld's mails get reference ids from the clock, not again from 1.
+says hello to Bramble when it starts, so mail can go to a handheld that has not sent anything. A state
+file that cannot be read is kept as `<MAN>.json.bad`, and the handheld's mails get reference ids from
+the clock, not again from 1.
+
+A record that is new or whose contents have changed (name, gateway, address, key) is sent at the next
+contact without a request. When the handheld has acknowledged it, one mail, "Services updated", names the
+services and asks the user to accept bold entries; there is none for the first set of records. The mail
+is not encrypted, so that it can be read before a new key is accepted. The status of each service:
+
+```sh
+BRAMBLE_SPOOL=spool python3 service_book.py
+```
+
+It shows when the record was sent and received, and when the user was notified and that mail was
+received. These times start again when a service is new or changes. "Received" is the handheld's
+acknowledgement; whether the user has accepted the record is not reported to Bramble.
 
 Encrypted mail: `BRAMBLE_KEYS=<dir>` names a directory with a file `<MAN>.key` (MAN in hex) per
 handheld: 32 hex digits, its master key, and after a space its e-mail address if it is not
