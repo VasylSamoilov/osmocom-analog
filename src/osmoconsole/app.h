@@ -21,7 +21,7 @@
 enum page { PAGE_OVERVIEW, PAGE_PROGRAM };
 
 /* What the page of a program shows */
-enum view { VIEW_OWN, VIEW_COMPONENTS, VIEW_PAGER, VIEW_NETWORK, VIEW_RADIO };
+enum view { VIEW_OWN, VIEW_COMPONENTS, VIEW_PAGER, VIEW_NETWORK, VIEW_TELEPHONE, VIEW_RADIO };
 
 /* The panel of the program page that has the keys */
 enum panel { PANEL_COMPONENTS, PANEL_VALUES };
@@ -150,6 +150,13 @@ int network_is(const link_t *link);
 void network_draw(app_t *app, int row, int rows);
 void network_key(app_t *app, enum key key, const char *text);
 void network_wants(const link_t *link, wants_t *wants, double every);
+
+/* telephone.c. rings: the number of a phone whose call nobody has answered yet, or NULL */
+int telephone_is(const link_t *link);
+const char *telephone_rings(const link_t *link);
+void telephone_draw(app_t *app, int row, int rows);
+void telephone_key(app_t *app, enum key key, const char *text);
+void telephone_wants(const link_t *link, wants_t *wants, double every);
 
 /* radio.c. is: 1 if the program has a radio */
 int radio_is(const link_t *link);

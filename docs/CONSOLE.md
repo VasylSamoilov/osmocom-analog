@@ -37,6 +37,11 @@ name and note of a phone and the orders to it, the release of a call, the cancel
 sends a short message to the selected phone, Enter shows everything about the row, for a phone also what
 has happened with it. `v` changes to the page of its components and back.
 
+**The page of the telephone** (osmo-phone) has its calls and those that are over. `d` dials, `a` answers
+the selected call or the one that rings, `h` hangs up; a call that rings here is refused with cause 21 of ITU-T Q.850. A call
+that rings is told above the keys of every page, with the key of the page to answer it on. The console
+has no sound; the web pages have it.
+
 **The page of the radio**, key `r` on the page of any program that has one, shows both directions side by
 side from 110 columns on: gain, antenna, analog bandwidth, frequency correction and recording, each with
 what the device uses, the levels and the counters of lost samples. Below are the clock and the channels.
@@ -79,6 +84,7 @@ started, or with `kill` and the process number of the overview.
 | Enter | open the program or the component; edit the setting; run the action; show the whole value |
 | `n`, `X` | start a program; stop the selected one |
 | `m`, `c` | of a pager program: a new message; take the selected one out of the queue |
+| `d`, `a`, `h` | of the telephone: dial, answer, hang up |
 | `r` | the radio of a program, and back |
 | `a`, `s` | of a phone network: what can be done with the selected row; a short message |
 | `v` | of a pager program or a phone network: its own page, or all its components |

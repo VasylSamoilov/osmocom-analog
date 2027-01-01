@@ -28,6 +28,7 @@ libosmoconsole_a_SOURCES = \
 	radio.c \
 	radios.c \
 	show.c \
+	telephone.c \
 	start.c \
 	start_keys.c
 

@@ -11,6 +11,7 @@
 #define FRAME_ROWS	4		/* header, tabs, status and keys */
 #define HASH_FACTOR	1000003UL	/* a prime above all values of a byte */
 #define CLOCK_COLS	8		/* "HH:MM:SS" */
+#define CALLS_EVERY	0.5		/* of the calls of a telephone (s) */
 
 void app_init(app_t *app, const char *dir)
 {
@@ -38,6 +39,8 @@ enum view app_own_view(const link_t *link)
 		return VIEW_NETWORK;
 	if (pager_is(link))
 		return VIEW_PAGER;
+	if (telephone_is(link))
+		return VIEW_TELEPHONE;
 	/* a program that is only there for the radio */
 	return (!strcmp(text_of(link->hello.nodes, "kind"), "backend") && radio_is(link)) ? VIEW_RADIO : VIEW_COMPONENTS;
 }
@@ -173,6 +176,29 @@ static void draw_tabs(app_t *app)
 		col = draw_tab(app, col, i + 1, app->links.list[i]->name, i == current);
 }
 
+/* The line above the keys: what has just been said, and a call that rings */
+static void draw_status(app_t *app)
+{
+	screen_t *screen = &app->screen;
+	char text[TEXT_MAX_BYTES];
+	const char *caller;
+	int i, width;
+
+	screen_put(screen, screen->rows - 2, 1, screen->cols - 2, app->status_look, app->status);
+	for (i = 0; i < app->links.count; i++) {
+		caller = app->links.list[i]->ready ? telephone_rings(app->links.list[i]) : NULL;
+		if (!caller)
+			continue;
+		if (i < 9)
+			snprintf(text, sizeof(text), " Call from %.40s: key %d ", caller, i + 1);
+		else
+			snprintf(text, sizeof(text), " Call from %.40s ", caller);
+		width = layout_limit(text_columns(text), 0, screen->cols / 2);
+		screen_put(screen, screen->rows - 2, screen->cols - width, width, LOOK_YELLOW | LOOK_BOLD, text);
+		return;
+	}
+}
+
 void app_draw(app_t *app)
 {
 	screen_t *screen = &app->screen;
@@ -188,7 +214,7 @@ void app_draw(app_t *app)
 		program_draw(app, 2, screen->rows - FRAME_ROWS);
 	else
 		overview_draw(app, 2, screen->rows - FRAME_ROWS);
-	screen_put(screen, screen->rows - 2, 1, screen->cols - 2, app->status_look, app->status);
+	draw_status(app);
 	dialog_draw(app);
 }
 
@@ -224,6 +250,8 @@ void app_subscribe(app_t *app)
 		if (!link->ready || link->held_for == key)
 			continue;
 		memset(&wants, 0, sizeof(wants));
+		/* a call that rings is told on every page */
+		telephone_wants(link, &wants, CALLS_EVERY);
 		if (app->page == PAGE_OVERVIEW)
 			overview_wants(link, &wants);
 		else if (!strcmp(link->name, app->program)) {

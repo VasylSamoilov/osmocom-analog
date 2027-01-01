@@ -3,7 +3,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <time.h>
 #include "../libconsole/print.h"
 #include "app.h"
 
@@ -144,42 +143,6 @@ static void add_number(words_t *out, const network_t *net, const char *number)
 	words_add(out, ")");
 }
 
-static void add_status(words_t *out, const component_t *component, const char *name)
-{
-	const json_node_t *value = component ? component_value(component, name) : NULL;
-
-	if (value && value->type != JSON_NULL && !(value->type == JSON_STRING && !value->text[0]))
-		show_value(out, value, component_item(component, "status", name));
-	else
-		words_add(out, "-");
-}
-
-static void add_moment(words_t *out, const component_t *component, const char *name, const char *none)
-{
-	const json_node_t *value = component_value(component, name);
-
-	if (value && value->type == JSON_NUMBER)
-		show_moment(out, strtod(value->text, NULL));
-	else
-		words_add(out, none);
-}
-
-/* The time since then, as minutes and seconds */
-static void add_since(words_t *out, const component_t *component, const char *name)
-{
-	const json_node_t *value = component_value(component, name);
-	char text[40] = "-";
-	long seconds;
-
-	if (value && value->type == JSON_NUMBER) {
-		seconds = (long)difftime(link_second(), (time_t)strtod(value->text, NULL));
-		if (seconds < 0)
-			seconds = 0;
-		snprintf(text, sizeof(text), "%ld:%02ld", seconds / 60, seconds % 60);
-	}
-	words_add(out, text);
-}
-
 static void add_parties(words_t *out, const network_t *net, const char *caller, const char *called)
 {
 	add_number(out, net, caller);
@@ -254,7 +217,7 @@ static void add_event(words_t *out, const network_t *net, const happening_t *eve
 		if (is_phone(n->key))
 			add_number(out, net, n->text);
 		else
-			show_value(out, n, NULL);
+			show_value(out, n, list_event_item(&net->link->model, event, n->key));
 	}
 }
 
@@ -293,14 +256,14 @@ static void add_channel_cell(words_t *out, const network_t *net, int row, int co
 	const component_t *receiver = model_find(&net->link->model, value_text(channel, "iq_rx"));
 
 	switch (column) {
-	case 0: add_status(out, channel, "channel"); break;
-	case 1: add_status(out, channel, "type"); break;
-	case 2: add_status(out, channel, "state"); break;
+	case 0: list_add_status(out, channel, "channel"); break;
+	case 1: list_add_status(out, channel, "type"); break;
+	case 2: list_add_status(out, channel, "state"); break;
 	case 3: add_phones(out, net, channel); break;
-	case 4: add_status(out, channel, "tx_freq"); break;
-	case 5: add_status(out, channel, "rx_freq"); break;
-	case 6: add_status(out, receiver, "level"); break;
-	default: add_status(out, receiver, "offset"); break;
+	case 4: list_add_status(out, channel, "tx_freq"); break;
+	case 5: list_add_status(out, channel, "rx_freq"); break;
+	case 6: list_add_status(out, receiver, "level"); break;
+	default: list_add_status(out, receiver, "offset"); break;
 	}
 }
 
@@ -310,18 +273,18 @@ static void add_phone_cell(words_t *out, const network_t *net, int row, int colu
 	const char *call = value_text(phone, "call");
 
 	switch (column) {
-	case 0: add_status(out, phone, "number"); break;
-	case 1: add_status(out, phone, "name"); break;
+	case 0: list_add_status(out, phone, "number"); break;
+	case 1: list_add_status(out, phone, "name"); break;
 	case 2:
 		if (call[0] && strcmp(call, "0")) {
 			words_add(out, "in call ");
 			words_add(out, call);
 		} else {
-			add_status(out, phone, "state");
+			list_add_status(out, phone, "state");
 		}
 		break;
-	case 3: add_status(out, phone, "channel"); break;
-	default: add_moment(out, phone, "last_at", "-"); break;
+	case 3: list_add_status(out, phone, "channel"); break;
+	default: list_add_moment(out, phone, "last_at", "-"); break;
 	}
 }
 
@@ -332,13 +295,13 @@ static void add_call_cell(words_t *out, const network_t *net, int row, int colum
 	switch (column) {
 	case 0: words_add(out, net->lists[LIST_CALLS].keys[row]); break;
 	case 1:
-		add_status(out, call, "state");
+		list_add_status(out, call, "state");
 		if (!strcmp(value_text(call, "held"), "true"))
 			words_add(out, ", held");
 		break;
 	case 2: add_parties(out, net, value_text(call, "caller"), value_text(call, "called")); break;
-	case 3: add_status(out, call, "channel"); break;
-	default: add_since(out, call, "started_at"); break;
+	case 3: list_add_status(out, call, "channel"); break;
+	default: list_add_since(out, call, "started_at"); break;
 	}
 }
 
@@ -349,9 +312,9 @@ static void add_message_cell(words_t *out, const network_t *net, int row, int co
 	switch (column) {
 	case 0: words_add(out, net->lists[LIST_MESSAGES].keys[row]); break;
 	case 1: add_number(out, net, value_text(message, "to")); break;
-	case 2: add_status(out, message, "text"); break;
-	case 3: add_status(out, message, "state"); break;
-	default: add_moment(out, message, "due_at", "at once"); break;
+	case 2: list_add_status(out, message, "text"); break;
+	case 3: list_add_status(out, message, "state"); break;
+	default: list_add_moment(out, message, "due_at", "at once"); break;
 	}
 }
 
@@ -538,7 +501,7 @@ static void show_row(app_t *app, const network_t *net, int which, int at)
 		return;
 	if (which == LIST_ACTIVITY) {
 		snprintf(title, sizeof(title), "%.250s", list->events[at]->addr);
-		list_put_event(to, list->events[at]);
+		list_put_event(to, &net->link->model, list->events[at]);
 	} else {
 		snprintf(title, sizeof(title), "%s %s", titles[which], list->keys[at]);
 		list_put_component(to, list->components[at]);

@@ -21,10 +21,11 @@ void answer_put(FILE *to, const char *text)
 	}
 }
 
-/* Show the answer as osmo-ctl prints it. empty: what is said when there is nothing in it */
-static void show_answer(app_t *app, const json_node_t *answer, const char *empty)
+/* Show the answer as osmo-ctl prints it. empty: what is said when there is nothing in it.
+ * short_line: one line that fits is shown above the keys, no window is opened for it */
+static void show_answer(app_t *app, const json_node_t *answer, const char *empty, int short_line)
 {
-	char *text = NULL;
+	char *text = NULL, line[TEXT_MAX_BYTES];
 	size_t len;
 	FILE *to = open_memstream(&text, &len);
 	const print_t print = { .out = to, .notes = to, .text = answer_put };
@@ -33,6 +34,13 @@ static void show_answer(app_t *app, const json_node_t *answer, const char *empty
 		return;
 	print_answer(&print, answer);
 	fclose(to);
+	if (short_line && text && text[0] && strchr(text, '\n') == text + strlen(text) - 1 && text_columns(text) < app->screen.cols - 10) {
+		text[strlen(text) - 1] = '\0';
+		snprintf(line, sizeof(line), "Done: %.600s", text);
+		free(text);
+		app_status(app, LOOK_GREEN, line);
+		return;
+	}
 	if (text && text[0]) {
 		dialog_text(app, app->asked.title, text);
 		return;
@@ -130,7 +138,7 @@ void answer_take(app_t *app, const json_node_t *answer)
 	app->asked.purpose = FOR_NOTHING;
 	app->status[0] = '\0';
 	if (purpose == FOR_LINE && app->dialog.kind == DIALOG_NONE) {
-		show_answer(app, answer, "Done.");
+		show_answer(app, answer, "Done.", 0);
 	} else if (strcmp(text_of(answer, "ok"), "true")) {
 		show_refusal(app, answer);
 	} else if (purpose == FOR_SETTING) {
@@ -139,7 +147,7 @@ void answer_take(app_t *app, const json_node_t *answer)
 		show_saved(app, answer);
 	} else if (app->dialog.waiting) {
 		dialog_close(app);
-		show_answer(app, answer, "Done.");
+		show_answer(app, answer, "Done.", 1);
 	} else {
 		app_status(app, LOOK_GREEN, "Done.");
 	}

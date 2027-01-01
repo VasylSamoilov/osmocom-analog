@@ -237,7 +237,7 @@ void pager_draw(app_t *app, int row, int rows)
  */
 
 /* Enter: the whole message */
-static void show_row(app_t *app, const list_t *list, int at)
+static void show_row(app_t *app, const model_t *model, const list_t *list, int at)
 {
 	char title[LINK_ADDR_MAX], *text = NULL;
 	size_t len;
@@ -247,7 +247,7 @@ static void show_row(app_t *app, const list_t *list, int at)
 		return;
 	if (list->events) {
 		snprintf(title, sizeof(title), "%s", json_get(list->events[at]->values.nodes, "msg") ? "Sent" : "Received");
-		list_put_event(to, list->events[at]);
+		list_put_event(to, model, list->events[at]);
 	} else {
 		snprintf(title, sizeof(title), "Message %s", list->keys[at]);
 		list_put_component(to, list->components[at]);
@@ -301,7 +301,7 @@ void pager_key(app_t *app, enum key key, const char *text)
 	else if (key == KEY_CHAR && text[0] == 'c' && at >= 0 && which == LIST_QUEUE)
 		cancel_message(app, link, list.components[at]);
 	else if (key == KEY_ENTER && at >= 0)
-		show_row(app, &list, at);
+		show_row(app, &link->model, &list, at);
 	else
 		list_key(&list, &app->chosen[which], key, app->page_rows);
 	list_free(&list);

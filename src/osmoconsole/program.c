@@ -245,6 +245,7 @@ void program_draw(app_t *app, int row, int rows)
 	switch (app_view(app)) {
 	case VIEW_PAGER: pager_draw(app, row, rows); break;
 	case VIEW_NETWORK: network_draw(app, row, rows); break;
+	case VIEW_TELEPHONE: telephone_draw(app, row, rows); break;
 	case VIEW_RADIO: radio_draw(app, row, rows); break;
 	default: draw_components(app, row, rows); break;
 	}
@@ -442,6 +443,8 @@ void program_key(app_t *app, enum key key, const char *text)
 			pager_key(app, key, text);
 		else if (view == VIEW_NETWORK)
 			network_key(app, key, text);
+		else if (view == VIEW_TELEPHONE)
+			telephone_key(app, key, text);
 		else
 			radio_key(app, key);
 		return;

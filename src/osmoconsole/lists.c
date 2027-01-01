@@ -2,6 +2,8 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include "../libconsole/print.h"
 #include "app.h"
 
 void list_children(list_t *list, const model_t *model, const char *parent, int (*take)(const char *name))
@@ -106,6 +108,45 @@ void list_none(screen_t *screen, const place_t *place, const char *text)
 }
 
 /*
+ * Texts of cells
+ */
+
+void list_add_status(words_t *out, const component_t *component, const char *name)
+{
+	const json_node_t *value = component ? component_value(component, name) : NULL;
+
+	if (value && value->type != JSON_NULL && !(value->type == JSON_STRING && !value->text[0]))
+		show_value(out, value, component_item(component, "status", name));
+	else
+		words_add(out, "-");
+}
+
+void list_add_moment(words_t *out, const component_t *component, const char *name, const char *none)
+{
+	const json_node_t *value = component_value(component, name);
+
+	if (value && value->type == JSON_NUMBER)
+		show_moment(out, strtod(value->text, NULL));
+	else
+		words_add(out, none);
+}
+
+void list_add_since(words_t *out, const component_t *component, const char *name)
+{
+	const json_node_t *value = component_value(component, name);
+	char text[40] = "-";
+	long seconds;
+
+	if (value && value->type == JSON_NUMBER) {
+		seconds = (long)difftime(link_second(), (time_t)strtod(value->text, NULL));
+		if (seconds < 0)
+			seconds = 0;
+		snprintf(text, sizeof(text), "%ld:%02ld", seconds / 60, seconds % 60);
+	}
+	words_add(out, text);
+}
+
+/*
  * All values of a row
  */
 
@@ -130,10 +171,27 @@ void list_put_component(FILE *to, const component_t *component)
 		list_put_value(to, component->values[i].name, component->values[i].doc.nodes, component_item(component, "status", component->values[i].name));
 }
 
-void list_put_event(FILE *to, const happening_t *event)
+const json_node_t *list_event_item(const model_t *model, const happening_t *event, const char *name)
+{
+	const json_node_t *values, *n;
+	char path[200];
+	size_t len;
+	const char *what = path_split(event->addr, &len);
+
+	if (!what || len >= sizeof(path))
+		return NULL;
+	memcpy(path, event->addr, len);
+	path[len] = '\0';
+	values = json_get(component_item(model_find(model, path), "events", what), "values");
+	for (n = values ? values->child : NULL; n && strcmp(text_of(n, "name"), name); n = n->next)
+		;
+	return n;
+}
+
+void list_put_event(FILE *to, const model_t *model, const happening_t *event)
 {
 	const json_node_t *n;
 
 	for (n = event->values.nodes ? event->values.nodes->child : NULL; n; n = n->next)
-		list_put_value(to, n->key, n, NULL);
+		list_put_value(to, n->key, n, list_event_item(model, event, n->key));
 }

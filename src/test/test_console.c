@@ -658,6 +658,7 @@ static void test_views(void)
 	check(view_of("{\"components\":[{\"path\":\"net\",\"actions\":[{\"name\":\"page\"}]}]}") == VIEW_COMPONENTS, "an action of this name without a queue");
 	check(view_of("{\"components\":[{\"path\":\"net\"},{\"path\":\"net/calls\"}]}") == VIEW_NETWORK, "a phone network");
 	check(view_of("{\"components\":[{\"path\":\"phone\"},{\"path\":\"phone/calls\"}]}") == VIEW_COMPONENTS, "the telephone is none");
+	check(view_of("{\"components\":[{\"path\":\"phone\",\"actions\":[{\"name\":\"call\"}]},{\"path\":\"phone/calls\"}]}") == VIEW_TELEPHONE, "the telephone has its own page");
 }
 
 int main(void)
