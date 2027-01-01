@@ -9,6 +9,7 @@
 #include "input.h"
 #include "links.h"
 #include "show.h"
+#include "start.h"
 
 #define NAME_MAX_BYTES	200		/* of a program, an item or a title */
 #define TEXT_MAX_BYTES	1024		/* of a value or a message in one row */
@@ -40,6 +41,8 @@ enum dialog_kind {
 	DIALOG_TEXT,			/* an answer or the help is read */
 	DIALOG_LINE,			/* a request is typed */
 	DIALOG_FILTER,			/* the filter is typed */
+	DIALOG_START,			/* a program is started */
+	DIALOG_STOP,			/* one is stopped */
 };
 
 /* An argument of an action with its value */
@@ -63,6 +66,7 @@ typedef struct dialog {
 	char			*text;		/* DIALOG_TEXT: lines */
 	int			top;		/* the first line of it that is shown */
 	int			lines, rows;	/* of the last drawing: all lines, those that are shown */
+	long			pid;		/* DIALOG_STOP: of the program */
 } dialog_t;
 
 typedef struct app {
@@ -79,6 +83,7 @@ typedef struct app {
 	int		page_rows;			/* of the list that has the keys, for PgUp and PgDn */
 	input_t		filter;
 	dialog_t	dialog;
+	start_t		start;
 	asked_t		asked;
 	char		status[TEXT_MAX_BYTES];		/* the line above the keys */
 	int		status_look;
@@ -126,6 +131,8 @@ void dialog_draw(app_t *app);
 void dialog_text(app_t *app, const char *title, char *text);	/* the text is freed by the dialog */
 void dialog_line(app_t *app);
 void dialog_filter(app_t *app);
+void dialog_start(app_t *app);
+void dialog_stop(app_t *app, const char *title, long pid);
 void dialog_setting(app_t *app, const char *addr, const json_node_t *meta, const json_node_t *value);
 void dialog_action(app_t *app, const char *addr, const json_node_t *meta);
 /* Fill dialog.choices from the choices of an item; chosen: the value of now. 0: it has none */
@@ -137,7 +144,19 @@ int form_open(dialog_t *dialog);
 void form_free(dialog_t *dialog);
 void form_key(app_t *app, enum key key, const char *text);
 
+/* start_keys.c */
+void start_open(app_t *app);
+void start_key(app_t *app, enum key key, const char *text);
+void stop_open(app_t *app);
+void stop_key(app_t *app, enum key key);
+/* Tell of the programs that have ended, for the list of start_poll_list(). 1: one has */
+int start_serve(app_t *app, const struct pollfd *fds, int count);
+
 /* answer.c */
+#define LINE_WORDS_MAX	64
+/* Divide a line into words at blanks; between "" or '' blanks belong to the word. The line is changed.
+ * Their number, or -1: a quote has no end or there are too many */
+int line_divide(char *line, char **words);
 void answer_take(app_t *app, const json_node_t *answer);
 /* Send a typed line. 0, or -1 with a message in the status line */
 int answer_send_line(app_t *app, char *line);

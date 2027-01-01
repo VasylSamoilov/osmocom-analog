@@ -10,8 +10,6 @@
 #include "../libconsole/text.h"
 #include "app.h"
 
-#define WORDS_MAX	64		/* of a line */
-
 void answer_put(FILE *to, const char *text)
 {
 	char piece[TEXT_PIECE_MAX];
@@ -147,9 +145,7 @@ void answer_take(app_t *app, const json_node_t *answer)
 	}
 }
 
-/* Divide a line into words at blanks; between "" or '' blanks belong to the word. The line is changed.
- * Their number, or -1: a quote has no end or there are too many */
-static int divide(char *line, char **words)
+int line_divide(char *line, char **words)
 {
 	char *to = line, quote;
 	int count = 0;
@@ -159,7 +155,7 @@ static int divide(char *line, char **words)
 			line++;
 		if (!*line)
 			return count;
-		if (count == WORDS_MAX)
+		if (count == LINE_WORDS_MAX)
 			return -1;
 		words[count++] = to;
 		for (quote = '\0'; *line && (quote || !isspace((unsigned char)*line)); line++) {
@@ -180,11 +176,11 @@ static int divide(char *line, char **words)
 
 int answer_send_line(app_t *app, char *line)
 {
-	char *words[WORDS_MAX], *copy = strdup(line), text[TEXT_MAX_BYTES];
+	char *words[LINE_WORDS_MAX], *copy = strdup(line), text[TEXT_MAX_BYTES];
 	const char *no_pair = NULL;
 	link_t *link = app_link(app);
 	json_out_t out = { 0 };
-	int count = copy ? divide(copy, words) : -1, rc = -1;
+	int count = copy ? line_divide(copy, words) : -1, rc = -1;
 
 	if (count < 0) {
 		app_status(app, LOOK_RED, "A quote has no end, or the line has too many words.");

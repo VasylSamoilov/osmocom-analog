@@ -7,11 +7,13 @@ it works beside them, and it can be started and ended at any time: the programs 
     osmo-console                             the programs of this user
     osmo-console tcp:127.0.0.1:4711          and one with a TCP control socket
 
-It does not start or stop programs, and it has no sound.
+It also starts programs, which go on running when it ends, and stops those it has started. It has no sound.
 
 | Option | Meaning |
 |---|---|
 | `--dir <directory>` | the directory of the control sockets, default the private one of docs/CONTROL.md |
+| `--bin-dir <directory>` | the programs that are started here, default the directory of `osmo-console` |
+| `--radios-file <file>` | the radios picked on the pages of `osmo-web`, default `~/.osmocom/analog/web-radios.json`. It is only read. |
 | `tcp:<address>:<port>` | a program on TCP, also several of them. The secret is read as `osmo-ctl` does it, from the file that `OSMO_CONTROL_SECRET` names, else from `control.secret` in the private directory. The console connects again when the connection ends. |
 
 ## The pages
@@ -27,6 +29,27 @@ columns) and what the selected one has at the right: settings, status, actions, 
 as `osmo-ctl <program> list` tells them, with their values, and the last events of the component. Below
 is the selected row with its whole value, range and default.
 
+## Start and stop a program
+
+`n` opens the start dialog on any page:
+
+- **Command**: the program and its options as in a shell, as `pocsag -T -k 466.075`. Words with blanks
+  stand between `"` or `'`, nothing else of a shell is known. The line stays for the next start.
+- **Receive with**, **Send with**: a radio that was picked and set up on the pages of `osmo-web`
+  (docs/WEB.md), or an `osmo-sdr-backend` that runs. Choose the directions that the program uses; one
+  radio for both, or two. With `nothing` in both only the typed options count.
+
+The whole command is shown below before Enter starts it.
+
+The program gets a session of its own: it goes on running when the console ends or its terminal is
+closed. What it writes is kept in `log/<program>-<process>.log` in the directory of the control sockets,
+the last 256 to 512 KB. The log is removed when the program ends with exit status 0. When it fails, the
+console shows the end of the log, and the file stays.
+
+`X` stops the selected program after a question, with SIGTERM; 3 seconds later `X` offers to kill it. This
+is only for programs that this console has started since it was opened. Others are stopped where they were
+started, or with `kill` and the process number of the overview.
+
 ## Keys
 
 | Key | |
@@ -35,6 +58,7 @@ is the selected row with its whole value, range and default.
 | Up, Down, PgUp, PgDn, Home, End | another row |
 | Tab | the other panel; the one with the double line has the keys |
 | Enter | open the program or the component; edit the setting; run the action; show the whole value |
+| `n`, `X` | start a program; stop the selected one |
 | `/` | show only the components, settings and so on with a text in their name |
 | `:` | a request in the words of `osmo-ctl`: `get`, `set`, `do`, `list`, `history`, `hello`, as `do pocsag.page to=1234567 text="Call the office"` |
 | `S` | save the changed settings in the configuration file (`config.save`) |

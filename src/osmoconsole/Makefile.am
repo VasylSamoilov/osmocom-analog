@@ -22,7 +22,10 @@ libosmoconsole_a_SOURCES = \
 	overview.c \
 	path.c \
 	program.c \
-	show.c
+	radios.c \
+	show.c \
+	start.c \
+	start_keys.c
 
 noinst_HEADERS = \
 	app.h \
@@ -32,7 +35,9 @@ noinst_HEADERS = \
 	link.h \
 	links.h \
 	model.h \
-	show.h
+	radios.h \
+	show.h \
+	start.h
 
 osmo_console_SOURCES = main.c
 

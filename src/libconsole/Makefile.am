@@ -5,6 +5,7 @@ noinst_LIBRARIES = libconsole.a
 libconsole_a_SOURCES = \
 	buffer.c \
 	child.c \
+	keeper.c \
 	keys.c \
 	layout.c \
 	lines.c \
@@ -18,6 +19,7 @@ libconsole_a_SOURCES = \
 noinst_HEADERS = \
 	buffer.h \
 	child.h \
+	keeper.h \
 	keys.h \
 	layout.h \
 	lines.h \

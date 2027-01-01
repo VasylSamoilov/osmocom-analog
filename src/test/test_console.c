@@ -6,6 +6,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <poll.h>
+#include <signal.h>
+#include <unistd.h>
+#include <sys/stat.h>
+#include "../libconsole/keeper.h"
 #include "../libconsole/keys.h"
 #include "../libconsole/layout.h"
 #include "../libconsole/screen.h"
@@ -498,6 +503,129 @@ static void test_happenings(void)
 	check(model.event_bytes == 0, "no memory is counted afterwards");
 }
 
+/*
+ * Programs that are started
+ */
+
+/* A receiver, a half duplex radio, one with both directions, and a file */
+static const char radios_text[] = "{\"saved_at\":1,\"radios\":["
+	"{\"id\":\"1\",\"driver\":\"rtl\",\"args\":\"0\",\"rate\":\"\",\"rxgain\":\" 15 \",\"rxant\":\"\",\"ppm\":\"1.5\"},"
+	"{\"id\":\"2\",\"driver\":\"soapy\",\"args\":\"driver=x\",\"txgain\":\"7\",\"rxant\":\"A\",\"correction\":\"stored\",\"parameters\":{\"duplex\":\"half\"}},"
+	"{\"id\":\"3\",\"driver\":\"uhd\",\"args\":\"\",\"clock\":\"internal\",\"rate\":\"1000000\",\"rxant\":\"RX2\",\"rxgain\":\"40\",\"txgain\":\"60\","
+	"\"timestamps\":\"1\",\"more\":\" -v  7\",\"parameters\":{\"duplex\":\"full\",\"time_stamps\":true}},"
+	"{\"id\":\"4\",\"driver\":\"file\",\"rxfile\":\"a b.wav\",\"txfile\":\"\"}]}";
+
+static int has_args(const doc_t *doc, int rx, int tx, const char *expected)
+{
+	char text[500] = "";
+	words_t words = { text, sizeof(text), 0 };
+	args_t args = { 0 };
+	int i;
+
+	radio_args(&args, (rx < 0) ? NULL : radios_at(doc, rx), (tx < 0) ? NULL : radios_at(doc, tx), 1);
+	for (i = 0; i < args.count; i++)
+		words_join(&words, "|", args.list[i]);
+	args_free(&args);
+	if (!strcmp(text, expected))
+		return 1;
+	printf("      '%s', expected '%s'\n", text, expected);
+	return 0;
+}
+
+static void test_radios(void)
+{
+	doc_t doc = { 0 };
+	args_t args = { 0 };
+	int i;
+
+	check(!doc_read(&doc, strdup(radios_text)), "the radios are read");
+	check(radio_has(radios_at(&doc, 0), "rx") && !radio_has(radios_at(&doc, 0), "tx"), "a receiver");
+	check(radio_is_half(radios_at(&doc, 1)) && radio_has(radios_at(&doc, 1), "rx") && radio_has(radios_at(&doc, 1), "tx"), "a half duplex radio");
+	check(radio_has(radios_at(&doc, 3), "rx") && !radio_has(radios_at(&doc, 3), "tx") && !radios_at(&doc, 4), "a file that is received");
+	check(has_args(&doc, 0, -1, "--sdr-rx-rtl|--sdr-rx-device-args|0|--sdr-rx-gain|15|--sdr-ppm|1.5"), "options of a receiver");
+	check(has_args(&doc, -1, 1, "--sdr-soapy|--sdr-device-args|driver=x|--sdr-tx-only|--sdr-tx-gain|7|--sdr-calibration-apply"), "options of half duplex");
+	check(has_args(&doc, 2, 2, "--sdr-uhd|--sdr-timestamps|1|--sdr-clock-source|internal|--sdr-samplerate|1000000|--sdr-rx-gain|40|--sdr-tx-gain|60|"
+		"--sdr-rx-antenna|RX2|-v|7"), "options of both directions");
+	check(has_args(&doc, -1, 2, "--sdr-uhd|--sdr-timestamps|1|--sdr-clock-source|internal|--sdr-samplerate|1000000|--sdr-tx-gain|60|--sdr-rx-antenna|RX2|-v|7"),
+		"a sender that takes its time from the receive stream");
+	check(has_args(&doc, 0, 1, "--sdr-rx-rtl|--sdr-rx-device-args|0|--sdr-rx-gain|15|--sdr-rx-ppm|1.5|--sdr-tx-soapy|--sdr-tx-device-args|driver=x|"
+		"--sdr-tx-gain|7|--sdr-calibration-apply"), "options of two radios");
+	check(has_args(&doc, 3, -1, "--sdr-rx-file|a b.wav") && has_args(&doc, -1, -1, ""), "a file, and no radio");
+	doc_free(&doc);
+	for (i = 0; i <= CHILD_ARGS_MAX; i++)
+		args_add(&args, "x");
+	check(args.failed && args.count == CHILD_ARGS_MAX && !args.list[CHILD_ARGS_MAX], "too many arguments");
+	args_free(&args);
+}
+
+static void test_radio_file(void)
+{
+	static const char *const wrong[] = { "", "{", "[]", "{\"radios\":5}", "{\"radios\":[1]}" };
+	char path[] = "test_console-XXXXXX";
+	doc_t doc = { 0 };
+	int fd = mkstemp(path), ok = fd >= 0;
+	size_t i;
+
+	check(ok && write(fd, radios_text, strlen(radios_text)) > 0 && !radios_load(&doc, path) && radios_at(&doc, 3), "the file of the radios");
+	for (i = 0; ok && i < sizeof(wrong) / sizeof(wrong[0]); i++)
+		ok = !ftruncate(fd, 0) && pwrite(fd, wrong[i], strlen(wrong[i]), 0) >= 0 && radios_load(&doc, path) < 0 && !doc.nodes;
+	check(ok, "files of another form");
+	close(fd);
+	unlink(path);
+	check(!radios_load(&doc, path) && !radios_at(&doc, 0), "no file");
+	check(radios_load(&doc, ".") < 0, "a directory");
+}
+
+/* Run a shell command until it ends. Its exit status, or -1000 */
+static int run_shell(keeper_t *keeper, const char *command, const char *dir)
+{
+	char name[] = "shell", option[] = "-c", *text = strdup(command);
+	char *argv[] = { name, option, text, NULL };
+	struct pollfd fd;
+	int rc = keeper_start(keeper, "/bin/sh", argv, dir);
+
+	free(text);
+	fd = (struct pollfd){ .fd = keeper->fd, .events = POLLIN };
+	if (rc < 0 || poll(&fd, 1, 10000) != 1 || !keeper_ended(keeper))
+		return -1000;
+	return keeper->code;
+}
+
+static void test_keeper(void)
+{
+	char dir[] = "test_console-XXXXXX", before[600], *tail, no[] = "no";
+	char *argv[] = { no, NULL };
+	struct stat st;
+	keeper_t keeper;
+	struct pollfd fd;
+	int ok = mkdtemp(dir) != NULL;
+
+	check(ok && !run_shell(&keeper, "echo text", dir) && stat(keeper.log, &st) < 0, "a program that ends well leaves no log");
+	ok = run_shell(&keeper, "echo first; echo second >&2; exit 3", dir) == 3;
+	tail = keeper_tail(&keeper, 100);
+	check(ok && tail && !strcmp(tail, "first\nsecond\n") && !stat(keeper.log, &st) && (st.st_mode & 0777) == 0600, "one that fails leaves its output");
+	free(tail);
+	tail = keeper_tail(&keeper, 10);
+	check(tail && !strcmp(tail, "second\n"), "the end of it from the begin of a line on");
+	free(tail);
+	unlink(keeper.log);
+	check(run_shell(&keeper, "kill -SEGV $$", dir) == -SIGSEGV, "a signal");
+	unlink(keeper.log);
+	ok = run_shell(&keeper, "i=0; while [ $i -lt 700 ]; do printf '%01000d\\n' $i; i=$((i+1)); done; echo end; exit 1", dir) == 1;
+	tail = keeper_tail(&keeper, 10);
+	snprintf(before, sizeof(before), "%s.1", keeper.log);
+	check(ok && tail && !strcmp(tail, "end\n") && !stat(keeper.log, &st) && st.st_size <= KEEPER_LOG_BYTES && !stat(before, &st)
+		&& st.st_size <= KEEPER_LOG_BYTES, "a long log is limited");
+	free(tail);
+	unlink(keeper.log);
+	unlink(before);
+	ok = !keeper_start(&keeper, "/nonexistent/no", argv, dir);
+	fd = (struct pollfd){ .fd = keeper.fd, .events = POLLIN };
+	check(ok && poll(&fd, 1, 10000) == 1 && keeper_ended(&keeper) && keeper.code == 127, "a file that is not there");
+	unlink(keeper.log);
+	check(!rmdir(dir), "nothing else is left");
+}
+
 int main(void)
 {
 	setlocale(LC_CTYPE, "C.UTF-8");
@@ -517,6 +645,9 @@ int main(void)
 	test_values();
 	test_model();
 	test_happenings();
+	test_radios();
+	test_radio_file();
+	test_keeper();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails ? 1 : 0;
 }

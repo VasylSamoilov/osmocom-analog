@@ -10,6 +10,7 @@
 
 #define BOX_COLS	100		/* the widest box */
 #define BOX_ROWS	24		/* the highest box, but for texts */
+#define START_NAMES	14		/* columns of the names in the start dialog */
 #define WAITING		"Waiting for the answer of the program"
 
 /* The inside of a box */
@@ -192,6 +193,89 @@ static void draw_line(app_t *app, const char *before, const char *const *keys)
 	show_keys(app, keys);
 }
 
+/* The name of a field of the start dialog, with a mark when it has the keys */
+static void start_name(app_t *app, const area_t *area, int at, enum start_field field, const char *name)
+{
+	const int chosen = app->start.field == field;
+
+	screen_put(&app->screen, area->row + at, area->col, 1, 0, chosen ? ">" : "");
+	screen_put(&app->screen, area->row + at, area->col + 2, START_NAMES, chosen ? LOOK_BOLD : 0, name);
+}
+
+static void start_source(app_t *app, const area_t *area, int at, enum start_field field, const char *side, const char *key)
+{
+	source_t *list = calloc(SOURCES_MAX, sizeof(*list));
+	char text[200];
+	int count;
+
+	if (!list)
+		return;
+	count = start_sources(&app->start, &app->links, side, list);
+	snprintf(text, sizeof(text), "< %s >", list[start_chosen(list, count, key)].label);
+	screen_field(&app->screen, area->row + at, area->col + 2 + START_NAMES, area->cols - 2 - START_NAMES, app->start.field == field ? LOOK_REVERSE : 0, text);
+	free(list);
+}
+
+/* The whole command line as a shell would take it, or why there is none */
+static int put_command(app_t *app, const area_t *area, int at)
+{
+	char text[TEXT_MAX_BYTES * 4] = "", why[TEXT_MAX_BYTES];
+	words_t words = { text, sizeof(text), 0 };
+	const char *quote;
+	args_t args;
+	int i;
+
+	if (start_compose(&app->start, &app->links, &args, why, sizeof(why)) < 0) {
+		at = put_text(app, area, at, LOOK_DIM, why);
+	} else {
+		for (i = 0; i < args.count; i++) {
+			quote = (!args.list[i][0] || strpbrk(args.list[i], " \t\"")) ? "'" : strchr(args.list[i], '\'') ? "\"" : "";
+			words_join(&words, " ", quote);
+			words_add(&words, args.list[i]);
+			words_add(&words, quote);
+		}
+		at = put_text(app, area, at, 0, text);
+	}
+	args_free(&args);
+	return at;
+}
+
+static void draw_start(app_t *app)
+{
+	static const char *const keys[] = { "Enter", "start", "Up/Dn", "field", "Left/Right", "choose", "Esc", "leave", NULL };
+	const start_t *start = &app->start;
+	const area_t area = open_box(app, 14, app->dialog.title);
+	const int on_line = start->field == START_LINE, on_button = start->field == START_BUTTON;
+	char text[TEXT_MAX_BYTES];
+	int at = 5;
+
+	start_name(app, &area, 0, START_LINE, "Command");
+	input_draw(&start->line, &app->screen, area.row, area.col + 2 + START_NAMES, area.cols - 2 - START_NAMES, on_line ? LOOK_REVERSE : 0, on_line);
+	start_name(app, &area, 1, START_RX, "Receive with");
+	start_source(app, &area, 1, START_RX, "rx", start->rx);
+	start_name(app, &area, 2, START_TX, "Send with");
+	start_source(app, &area, 2, START_TX, "tx", start->tx);
+	screen_put(&app->screen, area.row + 3, area.col, area.cols, on_button ? LOOK_REVERSE : 0, on_button ? "> [ Start ]" : "  [ Start ]");
+	at = put_text(app, &area, at, LOOK_RED | LOOK_BOLD, app->dialog.error);
+	at = put_command(app, &area, at);
+	if (start->radios_rc < 0) {
+		snprintf(text, sizeof(text), "The radios of osmo-web are not read: %.400s: %s", start->radios_file, strerror(-start->radios_rc));
+		put_text(app, &area, at + 1, LOOK_YELLOW, text);
+	} else if (!radios_at(&start->radios, 0)) {
+		put_text(app, &area, at + 1, LOOK_DIM, "No radio is saved: pick one on the pages of osmo-web, or type the --sdr options.");
+	}
+	show_keys(app, keys);
+}
+
+static void draw_stop(app_t *app)
+{
+	static const char *const keys[] = { "Enter", "stop it", "Esc", "leave it running", NULL };
+	const area_t area = open_box(app, 3, app->dialog.title);
+
+	put_text(app, &area, 0, 0, "Its calls, messages in the queue and transmission end.");
+	show_keys(app, keys);
+}
+
 void dialog_draw(app_t *app)
 {
 	static const char *const line_keys[] = { "get, set, do, list, history, hello", "", "Enter", "send", "Esc", "leave", NULL };
@@ -204,6 +288,8 @@ void dialog_draw(app_t *app)
 	case DIALOG_TEXT: draw_text(app); break;
 	case DIALOG_LINE: draw_line(app, "Request:", line_keys); break;
 	case DIALOG_FILTER: draw_line(app, "Filter:", filter_keys); break;
+	case DIALOG_START: draw_start(app); break;
+	case DIALOG_STOP: draw_stop(app); break;
 	case DIALOG_NONE: break;
 	}
 }

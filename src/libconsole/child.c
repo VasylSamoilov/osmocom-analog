@@ -38,9 +38,7 @@ int child_program_known(const char *program)
 	return 0;
 }
 
-/* The file of a program: in the directory of the programs, or, when it is not there, in the
- * program's own directory beside it, as the source tree has them. 0 or -ENOENT */
-static int program_path(char *path, size_t size, const char *dir, const char *program)
+int child_program_path(char *path, size_t size, const char *dir, const char *program)
 {
 	int i, n;
 
@@ -132,7 +130,7 @@ child_t *child_start(const char *dir, const char *program, const char *const *ar
 	*error = -ENOENT;
 	if (!child_program_known(program))
 		return NULL;
-	if (program_path(path, sizeof(path), dir, program) < 0)
+	if (child_program_path(path, sizeof(path), dir, program) < 0)
 		return NULL;
 	*error = -ENFILE;
 	for (i = 0; i < CHILD_MAX && !child; i++) {

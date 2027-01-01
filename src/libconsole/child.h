@@ -29,6 +29,10 @@ typedef struct child {
 /* 1 if a program of this name may be started */
 int child_program_known(const char *program);
 
+/* The file of a program: in the directory of the programs, or, when it is not there, in the program's own
+ * directory beside it, as the source tree has them. 0 or -ENOENT */
+int child_program_path(char *path, size_t size, const char *dir, const char *program);
+
 /* Start <dir>/<program> with these arguments, without a shell. Returns the child, or NULL with
  * the reason: -ENOENT (not in the list of programs), -ENFILE (CHILD_MAX are kept), -E2BIG (too
  * many or too long arguments), or the error of pipe() or fork(). A program that cannot be executed

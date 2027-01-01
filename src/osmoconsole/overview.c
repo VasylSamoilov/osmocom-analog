@@ -42,6 +42,13 @@ static enum part part_of(const char *path)
 	return PART_OTHER;
 }
 
+/* The driver, and the sample rate that a program on a running radio is given */
+static void wants_add_radio(wants_t *wants, const char *path)
+{
+	wants_add(wants, VALUE_EVERY, path, "driver");
+	wants_add(wants, VALUE_EVERY, path, "stream_rate");
+}
+
 void overview_wants(const link_t *link, wants_t *wants)
 {
 	const char *path;
@@ -65,7 +72,9 @@ void overview_wants(const link_t *link, wants_t *wants)
 			if (!strcmp(path, "sdr"))
 				wants_add(wants, VALUE_EVERY, path, "state");
 			else if (!strcmp(path, "sdr/rx") || !strcmp(path, "sdr/tx"))
-				wants_add(wants, VALUE_EVERY, path, "driver");
+				wants_add_radio(wants, path);
+			else if (!strcmp(path, "client"))
+				wants_add(wants, VALUE_EVERY, path, "socket");
 			else if (!strcmp(path, "config"))
 				wants_add(wants, VALUE_EVERY, path, "changed");
 		}
@@ -302,7 +311,7 @@ static void draw_events(app_t *app, int row, int rows)
 
 void overview_draw(app_t *app, int row, int rows)
 {
-	static const char *const keys[] = { "Up/Dn", "program", "Enter", "open", "0-9", "page", "?", "help", "q", "quit", NULL };
+	static const char *const keys[] = { "Up/Dn", "program", "Enter", "open", "n", "start", "X", "stop", "0-9", "page", "?", "help", "q", "quit", NULL };
 	const int programs = layout_limit(app->links.count + 2, 3, rows - rows / 3 - 1);
 	char text[TEXT_MAX_BYTES];
 

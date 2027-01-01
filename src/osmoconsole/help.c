@@ -7,6 +7,8 @@ static const char help[] =
 	"On every page\n"
 	"  0             the overview\n"
 	"  1 to 9        the page of a program, by the number in its tab\n"
+	"  n             start a program: its command line, and the saved or running radio it uses\n"
+	"  X             stop the program that is chosen, if it was started in this console\n"
 	"  ?             this help\n"
 	"  q, Ctrl-C     end; the programs go on running\n"
 	"  Ctrl-L        write the screen anew\n"

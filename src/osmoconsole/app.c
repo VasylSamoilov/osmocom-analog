@@ -22,6 +22,7 @@ void app_free(app_t *app)
 {
 	dialog_close(app);
 	input_free(&app->filter);
+	start_free(&app->start);
 	links_free(&app->links);
 	screen_free(&app->screen);
 }
@@ -285,6 +286,10 @@ static int common_key(app_t *app, enum key key, const char *text)
 		app->quit = 1;
 	else if (text[0] == '?')
 		help_show(app);
+	else if (text[0] == 'n')
+		start_open(app);
+	else if (text[0] == 'X')
+		stop_open(app);
 	else if (text[0] == '0')
 		app->page = PAGE_OVERVIEW;
 	else if (text[0] >= '1' && text[0] <= '9' && text[0] - '1' < app->links.count)

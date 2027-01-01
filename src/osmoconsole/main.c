@@ -21,6 +21,7 @@
 #define FRAME_S		0.05		/* the shortest time between two frames, but after a key */
 #define MS_PER_S	1000
 #define NS_PER_MS	1000000
+#define FDS_BEFORE	(2 + START_MAX)	/* entries for poll() before those of the connections */
 
 /* The loop: what it waits for and what is not written yet */
 typedef struct loop {
@@ -47,12 +48,17 @@ static void print_help(const char *name)
 	printf("        This help\n");
 	printf("    --dir <directory>\n");
 	printf("        Directory of the control sockets (default = $XDG_RUNTIME_DIR/osmocom)\n");
+	printf("    --bin-dir <directory>\n");
+	printf("        Directory of the programs that are started here (default = that of this program)\n");
+	printf("    --radios-file <file>\n");
+	printf("        Radios picked on the pages of osmo-web, to choose from at a start (default =\n");
+	printf("        ~/.osmocom/analog/web-radios.json)\n");
 }
 
 /* The command line. 0, 1: help was shown, -1: wrong */
 static int handle_options(app_t *app, int argc, char *argv[])
 {
-	char dir[sizeof(app->links.dir)];
+	char dir[sizeof(app->links.dir)], bin_dir[sizeof(app->start.bin_dir)] = "", radios[sizeof(app->start.radios_file)] = "";
 	int i, first_tcp = argc;
 
 	socket_dir(dir, sizeof(dir));
@@ -63,6 +69,10 @@ static int handle_options(app_t *app, int argc, char *argv[])
 		}
 		if (!strcmp(argv[i], "--dir") && i + 1 < argc && strlen(argv[i + 1]) < sizeof(dir)) {
 			snprintf(dir, sizeof(dir), "%s", argv[++i]);
+		} else if (!strcmp(argv[i], "--bin-dir") && i + 1 < argc && strlen(argv[i + 1]) < sizeof(bin_dir)) {
+			snprintf(bin_dir, sizeof(bin_dir), "%s", argv[++i]);
+		} else if (!strcmp(argv[i], "--radios-file") && i + 1 < argc && strlen(argv[i + 1]) < sizeof(radios)) {
+			snprintf(radios, sizeof(radios), "%s", argv[++i]);
 		} else if (!socket_is_tcp(argv[i])) {
 			fprintf(stderr, "Option '%s': not known or without its parameter, use '-h' for help.\n", argv[i]);
 			return -1;
@@ -71,6 +81,9 @@ static int handle_options(app_t *app, int argc, char *argv[])
 		}
 	}
 	app_init(app, dir);
+	snprintf(app->start.bin_dir, sizeof(app->start.bin_dir), "%s", bin_dir);
+	snprintf(app->start.radios_file, sizeof(app->start.radios_file), "%s", radios);
+	start_defaults(&app->start, dir);
 	for (i = first_tcp; i < argc; i++) {
 		if (socket_is_tcp(argv[i]))
 			links_add_tcp(&app->links, argv[i]);
@@ -190,10 +203,11 @@ static void take_events(app_t *app, loop_t *loop)
  * The loop
  */
 
-/* The list for poll(): the keys, the terminal while a frame waits, then the programs. Its length, or -1: no memory */
+/* The list for poll(): the keys, the terminal while a frame waits, the programs started here, then the connections.
+ * Its length, or -1: no memory */
 static int collect_fds(const app_t *app, loop_t *loop)
 {
-	const int size = app->links.count + 3;
+	const int size = app->links.count + 3 + START_MAX;
 	struct pollfd *longer;
 
 	if (!loop->fds || size > loop->fds_size) {
@@ -205,7 +219,8 @@ static int collect_fds(const app_t *app, loop_t *loop)
 	}
 	loop->fds[0] = (struct pollfd){ .fd = STDIN_FILENO, .events = POLLIN };
 	loop->fds[1] = (struct pollfd){ .fd = loop->out.len ? term_output_fd() : -1, .events = POLLOUT };
-	return 2 + links_poll_list(&app->links, loop->fds + 2, loop->fds_size - 2);
+	start_poll_list(&app->start, loop->fds + 2);
+	return FDS_BEFORE + links_poll_list(&app->links, loop->fds + FDS_BEFORE, loop->fds_size - FDS_BEFORE);
 }
 
 /* One round. 0, or -1: it cannot go on */
@@ -225,7 +240,8 @@ static int serve(app_t *app, loop_t *loop)
 	take_events(app, loop);
 	if (loop->out.len && loop->fds[1].revents && term_write(&loop->out) < 0)
 		return -1;
-	changed = links_serve(&app->links, loop->fds + 2, count - 2, app_told, app);
+	changed = links_serve(&app->links, loop->fds + FDS_BEFORE, count - FDS_BEFORE, app_told, app);
+	changed |= start_serve(app, loop->fds + 2, START_MAX);
 	if (read_keys(app, loop, loop->fds[0].revents) < 0)
 		return -1;
 	changed |= links_check(&app->links);

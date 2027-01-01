@@ -68,7 +68,8 @@ the changes of upstream that apply to it. In addition to upstream it has:
    read pager messages, call phones and speak with them, on other devices over
    HTTPS (docs/WEB.md)
  * osmo-console: the running programs in a terminal of any size, with their
-   values and events; changes settings and runs actions (docs/CONSOLE.md)
+   values and events; changes settings, runs actions and starts programs
+   (docs/CONSOLE.md)
  * osmo-ctl: a running program is read and changed over a control socket: its
    SDR, settings, calls, phones, message queues and events; changed settings
    can be saved to the config file or taken back (docs/CONTROL.md)

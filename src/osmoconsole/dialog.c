@@ -42,6 +42,16 @@ void dialog_filter(app_t *app)
 	input_set(&open_dialog(app, DIALOG_FILTER, "")->input, input_text(&app->filter));
 }
 
+void dialog_start(app_t *app)
+{
+	open_dialog(app, DIALOG_START, "Start a program");
+}
+
+void dialog_stop(app_t *app, const char *title, long pid)
+{
+	open_dialog(app, DIALOG_STOP, title)->pid = pid;
+}
+
 /*
  * Values that are chosen
  */
@@ -230,6 +240,8 @@ void dialog_key(app_t *app, enum key key, const char *text)
 	case DIALOG_TEXT: text_key(app, key, text); break;
 	case DIALOG_LINE: line_key(app, key, text); break;
 	case DIALOG_FILTER: filter_key(app, key, text); break;
+	case DIALOG_START: start_key(app, key, text); break;
+	case DIALOG_STOP: stop_key(app, key); break;
 	case DIALOG_NONE: break;
 	}
 }
