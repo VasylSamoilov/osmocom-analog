@@ -237,7 +237,7 @@ function correctionHint(r, correction) {
 	const ppm = values[path + '.ppm'], clock = values[path + '.clock_source'];
 
 	if (ppm != null) return ppm.toFixed(3) + ' ppm' + (values[path + '.used'] ? ', in use' : ' stored, not in use');
-	return 'none in use: the store has none for this device' + (clock ? ' on the clock source ' + clock : '');
+	return 'not used: none stored' + (clock ? ' for the clock source ' + clock : '');
 }
 
 /* Whether the choice of TX time stamps is offered: the radio has them, or it is known only while it runs (null) */

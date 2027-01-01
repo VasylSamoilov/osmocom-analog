@@ -96,6 +96,8 @@ App.pages.phones = (() => {
 		const v = e.values, what = e.addr.slice(net.length + 1).replace(/_/g, ' ');
 
 		if (e.addr === net + '/calls.ended') return 'call over: ' + parties(prog, net, v) + (v.duration == null ? ', not answered' : ', ' + Math.round(v.duration) + ' s') + ', cause ' + show(v.cause);
+		if (e.addr === net + '/subscribers.heard') return named(prog, net, v.number) + ': ' + show(v.how) + (v.channel ? ', channel ' + v.channel : '') + (v.state === 'registered' ? '' : ', ' + v.state);
+		if (e.addr === net + '/subscribers.gone') return named(prog, net, v.number) + ': no longer answers';
 		return what + ': ' + valuesText(Object.fromEntries(Object.entries(v).map(([k, x]) => [k, ['to', 'from', 'caller', 'called', 'number'].includes(k) ? named(prog, net, x) : x])));
 	}
 
@@ -179,7 +181,7 @@ App.pages.phones = (() => {
 				el('div', { class: 'row' }, el('button', { onclick: () => { record = null; changed(); } }, 'Close'),
 					el('button', { class: 'danger', title: 'Take it from the list, with its name and note', onclick: () => request(name, { op: 'do', addr: path + '.forget' }).then(a => { if (!a.ok) showAnswer(answer, a); }) }, 'Forget this phone'))),
 			update: () => {
-				const happened = prog.events.filter(e => ['to', 'from', 'caller', 'called'].some(k => e.values[k] === number));
+				const happened = prog.events.filter(e => ['to', 'from', 'caller', 'called', 'number'].some(k => e.values[k] === number));
 
 				facts.update();
 				for (const o of orders) o.panel.update();
@@ -210,7 +212,7 @@ App.pages.phones = (() => {
 
 				if (!buttons[path]) buttons[path] = el('button', { onclick: () => { record = recordOf(name, net, path); changed(); App.current.update(); record.node.scrollIntoView({ block: 'nearest' }); } }, 'Open');
 				buttons[path].setAttribute('aria-pressed', String(!!record && record.path === path));
-				return [v('number'), show(prog.values[path + '.name'] || null), prog.values[path + '.call'] ? 'in call ' + prog.values[path + '.call'] : v('state'), v('channel'), ageText(prog.values[path + '.last_at'] * 1000) || '\u2013', buttons[path]];
+				return [v('number'), show(prog.values[path + '.name'] || null), prog.values[path + '.call'] ? 'in call ' + prog.values[path + '.call'] : v('state'), v('channel'), prog.values[path + '.last_at'] ? ageText(prog.values[path + '.last_at'] * 1000) : '\u2013', buttons[path]];
 			});
 			for (const path of Object.keys(buttons)) {
 				if (!rows.includes(path)) delete buttons[path];
