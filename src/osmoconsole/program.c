@@ -445,7 +445,7 @@ void program_key(app_t *app, enum key key, const char *text)
 		else if (view == VIEW_TELEPHONE)
 			telephone_key(app, key, text);
 		else
-			radio_key(app, key);
+			radio_key(app, key, text);
 		return;
 	}
 	if (key == KEY_TAB || key == KEY_BACK_TAB)
@@ -454,6 +454,8 @@ void program_key(app_t *app, enum key key, const char *text)
 		dialog_filter(app);
 	else if (key == KEY_CHAR && text[0] == 'S')
 		save(app, link);
+	else if (key == KEY_CHAR && text[0] == 'l')
+		hear_toggle(app, model_find(&link->model, app->path), 0);
 	else if (key == KEY_CHAR && text[0] == 'r' && radio_is(link))
 		change_view(app, VIEW_RADIO);
 	else if (key == KEY_CHAR && text[0] == 'v' && app_own_view(link) != VIEW_COMPONENTS)

@@ -321,7 +321,7 @@ static void draw_pair(app_t *app, const model_t *model, int left, int right, pla
 
 void radio_draw(app_t *app, int row, int rows)
 {
-	static const char *const keys[] = { "Enter", "change", "Tab", "list", "r", "back", "v", "all values", ":", "request", "S", "save", "Esc", "back", "?", "help", "q", "quit", NULL };
+	static const char *const keys[] = { "Enter", "change", "Tab", "list", "r", "back", "l", "listen", "v", "all values", ":", "request", "S", "save", "Esc", "back", "?", "help", "q", "quit", NULL };
 	const link_t *link = app_link(app);
 	place_t place = { row, 0, rows, app->screen.cols };
 	const model_t *model;
@@ -385,7 +385,18 @@ static void use_line(app_t *app, const model_t *model, const line_t *line)
 		dialog_setting(app, addr, item, model_value(model, line->path, line->name));
 }
 
-void radio_key(app_t *app, enum key key)
+/* The receiver of a channel has its sound, else the channel itself */
+static const component_t *find_heard(const model_t *model, const component_t *channel)
+{
+	char path[LINK_ADDR_MAX];
+	const component_t *receiver;
+
+	snprintf(path, sizeof(path), "%.240s/receiver", channel->path);
+	receiver = model_find(model, path);
+	return receiver ? receiver : channel;
+}
+
+void radio_key(app_t *app, enum key key, const char *text)
 {
 	const link_t *link = app_link(app);
 	const int which = app->list, back = key == KEY_BACK_TAB;
@@ -408,7 +419,9 @@ void radio_key(app_t *app, enum key key)
 	else
 		open_list(&list, model, which, rows, LINES_MAX);
 	at = list_choose(&list, &app->chosen[which], 0);
-	if (key == KEY_ENTER && at >= 0 && which != LIST_CHANNELS)
+	if (key == KEY_CHAR && text[0] == 'l')
+		hear_toggle(app, (which == LIST_CHANNELS && at >= 0) ? find_heard(model, list.components[at]) : NULL, 0);
+	else if (key == KEY_ENTER && at >= 0 && which != LIST_CHANNELS)
 		use_line(app, model, rows[at]);
 	else
 		list_key(&list, &app->chosen[which], key, app->page_rows);

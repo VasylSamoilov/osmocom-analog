@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include "../libconsole/keys.h"
 #include "../libconsole/screen.h"
+#include "hear.h"
 #include "input.h"
 #include "links.h"
 #include "lists.h"
@@ -97,6 +98,7 @@ typedef struct app {
 	input_t		filter;
 	dialog_t	dialog;
 	start_t		start;
+	hear_t		hear;
 	asked_t		asked;
 	char		status[TEXT_MAX_BYTES];		/* the line above the keys */
 	int		status_look;
@@ -161,10 +163,19 @@ void telephone_draw(app_t *app, int row, int rows);
 void telephone_key(app_t *app, enum key key, const char *text);
 void telephone_wants(const link_t *link, wants_t *wants, double every);
 
+/* hear.c: listen to a component (sends: speak to it), or stop that if it is done already. NULL: nothing is chosen */
+void hear_toggle(app_t *app, const component_t *component, int sends);
+/* After every change: ask for what waits, and tell of faults */
+void hear_serve(app_t *app);
+/* Whether a component of the shown program is heard, or how many sounds are in use */
+void hear_add_state(words_t *out, const app_t *app, const component_t *component);
+void hear_add_count(words_t *out, const app_t *app);
+void hear_wants(const link_t *link, wants_t *wants, double every);
+
 /* radio.c. is: 1 if the program has a radio */
 int radio_is(const link_t *link);
 void radio_draw(app_t *app, int row, int rows);
-void radio_key(app_t *app, enum key key);
+void radio_key(app_t *app, enum key key, const char *text);
 void radio_wants(wants_t *wants, double every);
 /* Once a second: ask for the values that count time */
 void radio_second(link_t *link);

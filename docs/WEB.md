@@ -156,7 +156,7 @@ it out).
 
 The pages start: `osmo-sdr-backend`, `recalibrate`, `osmoradio`, the pagers (`pocsag`, `flexpager`,
 `golay`, `ermes`, `mobitex`, `eurosignal`), the networks (`nmt`, `amps`, `tacs`, `jtacs`, `cnetz`,
-`bnetz`, `anetz`, `radiocom2000`, `imts`, `mpt1327`, `rtms`), `selcall`, `osmo-phone`, and `osmo-sdr-list` for the
+`bnetz`, `anetz`, `radiocom2000`, `imts`, `mpt1327`, `rtms`), `selcall`, `osmo-phone`, `osmo-sound`, and `osmo-sdr-list` for the
 search of devices. No other program is started and no shell is used: the options go to the program as
 they are. The page Use starts the telephone networks with `-t 0`: a call then shows when the phone rings and
 when it answers, and the network plays no tones to the other side. A program runs without the console; what it

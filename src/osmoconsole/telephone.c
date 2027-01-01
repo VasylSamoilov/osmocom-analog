@@ -55,7 +55,7 @@ const char *telephone_rings(const link_t *link)
  * Draw
  */
 
-enum { COL_CALL, COL_STATE, COL_CALLER, COL_CALLED, COL_TIME, CALL_COLUMNS };
+enum { COL_CALL, COL_STATE, COL_CALLER, COL_CALLED, COL_TIME, COL_SOUND, CALL_COLUMNS };
 
 static void add_state(words_t *out, const component_t *call)
 {
@@ -82,6 +82,7 @@ static void draw_calls(app_t *app, const list_t *list, const place_t *place)
 		[COL_CALLER] = { .title = "Caller", .min = 10, .share = 1, .rank = 2 },
 		[COL_CALLED] = { .title = "Called", .min = 10, .share = 1, .rank = 3 },
 		[COL_TIME] = { .title = "Time", .min = 7, .rank = 5 },
+		[COL_SOUND] = { .title = "Sound", .min = 16, .rank = 6 },
 	};
 	const int active = app->list == LIST_CALLS, at = list_choose(list, &app->chosen[LIST_CALLS], 0);
 	const int rows = list_heads(&app->screen, place, active, "Calls", columns, CALL_COLUMNS), top = layout_top(at, list->count, rows);
@@ -106,6 +107,7 @@ static void draw_calls(app_t *app, const list_t *list, const place_t *place)
 		/* since the answer, before it since the call was set up */
 		answered = component_value(call, "answered_at");
 		list_add_since(&words[COL_TIME], call, (answered && answered->type == JSON_NUMBER) ? "answered_at" : "started_at");
+		hear_add_state(&words[COL_SOUND], app, call);
 		list_row(&app->screen, place, i, columns, CALL_COLUMNS, texts, top + i == at, active);
 	}
 	if (!list->count)
@@ -160,7 +162,7 @@ static void draw_ended(app_t *app, const list_t *list, const place_t *place)
 
 void telephone_draw(app_t *app, int row, int rows)
 {
-	static const char *const keys[] = { "d", "dial", "a", "answer", "h", "hang up", "Enter", "all of it", "Tab", "list", "v", "all values", "Esc", "back", "?", "help", "q", "quit", NULL };
+	static const char *const keys[] = { "d", "dial", "a", "answer", "h", "hang up", "l", "listen", "m", "speak", "Enter", "all of it", "Tab", "list", "v", "all values", "Esc", "back", "?", "help", "q", "quit", NULL };
 	const link_t *link = app_link(app);
 	place_t place = { .row = row, .cols = app->screen.cols };
 	list_t list;
@@ -274,6 +276,8 @@ void telephone_key(app_t *app, enum key key, const char *text)
 		dialog_action(app, "phone.call", component_item(model_find(&link->model, "phone"), "actions", "call"));
 	else if (key == KEY_CHAR && text[0] == 'a')
 		answer(app, link, (which == LIST_CALLS) ? at : -1);
+	else if (key == KEY_CHAR && (text[0] == 'l' || text[0] == 'm'))
+		hear_toggle(app, (which == LIST_CALLS && at >= 0) ? list.components[at] : NULL, text[0] == 'm');
 	else if (key == KEY_CHAR && text[0] == 'h' && (at < 0 || which != LIST_CALLS))
 		app_status(app, LOOK_YELLOW, "Choose a call in the upper list.");
 	else if (key == KEY_CHAR && text[0] == 'h')

@@ -424,7 +424,7 @@ static void draw_column(app_t *app, const network_t *net, int first, int last, p
 
 void network_draw(app_t *app, int row, int rows)
 {
-	static const char *const keys[] = { "a", "actions", "Enter", "all of it", "Tab", "list", "v", "all values", "r", "radio", "s", "short message", "Esc", "back", "?", "help", "q", "quit", NULL };
+	static const char *const keys[] = { "a", "actions", "Enter", "all of it", "Tab", "list", "v", "all values", "r", "radio", "s", "short message", "l", "listen", "Esc", "back", "?", "help", "q", "quit", NULL };
 	static const char *const without[] = { "a", "actions", "Enter", "all of it", "Tab", "list", "v", "all values", "r", "radio", "Esc", "back", "?", "help", "q", "quit", NULL };
 	const link_t *link = app_link(app);
 	place_t place = { row, 0, rows, app->screen.cols };
@@ -592,6 +592,8 @@ void network_key(app_t *app, enum key key, const char *text)
 		} while (!is_shown(&net, app->list));
 	} else if (key == KEY_CHAR && text[0] == 'a') {
 		open_actions(app, &net, which, at);
+	} else if (key == KEY_CHAR && text[0] == 'l') {
+		hear_toggle(app, (which == LIST_CALLS && at >= 0) ? net.lists[which].components[at] : NULL, 0);
 	} else if (key == KEY_CHAR && text[0] == 's') {
 		send_message(app, &net, which, at);
 	} else if (key == KEY_ENTER && at >= 0) {

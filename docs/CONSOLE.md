@@ -7,7 +7,8 @@ it works beside them, and it can be started and ended at any time: the programs 
     osmo-console                             the programs of this user
     osmo-console tcp:127.0.0.1:4711          and one with a TCP control socket
 
-It also starts programs, which go on running when it ends, and stops those it has started. It has no sound.
+It also starts programs, which go on running when it ends, and stops those it has started. Calls and
+receivers are heard through `osmo-sound`.
 
 | Option | Meaning |
 |---|---|
@@ -39,8 +40,15 @@ has happened with it. `v` changes to the page of its components and back.
 
 **The page of the telephone** (osmo-phone) has its calls and those that are over. `d` dials, `a` answers
 the selected call or the one that rings, `h` hangs up; a call that rings here is refused with cause 21 of ITU-T Q.850. A call
-that rings is told above the keys of every page, with the key of the page to answer it on. The console
-has no sound; the web pages have it.
+that rings is told above the keys of every page, with the key of the page to answer it on. `l` listens
+to the selected call, `m` speaks to it with the microphone; the same key again stops it.
+
+**Sound**: `l` listens to the selected call on the page of the telephone and, to both of its sides, on that of a
+network, to the selected channel on the page of the radio, and to the selected component on the page of a
+program, as a receiver of `osmoradio`. `l` again stops it. `osmo-sound` (docs/CONTROL.md, The sound devices)
+plays it on this computer; the console starts it when it does not run. The header tells how many sounds are heard
+and when the microphone is on. The page of `osmo-sound` has the devices, and the level of each sound. Programs
+on `tcp:` are not heard.
 
 **The page of the radio**, key `r` on the page of any program that has one, shows both directions side by
 side from 110 columns on: gain, antenna, analog bandwidth, frequency correction and recording, each with

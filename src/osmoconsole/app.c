@@ -118,8 +118,9 @@ static void add_program(words_t *out, const app_t *app)
 static void draw_header(app_t *app)
 {
 	const int cols = app->screen.cols;
+	words_t sounds;
 	const time_t now = link_second();
-	char left[TEXT_MAX_BYTES] = "", right[80];
+	char left[TEXT_MAX_BYTES] = "", right[120] = "";
 	words_t words = { left, sizeof(left), 0 };
 	struct tm tm;
 	int width;
@@ -129,7 +130,9 @@ static void draw_header(app_t *app)
 		words_add(&words, "  ");
 		add_program(&words, app);
 	}
-	snprintf(right, sizeof(right), "%d running  ", count_running(&app->links));
+	sounds = (words_t){ right, sizeof(right) / 2, 0 };
+	hear_add_count(&sounds, app);
+	snprintf(right + strlen(right), sizeof(right) - strlen(right), "%d running  ", count_running(&app->links));
 	if (localtime_r(&now, &tm))
 		strftime(right + strlen(right), sizeof(right) - strlen(right), "%H:%M:%S ", &tm);
 	width = cols - text_columns(right) - 1;
@@ -244,6 +247,7 @@ void app_subscribe(app_t *app)
 	link_t *link;
 	int i;
 
+	hear_serve(app);
 	for (i = 0; i < app->links.count; i++) {
 		link = app->links.list[i];
 		key = wanted_for(app, link);
@@ -252,6 +256,7 @@ void app_subscribe(app_t *app)
 		memset(&wants, 0, sizeof(wants));
 		/* a call that rings is told on every page */
 		telephone_wants(link, &wants, CALLS_EVERY);
+		hear_wants(link, &wants, CALLS_EVERY);
 		if (app->page == PAGE_OVERVIEW)
 			overview_wants(link, &wants);
 		else if (!strcmp(link->name, app->program)) {

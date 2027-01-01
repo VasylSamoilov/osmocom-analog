@@ -13,6 +13,7 @@ libosmoconsole_a_SOURCES = \
 	doc.c \
 	draw.c \
 	form.c \
+	hear.c \
 	help.c \
 	input.c \
 	items.c \
@@ -35,6 +36,7 @@ libosmoconsole_a_SOURCES = \
 noinst_HEADERS = \
 	app.h \
 	doc.h \
+	hear.h \
 	input.h \
 	items.h \
 	link.h \
