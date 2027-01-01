@@ -179,9 +179,9 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `phone/calls/<n>` | `osmo-phone`: a call: state (`setup`, `alerting`, `active`, `disconnect`), direction, `caller`, `called`, `started_at`, `answered_at` (not known: not yet), `microphone_dropped` and `microphone_filled` (samples, see below); `answer` for a call that rings here, `release` with `cause` (16 without it) ends or refuses it |
 | `phone/calls/<n>.received` | a stream of `osmo-phone`: what the other side says, and the tones of the network, 8000 per second, 1 is full scale |
 | `phone/calls/<n>.microphone` | a stream to `osmo-phone`: what the other side hears, 8000 per second, 1 is full scale; one client at a time |
-| `sound` | `osmo-sound`: `output`, where a sound is played that names none; `play` a stream of a program (`program`, `stream`, `output`, `level`), the result `sound` is its number; `scan` looks for the devices again; event `ended` with the number, program, stream and why |
-| `sound/out/<id>` | `osmo-sound`: an output: `level`, `mute`, `rate`; its name, state (`closed`, `opening`, `running`, `failed` with `why`), how many sounds, rate and channels of the device, highest level, samples cut off, underruns |
-| `sound/plays/<n>` | `osmo-sound`: a sound that is played: `level`, `mute`; program, stream, output, state, rate, highest level, delay, `clock_ppm`, gaps, samples cut and lost; `stop` |
+| `sound` | `osmo-sound`: `output` and `input`, the devices for a sound that names none; `play` a stream of a program (`program`, `stream`, `output`, `level`), `send` the sound of an input to a stream of a program (`program`, `stream`, `input`, `level`), the result `sound` is its number; `scan` looks for the devices again; event `ended` with the number, program, stream and why |
+| `sound/out/<id>`, `sound/in/<id>` | `osmo-sound`: an output, an input: `level`, `mute`, `rate`; its name, state (`closed`, `opening`, `running`, `failed` with `why`), how many sounds, rate and channels of the device, highest level, samples above or at full scale (`clipped`), times that it was not served in time (`late`) |
+| `sound/plays/<n>`, `sound/sends/<n>` | `osmo-sound`: a sound that is played, one that is sent to a program: `level`, `mute`; program, stream, device, state, rate, highest level, delay, `clock_ppm`, gaps, samples cut and lost; `stop` |
 | `<pager>.page` | `ermes`, `flex` (program `flexpager`), `golay`, `pocsag`: send a message, the result `msg` is its number in the queue |
 | `<pager>.check` | `flex`, `golay`, `pocsag`: the arguments of `page`, but nothing is queued or sent. The result tells whether `page` would take them (`ok`, else the `reason`) and what would be sent: address, type, codepage, length and the codes of the text. It does not look at the queue, which can still be full; `flex` does not check a temporary group (`status` is `unsupported`) |
 | `<pager>.received` | the same programs: an event for each message the receiver decodes, with the pager (`to`), type, text, `whole` or only a `part`, codewords corrected and lost, details as in the log |
@@ -316,25 +316,29 @@ Without a network behind the socket a call ends at once with cause 41.
 ## The sound devices
 
 `osmo-sound` plays streams of the other programs on the sound devices of the computer: the calls of
-`osmo-phone` and of a network, the receivers of `osmoradio`. It is built with ALSA.
+`osmo-phone` and of a network, the receivers of `osmoradio`. It sends the sound of a microphone to a call of
+`osmo-phone`. It is built with ALSA.
 
     osmo-sound
     osmo-ctl osmo-sound get sound/out
     osmo-ctl osmo-sound do sound.play program=osmo-phone stream=phone/calls/1.received
     osmo-ctl osmo-sound do sound.play program=osmoradio stream=sdr/rx/ch0/receiver.audio level=-6
     osmo-ctl osmo-sound set sound/plays/1.level -10
+    osmo-ctl osmo-sound do sound.send program=osmo-phone stream=phone/calls/1.microphone
     osmo-ctl osmo-sound do sound/plays/1.stop
 
-- The output `default` is what ALSA has as its default, with a sound server that is the output chosen there. The
+- The output and the input `default` are what ALSA has as its default, with a sound server those chosen there. The
   others are the devices themselves; one that another program uses is `failed` with the reason and tried again
   every second. `--device <ALSA device>` adds one that is not found by itself.
-- A device is open only while something is played there. 16 sounds are played at most.
+- A device is open only while a sound is played there or taken from it, a microphone only after `send`. There are
+  16 sounds at most.
 - Several sounds on an output are added. What is above full scale then is cut off and counted in `clipped`.
 - The sample rates are converted. The clocks of a program and of a device are never equal: the sound is converted
   by the difference too (`clock_ppm`, 1000 ppm at most), so that nothing is lost or missing after hours.
-- The delay is about 60 ms in `osmo-sound` and 50 ms in the device.
+- The delay of a sound that is played is about 60 ms in `osmo-sound` and 50 ms in the device, of one that is sent
+  about 30 ms.
 - A sound that has gaps goes on by itself. It ends with the stream, for example with its call, or with `stop`.
-- `config.save` keeps the levels and rates of the outputs, not the sounds that are played.
+- `config.save` keeps the devices chosen, their levels and rates, not the sounds.
 
 ## Keeping changes
 

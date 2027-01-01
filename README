@@ -77,7 +77,8 @@ the changes of upstream that apply to it. In addition to upstream it has:
    sound of a call in both directions as streams, over the control socket
    (docs/CONTROL.md)
  * osmo-sound: plays the calls and receivers of the other programs on the sound
-   devices of the computer, mixed, each with its level (docs/CONTROL.md)
+   devices of the computer, mixed, each with its level, and sends a microphone
+   to a call (docs/CONTROL.md)
  * osmoradio: more RDS (RT+, TMC, paging), XDR-GTK protocol
  * NMT: SMS and DMS work, message waiting indicator, moving calls between
    voice channels (docs/NMT_*.md)

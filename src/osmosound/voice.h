@@ -10,7 +10,6 @@
 #include "../libchannels/asrc.h"
 #include "../libchannels/resamp.h"
 
-#define VOICE_TARGET	0.060	/* of the buffer (s): parts of 20 ms may be late by two of them */
 #define VOICE_MAX	0.300	/* a longer buffer is cut to the target (s) */
 #define VOICE_SETTLE	1.0	/* the length of the buffer that is held is its mean of this time (s) */
 #define VOICE_CHANNELS	2	/* inside; a sound with one channel goes to both */
@@ -34,8 +33,8 @@ typedef struct voice {
 	unsigned long	gaps, cut;		/* times that the buffer ran empty; samples cut off */
 } voice_t;
 
-/* 0, -EINVAL: rates or channels that are not possible, -ENOMEM */
-int voice_open(voice_t *voice, int rate, int channels, int out_rate);
+/* 0, -EINVAL: rates or channels that are not possible, -ENOMEM. target: length of the buffer (s) */
+int voice_open(voice_t *voice, int rate, int channels, int out_rate, double target);
 void voice_close(voice_t *voice);
 /* Frames of the sound, one float per channel, 1 is full scale */
 void voice_give(voice_t *voice, const float *frames, int count);

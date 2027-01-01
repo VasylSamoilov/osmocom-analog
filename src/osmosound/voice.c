@@ -33,7 +33,7 @@ static int get_memory(voice_t *voice)
 	return 0;
 }
 
-int voice_open(voice_t *voice, int rate, int channels, int out_rate)
+int voice_open(voice_t *voice, int rate, int channels, int out_rate, double target)
 {
 	int rc;
 
@@ -43,7 +43,7 @@ int voice_open(voice_t *voice, int rate, int channels, int out_rate)
 	voice->rate = rate;
 	voice->channels = channels;
 	voice->out_rate = out_rate;
-	voice->target = (int)(VOICE_TARGET * out_rate);
+	voice->target = (int)(target * out_rate);
 	voice->max = (int)(VOICE_MAX * out_rate);
 	voice->part_max = PART;
 	if (rate != out_rate) {

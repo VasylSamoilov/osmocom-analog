@@ -119,20 +119,22 @@ void card_list(void (*give)(void *arg, const card_info_t *info), void *arg)
 }
 
 /*
- * An output
+ * A device that is open
  */
 
 /* What only its thread uses */
 typedef struct worker {
 	card_t		*card;
+	int		records;
 	snd_pcm_t	*pcm;
 	int		rate, channels, format;
 	long		buffer;		/* frames */
 	int		unpaced;
 	double		begun;		/* of the clock of the computer, for one that is unpaced (s) */
-	double		written;	/* frames since then */
+	double		moved;		/* frames written or read since then */
 	unsigned long	underruns;
 	void		*raw;		/* frames in the format of the device */
+	float		*frames;	/* of an input */
 } worker_t;
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
@@ -213,7 +215,7 @@ static int open_device(worker_t *w)
 {
 	int rc;
 
-	rc = snd_pcm_open(&w->pcm, w->card->device, SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK);
+	rc = snd_pcm_open(&w->pcm, w->card->device, w->records ? SND_PCM_STREAM_CAPTURE : SND_PCM_STREAM_PLAYBACK, SND_PCM_NONBLOCK);
 	if (rc < 0) {
 		w->pcm = NULL;
 		return rc;
@@ -222,31 +224,47 @@ static int open_device(worker_t *w)
 	if (rc < 0)
 		return rc;
 	w->raw = malloc((size_t)RAW_FRAMES * (size_t)w->channels * RAW_BYTES);
-	return w->raw ? 0 : -ENOMEM;
+	w->frames = w->records ? malloc((size_t)RAW_FRAMES * (size_t)w->channels * sizeof(float)) : NULL;
+	if (!w->raw || (w->records && !w->frames))
+		return -ENOMEM;
+	return w->records ? snd_pcm_start(w->pcm) : 0;
 }
 
-/* Frames that it needs now for a steady sound, 0: none yet; or -errno: it is gone */
+/* After an error: 0, it goes on, or -errno: it is gone */
+static int recover(worker_t *w, int rc)
+{
+	if (rc == -EPIPE)
+		w->underruns++;
+	rc = snd_pcm_recover(w->pcm, rc, 1);
+	if (rc >= 0 && w->records)
+		rc = snd_pcm_start(w->pcm);
+	return (rc < 0) ? rc : 0;
+}
+
+/* Frames that an output needs now for a steady sound, or that an input has; 0: none yet; or -errno: it is gone */
 static long count_wanted(worker_t *w, double now)
 {
 	snd_pcm_sframes_t room = snd_pcm_avail(w->pcm);
 	const long queued = (long)(QUEUED * w->rate);
 	long count;
+	int rc;
 
 	if (room < 0) {
-		if (room == -EPIPE)
-			w->underruns++;
-		room = snd_pcm_recover(w->pcm, (int)room, 1);
-		if (room < 0)
-			return room;
+		rc = recover(w, (int)room);
+		if (rc < 0)
+			return rc;
 		room = snd_pcm_avail(w->pcm);
 		if (room < 0)
 			return room;
 	}
-	count = w->unpaced ? (long)((now - w->begun) * w->rate - w->written) : queued - (w->buffer - room);
+	if (w->unpaced)
+		count = (long)((now - w->begun) * w->rate - w->moved);
+	else
+		count = w->records ? room : queued - (w->buffer - room);
 	/* after a stop of the whole program the lost time is not caught up */
 	if (w->unpaced && count > queued) {
 		w->begun = now;
-		w->written = 0.0;
+		w->moved = 0.0;
 		count = queued;
 	}
 	if (count > room)
@@ -280,24 +298,63 @@ static void convert(worker_t *w, sample_t *const *samples, long count)
 	}
 }
 
+/* Frames were written or read: those written must still be there and no new ones to read, else the device has no pace */
+static void check_pace(worker_t *w, long count)
+{
+	const snd_pcm_sframes_t room = snd_pcm_avail(w->pcm);
+	const long changed = w->records ? room : w->buffer - room;
+
+	w->moved += count;
+	if (w->unpaced || count < (long)(QUEUED * w->rate) / 2 || room < 0)
+		return;
+	if (w->records ? changed < count / 2 : changed >= count / 2)
+		return;
+	w->unpaced = 1;
+	w->moved = 0.0;
+	w->begun = -1e9;
+}
+
 /* Give it so many frames, more than full scale is cut off. 0 or -errno */
 static int write_frames(worker_t *w, sample_t *const *samples, long count)
 {
-	snd_pcm_sframes_t rc, room;
+	snd_pcm_sframes_t rc;
 
 	convert(w, samples, count);
 	rc = snd_pcm_writei(w->pcm, w->raw, (snd_pcm_uframes_t)count);
 	if (rc < 0)
-		return snd_pcm_recover(w->pcm, (int)rc, 1);
-	w->written += rc;
-	room = snd_pcm_avail(w->pcm);
-	/* what was written just now must still be there, else nothing plays it at a pace */
-	if (!w->unpaced && count >= (long)(QUEUED * w->rate) / 2 && room >= 0 && w->buffer - room < count / 2) {
-		w->unpaced = 1;
-		w->written = 0.0;
-		w->begun = -1e9;
-	}
+		return recover(w, (int)rc);
+	check_pace(w, rc);
 	return 0;
+}
+
+/* Frames read or -errno */
+static long read_frames(worker_t *w, long count)
+{
+	const int32_t *l = w->raw;
+	const int16_t *s = w->raw;
+	const float *f = w->raw;
+	long n = snd_pcm_readi(w->pcm, w->raw, (snd_pcm_uframes_t)count), i;
+
+	if (n < 0)
+		return (n == -EAGAIN) ? 0 : recover(w, (int)n);
+	check_pace(w, n);
+	for (i = 0; i < n * w->channels; i++) {
+		if (w->format == SND_PCM_FORMAT_FLOAT)
+			w->frames[i] = f[i];
+		else if (w->format == SND_PCM_FORMAT_S32)
+			w->frames[i] = (float)(l[i] / 2147483648.0);
+		else
+			w->frames[i] = (float)(s[i] / 32768.0);
+	}
+	return n;
+}
+
+/* Show the state to the program; 1: it asks to end */
+static int report(const worker_t *w)
+{
+	w->card->unpaced = w->unpaced;
+	w->card->underruns = w->underruns;
+	return w->card->quit;
 }
 
 /* Until it is asked to end: 0, or the device fails: -errno */
@@ -305,7 +362,7 @@ static int play(worker_t *w)
 {
 	static _Thread_local sample_t left[RAW_FRAMES], right[RAW_FRAMES];
 	sample_t *const both[CARD_CHANNELS] = { left, right };
-	card_t *card = w->card;
+	const card_user_t *user = &w->card->user;
 	long count;
 	int rc = 0, quit = 0;
 
@@ -316,11 +373,9 @@ static int play(worker_t *w)
 		memset(left, 0, (size_t)count * sizeof(*left));
 		memset(right, 0, (size_t)count * sizeof(*right));
 		card_lock();
-		quit = card->quit;
-		card->unpaced = w->unpaced;
-		card->underruns = w->underruns;
+		quit = report(w);
 		if (!quit && count > 0)
-			card->fill(card->arg, both, count);
+			user->fill(user->arg, both, count);
 		card_unlock();
 		if (quit)
 			return 0;
@@ -331,10 +386,32 @@ static int play(worker_t *w)
 	return rc;
 }
 
+static int record(worker_t *w)
+{
+	const card_user_t *user = &w->card->user;
+	long count;
+	int quit = 0;
+
+	while (!quit) {
+		count = count_wanted(w, seconds());
+		if (count > 0)
+			count = read_frames(w, count);
+		if (count < 0)
+			return (int)count;
+		card_lock();
+		quit = report(w);
+		if (!quit && count > 0)
+			user->take(user->arg, w->frames, w->channels, count);
+		card_unlock();
+		usleep(STEP_USEC);
+	}
+	return 0;
+}
+
 static void *run(void *arg)
 {
 	card_t *card = arg;
-	worker_t w = { .card = card };
+	worker_t w = { .card = card, .records = card->user.take != NULL };
 	int rc;
 
 	is_worker = 1;
@@ -345,13 +422,14 @@ static void *run(void *arg)
 		card->channels = w.channels;
 		card->state = CARD_RUNS;
 		card_unlock();
-		rc = play(&w);
+		rc = w.records ? record(&w) : play(&w);
 	}
 	if (w.pcm) {
 		snd_pcm_drop(w.pcm);
 		snd_pcm_close(w.pcm);
 	}
 	free(w.raw);
+	free(w.frames);
 	card_lock();
 	if (rc < 0)
 		snprintf(card->why, sizeof(card->why), "%s", (rc == -EBUSY) ? "another program uses this device" : snd_strerror(rc));
@@ -361,7 +439,7 @@ static void *run(void *arg)
 	return NULL;
 }
 
-card_t *card_start(const char *device, int rate, void (*fill)(void *arg, sample_t *const *samples, long count), void *arg)
+card_t *card_start(const char *device, int rate, const card_user_t *user)
 {
 	card_t *card = calloc(1, sizeof(*card));
 	pthread_attr_t attr;
@@ -372,8 +450,7 @@ card_t *card_start(const char *device, int rate, void (*fill)(void *arg, sample_
 		return NULL;
 	snprintf(card->device, sizeof(card->device), "%s", device);
 	card->rate_asked = rate;
-	card->fill = fill;
-	card->arg = arg;
+	card->user = *user;
 	/* nothing can wait for one that hangs */
 	pthread_attr_init(&attr);
 	pthread_attr_setdetachstate(&attr, PTHREAD_CREATE_DETACHED);

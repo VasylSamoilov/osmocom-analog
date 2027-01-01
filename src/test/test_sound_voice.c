@@ -107,7 +107,7 @@ int main(void)
 	float zero[960] = { 0 };
 
 	for (i = 0; i < 4; i++) {
-		voice_open(&voice[0], rates[i], 1, 48000);
+		voice_open(&voice[0], rates[i], 1, 48000, 0.060);
 		run(voice, 1, rates[i], 1, 0.0, 5.0, 1.0, left, right);
 		amp = tone_of(left + 24000, 24000, 48000.0, &rest, &freq);
 		snprintf(what, sizeof(what), "%d to 48000: amplitude", rates[i]);
@@ -118,7 +118,7 @@ int main(void)
 		voice_close(&voice[0]);
 	}
 	for (i = 0; i < 2; i++) {
-		voice_open(&voice[0], 8000, 1, 48000);
+		voice_open(&voice[0], 8000, 1, 48000, 0.060);
 		run(voice, 1, 8000, 1, drifts[i], 120.0, 1.0, left, right);
 		amp = tone_of(left + 24000, 24000, 48000.0, &rest, &freq);
 		snprintf(what, sizeof(what), "clock off by %g ppm for 120 s: no gap, nothing cut", drifts[i]);
@@ -127,13 +127,13 @@ int main(void)
 		check(abs(voice[0].fill - voice[0].target) < 1440, "  the buffer stays near 60 ms (samples)", voice[0].fill);
 		voice_close(&voice[0]);
 	}
-	voice_open(&voice[0], 8000, 1, 48000);
+	voice_open(&voice[0], 8000, 1, 48000, 0.060);
 	run(voice, 1, 8000, 1, 0.0, 60.0, 1.0, left, right);
 	tone_of(left + 24000, 24000, 48000.0, &rest, &freq);
 	check(fabs(freq - 1000.0) < 0.1, "the pitch is right a minute after the start (Hz)", freq);
 	voice_close(&voice[0]);
-	voice_open(&voice[0], 8000, 1, 48000);
-	voice_open(&voice[1], 8000, 1, 48000);
+	voice_open(&voice[0], 8000, 1, 48000, 0.060);
+	voice_open(&voice[1], 8000, 1, 48000, 0.060);
 	run(voice, 2, 8000, 1, 0.0, 5.0, 0.5, left, right);
 	amp = tone_of(left + 24000, 24000, 48000.0, &rest, &freq);
 	check(fabs(amp - 0.25) < 0.001 && rest < -60.0, "two sounds at -6 dB are added", amp);
@@ -154,14 +154,14 @@ int main(void)
 		check(voice[0].cut > 0 && voice[0].fill <= voice[0].max, "what comes too fast is cut off", voice[0].fill);
 	}
 	voice_close(&voice[0]);
-	voice_open(&voice[0], 48000, 2, 48000);
+	voice_open(&voice[0], 48000, 2, 48000, 0.060);
 	run(voice, 1, 48000, 2, 0.0, 5.0, 1.0, left, right);
 	amp = tone_of(left + 24000, 24000, 48000.0, &rest, &freq);
 	for (i = 0, rest = 0.0; i < 48000; i++)
 		rest += fabs(right[i]);
 	check(fabs(amp - 0.25) < 0.001 && rest == 0.0, "two channels stay apart", rest);
 	voice_close(&voice[0]);
-	check(voice_open(&voice[0], 8000, 0, 48000) < 0 && voice_open(&voice[0], 1, 1, 48000) < 0, "wrong formats are refused", 0.0);
+	check(voice_open(&voice[0], 8000, 0, 48000, 0.060) < 0 && voice_open(&voice[0], 1, 1, 48000, 0.060) < 0, "wrong formats are refused", 0.0);
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails != 0;
 }

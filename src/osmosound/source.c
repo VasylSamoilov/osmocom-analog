@@ -23,7 +23,7 @@
 #define ANSWER_TIME	5.0		/* s */
 #define LINE_MAX_BYTES	(1 << 20)
 
-int source_open(source_t *source, const char *program, const char *stream, double now)
+int source_open(source_t *source, const char *program, const char *stream, int to_program, double now)
 {
 	json_out_t out = { 0 };
 	char dir[400];
@@ -31,7 +31,7 @@ int source_open(source_t *source, const char *program, const char *stream, doubl
 
 	memset(source, 0, sizeof(*source));
 	if (socket_is_tcp(program)) {
-		snprintf(source->why, sizeof(source->why), "only programs of this computer are played");
+		snprintf(source->why, sizeof(source->why), "only programs of this computer have sound here");
 		return -ENOTSUP;
 	}
 	socket_dir(dir, sizeof(dir));
@@ -54,6 +54,7 @@ int source_open(source_t *source, const char *program, const char *stream, doubl
 	}
 	lines_init(&source->lines, sock, LINE_MAX_BYTES);
 	source->since = now;
+	source->to_program = to_program;
 	return 0;
 }
 
@@ -65,9 +66,28 @@ static void source_end(source_t *source, const char *why)
 
 void source_close(source_t *source)
 {
-	stream_reader_close(&source->reader);
+	if (source->reader.header)
+		stream_reader_close(&source->reader);
+	if (source->writer.header)
+		stream_writer_close(&source->writer);
 	close(source->lines.sock);
 	lines_free(&source->lines);
+}
+
+static int attach(source_t *source, int fd)
+{
+	if (source->to_program) {
+		source->channels = 0;
+		if (stream_writer_attach(&source->writer, fd, &source->rate) < 0)
+			return -1;
+		source->channels = source->writer.channels;
+		return 0;
+	}
+	if (stream_reader_open(&source->reader, fd) < 0)
+		return -1;
+	source->channels = source->reader.channels;
+	source->rate = source->reader.rate;
+	return 0;
 }
 
 static void take_answer(source_t *source, const json_node_t *answer)
@@ -76,11 +96,11 @@ static void take_answer(source_t *source, const json_node_t *answer)
 
 	if (strcmp(text_of(answer, "ok"), "true")) {
 		source_end(source, text_of(answer, "reason")[0] ? text_of(answer, "reason") : text_of(answer, "error"));
-	} else if (!stream || is_to_program(stream) || text_of(stream, "unit")[0]) {
+	} else if (!stream || is_to_program(stream) != source->to_program || text_of(stream, "unit")[0]) {
 		/* sound has no unit, 1 is full scale */
-		source_end(source, "this stream is no sound that can be played");
-	} else if (source->lines.passed_fd < 0 || stream_reader_open(&source->reader, source->lines.passed_fd) < 0) {
-		source_end(source, "the stream cannot be read");
+		source_end(source, source->to_program ? "the program takes no sound there" : "this stream is no sound that can be played");
+	} else if (source->lines.passed_fd < 0 || attach(source, source->lines.passed_fd) < 0) {
+		source_end(source, "the samples cannot be reached");
 	} else {
 		close(source->lines.passed_fd);
 		source->lines.passed_fd = -1;
