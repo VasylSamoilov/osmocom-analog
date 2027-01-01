@@ -212,8 +212,8 @@ The name `osmo-web` is the bridge itself:
 | `{"op":"stop","child":1}` | stops one that was started |
 | `{"op":"forget","child":1}` | drops an ended one from the list |
 | `{"op":"output","child":1}` | what it has printed |
-| `{"op":"radios"}` | the picked radios and when they were saved (seconds since 1970, 0: never) |
-| `{"op":"radios_save","radios":[{...}]}` | replaces the picked radios (a list of objects, kept as given) and writes the file |
+| `{"op":"radios"}` | the picked radios, when they were saved (seconds since 1970, 0: never) and the `revision` of the list |
+| `{"op":"radios_save","radios":[{...}]}` | replaces the picked radios (a list of objects, kept as given) and writes the file. With `revision`, that of the list which was changed, it is refused with `ESTALE` when another browser has saved meanwhile |
 
 and it tells without being asked: `programs` (when the list changes; a socket that nobody answers
 is not listed), `children`, `radios` (at the connection and when a browser has saved them), `output` (new text of a started program), `disconnected` (the

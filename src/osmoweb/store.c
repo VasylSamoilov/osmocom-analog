@@ -16,7 +16,7 @@
 
 static char store_path[512];
 static char *store_radios;		/* the array as text, NULL: none */
-static long long store_saved_at;
+static long long store_saved_at, store_revision;
 static int store_blocked;		/* a file that is not the store's is there */
 
 const char *web_store_radios(void)
@@ -27,6 +27,11 @@ const char *web_store_radios(void)
 long long web_store_saved_at(void)
 {
 	return store_saved_at;
+}
+
+long long web_store_revision(void)
+{
+	return store_revision;
 }
 
 /* The whole file as text, at most STORE_FILE_MAX bytes. NULL with errno */
@@ -70,6 +75,7 @@ static int keep(const json_node_t *radios, long long saved_at)
 	free(store_radios);
 	store_radios = out.text;
 	store_saved_at = saved_at;
+	store_revision++;
 	return 0;
 }
 

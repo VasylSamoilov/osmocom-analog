@@ -30,7 +30,9 @@ const ARGS_HELP = {
 const Radios = {
 	list: [],
 	loaded: false,		/* the bridge has told its list */
-	saving: 0,		/* lists sent to the bridge and not answered yet: until then its events tell older ones */
+	saving: false,		/* a list was sent to the bridge and is not answered yet: until then its events tell older ones */
+	unsaved: false,		/* changed again meanwhile */
+	revision: 0,		/* the number that the bridge gives to the list this one was made from */
 	version: 0,		/* counts the lists that came from the bridge and differ from this one */
 	found: null,		/* devices of the last search, null: none yet */
 	finding: 0,		/* the child that searches now */
@@ -44,19 +46,33 @@ const Radios = {
 /* The list of the bridge, at the start and when another browser has changed it */
 App.bridgeEvents.radios = m => {
 	if (Radios.saving) return;
+	Radios.revision = m.revision;
 	if (Radios.loaded && JSON.stringify(m.radios) === JSON.stringify(Radios.list)) return;
 	Radios.list = m.radios;
 	Radios.loaded = true;
 	Radios.version++;
 };
 
+/* Keeps the list. One that another browser has changed at the same moment is not replaced: it is shown here instead. */
 function saveRadios() {
-	Radios.saving++;
-	request(BRIDGE, { op: 'radios_save', radios: Radios.list }).then(a => {
-		Radios.saving--;
-		Radios.message = a.ok ? '' : 'The radios are not kept: ' + (a.reason || a.error);
-	});
 	changed();
+	Radios.unsaved = Radios.saving;
+	if (Radios.saving) return;
+	Radios.saving = true;
+	request(BRIDGE, { op: 'radios_save', radios: Radios.list, revision: Radios.revision }).then(a => {
+		const again = Radios.unsaved;
+
+		Radios.saving = Radios.unsaved = false;
+		Radios.message = a.ok ? '' : 'The radios are not kept: ' + (a.reason || a.error);
+		if (a.ok) Radios.revision = a.revision;
+		if (a.error === 'ESTALE') {
+			Radios.message = 'Another browser has changed the radios at the same moment. Its list is shown, the last change made here is lost.';
+			request(BRIDGE, { op: 'radios' }).then(now => { if (now.ok) App.bridgeEvents.radios(now); changed(); });
+		} else if (again) {
+			saveRadios();
+		}
+		changed();
+	});
 }
 
 /* What a radio can do at once: 'full' receives and transmits at the same time, 'half' one of them at

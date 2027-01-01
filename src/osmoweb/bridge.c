@@ -166,7 +166,7 @@ static void tell_programs(web_client_t *client)
 	json_free(&out);
 }
 
-/* The picked radios as the members "radios" and "saved_at" */
+/* The picked radios as the members "radios", "saved_at" and "revision" */
 static void write_radios(json_out_t *out)
 {
 	static json_node_t nodes[NODES_MAX];
@@ -179,6 +179,7 @@ static void write_radios(json_out_t *out)
 		json_close(out, ']');
 	}
 	json_integer(out, "saved_at", web_store_saved_at());
+	json_integer(out, "revision", web_store_revision());
 	free(text);
 }
 
@@ -200,10 +201,11 @@ void web_bridge_hello(web_client_t *client)
 	tell_radios(client);
 }
 
-/* radios_save: {"radios":[{...}...]} */
+/* radios_save: {"radios":[{...}...],"revision":<number>}. With the revision of the list that was changed, a list
+ * that another browser has replaced meanwhile is kept. */
 static void request_radios_save(web_client_t *client, const json_node_t *request)
 {
-	const json_node_t *radios = json_get(request, "radios"), *radio;
+	const json_node_t *radios = json_get(request, "radios"), *revision = json_get(request, "revision"), *radio;
 	json_out_t out = { 0 };
 	int rc;
 
@@ -211,6 +213,10 @@ static void request_radios_save(web_client_t *client, const json_node_t *request
 		;
 	if (!radios || radios->type != JSON_ARRAY || radio) {
 		refuse(client, request, "EINVAL", "radios_save needs a list radios of objects");
+		return;
+	}
+	if (revision && (revision->type != JSON_NUMBER || atoll(revision->text) != web_store_revision())) {
+		refuse(client, request, "ESTALE", "another browser has changed the radios");
 		return;
 	}
 	rc = web_store_save(radios);
@@ -221,6 +227,7 @@ static void request_radios_save(web_client_t *client, const json_node_t *request
 	}
 	answer_open(&out, request, 1);
 	json_integer(&out, "saved_at", web_store_saved_at());
+	json_integer(&out, "revision", web_store_revision());
 	answer_send(client, &out);
 	tell_radios(NULL);
 }
