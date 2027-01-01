@@ -24,6 +24,16 @@ nav a:hover { color: var(--fg); }
 nav a.current { color: var(--fg); border-bottom-color: var(--accent); }
 nav a.step b { display: inline-grid; place-items: center; width: 20px; height: 20px; border: 1px solid var(--edge); border-radius: 50%; font-size: 12px; font-weight: 600; }
 nav a.step.current b { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+/* The steps on the start page: green when done, filled when it is the next one */
+.stage-head { display: flex; align-items: center; gap: var(--s3); margin-bottom: var(--s2); }
+.stage-head h2 { margin: 0; }
+.stage-head button { margin-left: auto; }
+.stage-head b { display: inline-grid; place-items: center; flex: none; width: 26px; height: 26px; border: 1px solid var(--edge); border-radius: 50%; font-weight: 600; }
+.stage-head b.done { border-color: var(--good); color: var(--good); }
+.stage-head b.next { background: var(--accent); border-color: var(--accent); color: var(--on-accent); }
+.stage a { color: var(--accent); }
+.tasks { list-style: none; margin: 0; padding: 0; }
+.tasks li { padding: var(--s1) 0; }
 nav .gap { width: 1px; margin: var(--s3) var(--s2); background: var(--line); }
 #playing { display: flex; gap: var(--s2); margin-left: auto; }
 #playing .ringing { display: flex; align-items: center; color: var(--warn); font-weight: 600; }

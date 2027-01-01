@@ -80,4 +80,5 @@ dist_www_DATA = \
 	www/microphone.js \
 	www/overview.js \
 	www/values.js \
+	www/home.js \
 	www/start.js

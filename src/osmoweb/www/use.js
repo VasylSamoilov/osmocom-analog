@@ -284,6 +284,9 @@ App.pages.use = (() => {
 					el('div', { class: 'row start' }, startButton, message),
 					failed.node),
 				card('Started from here', children.node));
+			/* #use/<task>: the task that another page has chosen */
+			const asked = location.hash.split('/')[1];
+			if (TASKS.some(t => t.id === asked)) task.value = asked;
 			showFields();
 		},
 		update() {
