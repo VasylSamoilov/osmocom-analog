@@ -276,7 +276,7 @@ static void draw_event(app_t *app, int row, const link_t *link, const happening_
 
 	show_moment(&words, event->time);
 	words = (words_t){ values, sizeof(values), 0 };
-	show_value(&words, event->values.nodes, NULL);
+	list_add_event(&words, &link->model, event);
 	layout_columns(columns, count, app->screen.cols - 3);
 	for (i = 0; i < count; i++)
 		screen_put(&app->screen, row, 2 + columns[i].at, columns[i].width, 0, texts[i]);
@@ -342,5 +342,28 @@ void overview_key(app_t *app, enum key key, const char *text)
 		app->path[0] = app->row[0] = '\0';
 		app->path_at = app->row_at = 0;
 		input_set(&app->filter, "");
+	}
+}
+
+void overview_second(app_t *app)
+{
+	link_t *link;
+	component_t *component;
+	char path[LINK_ADDR_MAX];
+	size_t len;
+	int i, k;
+
+	for (i = 0; i < app->links.count; i++) {
+		link = app->links.list[i];
+		for (k = link->model.event_count - 1; link->ready && k >= 0 && k >= link->model.event_count - app->screen.rows && link->question_count < ASKED_MAX; k--) {
+			if (!path_split(link->model.events[k].addr, &len) || len >= sizeof(path))
+				continue;
+			snprintf(path, sizeof(path), "%.*s", (int)len, link->model.events[k].addr);
+			component = model_find(&link->model, path);
+			if (!component || component->about.nodes || component->asked)
+				continue;
+			component->asked = 1;
+			link_ask_simple(link, ASK_DESCRIPTION, "list", path);
+		}
 	}
 }

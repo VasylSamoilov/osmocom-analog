@@ -319,6 +319,8 @@ int app_second(app_t *app)
 {
 	if (app->page == PAGE_PROGRAM)
 		program_second(app);
+	else
+		overview_second(app);
 	if (app->asked.purpose == FOR_NOTHING || app->asked.late || link_time() - app->asked.since < LINK_LATE)
 		return 0;
 	app->asked.late = 1;

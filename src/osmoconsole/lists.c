@@ -188,6 +188,27 @@ const json_node_t *list_event_item(const model_t *model, const happening_t *even
 	return n;
 }
 
+void list_add_event(words_t *out, const model_t *model, const happening_t *event)
+{
+	const json_node_t *n, *item;
+	int count = 0;
+
+	for (n = event->values.nodes ? event->values.nodes->child : NULL; n; n = n->next) {
+		if (n->type == JSON_NULL || (n->type == JSON_STRING && !n->text[0]))
+			continue;
+		item = list_event_item(model, event, n->key);
+		words_add(out, count++ ? ", " : "");
+		words_add(out, n->key);
+		words_add(out, " ");
+		if (n->type == JSON_NUMBER && !strcmp(text_of(item, "type"), "time"))
+			show_moment(out, strtod(n->text, NULL));
+		else
+			show_value(out, n, item);
+	}
+	if (!count)
+		words_add(out, "-");
+}
+
 void list_put_event(FILE *to, const model_t *model, const happening_t *event)
 {
 	const json_node_t *n;

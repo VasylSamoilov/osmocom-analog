@@ -58,6 +58,8 @@ void list_put_value(FILE *to, const char *name, const json_node_t *value, const 
 /* Such a line for each value of a component, or of an event */
 void list_put_component(FILE *to, const component_t *component);
 void list_put_event(FILE *to, const model_t *model, const happening_t *event);
+/* The values of an event in one line; those that are unknown or empty are left out */
+void list_add_event(words_t *out, const model_t *model, const happening_t *event);
 /* What tells of a value of an event, NULL: nothing does */
 const json_node_t *list_event_item(const model_t *model, const happening_t *event, const char *name);
 

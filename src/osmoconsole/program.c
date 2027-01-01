@@ -12,7 +12,6 @@
 #define SHOWN_EVERY	0.5		/* of the values that are shown (s) */
 #define UNSAVED_EVERY	1.0		/* of the number of unsaved settings (s) */
 #define COLS_WIDE	100		/* from this width on the components are at the left, else above */
-#define ASKED_MAX	8		/* questions at a time for components that are not described yet */
 
 /* The panels of the page: first row or column and size */
 typedef struct places {

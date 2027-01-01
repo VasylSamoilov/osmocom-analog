@@ -16,6 +16,7 @@
 #define TEXT_MAX_BYTES	1024		/* of a value or a message in one row */
 #define ROWS_LEAST	10		/* a smaller screen shows no page */
 #define COLS_LEAST	40
+#define ASKED_MAX	8		/* questions at a time for components that are not described yet */
 #define VIEW_LISTS	5		/* lists of a page at most */
 
 enum page { PAGE_OVERVIEW, PAGE_PROGRAM };
@@ -130,6 +131,8 @@ void app_asked(app_t *app, enum purpose purpose, const char *title, long id);
 void overview_draw(app_t *app, int row, int rows);
 void overview_key(app_t *app, enum key key, const char *text);
 void overview_wants(const link_t *link, wants_t *wants);
+/* Once a second: ask for what tells of the values of the last events */
+void overview_second(app_t *app);
 
 /* program.c */
 void program_draw(app_t *app, int row, int rows);
