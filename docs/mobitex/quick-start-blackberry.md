@@ -161,6 +161,7 @@ done.
 | what you see | where to look |
 |---|---|
 | The handheld finds no coverage, or no frames from it in `base.log` | the base's frequency (`PPM`, the channel); give it a few minutes after a restart (step 4.1) |
+| The home screen has no Radio icon and the radio is off after every restart | the handheld was once erased after too many wrong passwords: `blackberry-radio-repair.md` |
 | Mail to the handheld does not arrive | the inbox path (`spool/inbox/<MAN in hex>/`), that the base said hello to Bramble, that the gateway MAN is routed (`--gateway-term-man`) |
 | A new service book does not take | open the bold entry on the handheld (Options → Service Book) and choose Accept; if there is none, Register Now (Options → Network Settings) |
 | Encrypted mail does not arrive | the key file (`<MAN in hex>.key`), that the handheld acknowledged the keyed mail record, `pycryptodome` installed |
