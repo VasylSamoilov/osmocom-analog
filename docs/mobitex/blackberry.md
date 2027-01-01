@@ -210,9 +210,10 @@ exchanges mail (see Open).
   between two groups: a battery-saving handheld times its sleep by the first SVP after a pause, so
   an extra SVP between groups can make it miss the next group. The grid is kept on the PC clock, so
   the groups fall on the same moments and keep their numbering across a base restart.
-- **Network time** (the DTESERV "Time" message) is sent on registration: date and time to the
-  minute, as minutes of local time since 1985, no time-zone field. The 957 receives it but does not
-  set its clock from it (the clock is set on the unit); see Open.
+- **Network time** (the DTESERV "Time" message) is sent on registration only with
+  `--time-on-register 1`: date and time to the minute, as minutes of local time since 1985, no
+  time-zone field. The 957 receives it but does not set its clock from it (the clock is set on the
+  unit); see Open.
 
 - **FRI control flags.** It starts counting its access slots on an FRI whose frame header has
   control flag bit 2 set (0x04, as the real network's FRIs), and never sends without one.

@@ -64,6 +64,9 @@ OUT_DIR=~/mobitex-runs TXGAIN=45 RXGAIN=25 PPM=<measured> \
   --gateway-term 127.0.0.1:4062 --gateway-term-man <gateway MAN> --gateway-term-man <registration MAN>
 ```
 
+- The base announces its uplink channel with `--upfreq`, which it needs to transmit. `base-run.sh`
+  gives it as downlink − 3120 (861 for `DL_CH=3981`); an `--upfreq <channel>` of your own replaces
+  it. Without the announcement the 957 we tried showed full signal but never transmitted.
 - `--gateway-term <host:port>` passes the handheld's DATA MPAKs to Bramble and its mail back.
 - `--gateway-term-man <MAN>` lists each MAN the base routes to Bramble: the gateway MAN and, so a
   new handheld can register, the registration MAN. Give `--gateway-term-man` once per MAN. Use the
@@ -82,9 +85,11 @@ tail -f ~/mobitex-runs/run-*/base.log | sed -u 's/\x1b\[[0-9;]*m//g' \
   | grep -E 'BORN|ROAM|ACTIVE|DATA MPAK|Gateway'
 ```
 
-- `BORN from MAN=<MAN>`: a handheld registering; the base answers LIVE, a group list and the
-  network time.
+- `ROAM from MAN=<MAN>`: a handheld that was on another base registers here.
+- `BORN from MAN=<MAN>`: a handheld never activated before registers; the base answers LIVE and a
+  group list.
 - `ACTIVE from MAN=<MAN>`: the handheld is present (also its answer to the base's SVP5 poll).
+- `INACTIVE from MAN=<MAN>`: the handheld leaves the network.
 - `DATA MPAK ... to MAN=<gateway>`: mail or a browser request on its way to Bramble.
 
 Bramble logs every datagram, each mail in and out, and the service books it sends.
@@ -136,8 +141,8 @@ channel. Needs `pycryptodome`. Details: `tools/mobitex/bramble/README.md`, "Encr
   turns pages into WML cards. `BRAMBLE_WEB=0` turns it off. Details: `blackberry.md`, "Web browser".
 - **Other recipients** (phone, fax, pager, voice) and handheld-to-handheld mail (`IAP:`/`PIN:`):
   `tools/mobitex/bramble/README.md`, hook programs and `IAP:`.
-- **Network time** is sent on registration, but the 957 does not act on it (its clock is set on the
-  unit); see `blackberry.md`, "Radio link to the base".
+- **Network time** is sent on registration with `--time-on-register 1`, but the 957 does not act on
+  it (its clock is set on the unit); see `blackberry.md`, "Radio link to the base".
 
 ## 7. Without a radio
 
@@ -159,4 +164,4 @@ done.
 | Mail to the handheld does not arrive | the inbox path (`spool/inbox/<MAN in hex>/`), that the base said hello to Bramble, that the gateway MAN is routed (`--gateway-term-man`) |
 | A new service book does not take | the handheld keeps the first record of a UID; remove the old one on the handheld (Options → Service Book) |
 | Encrypted mail does not arrive | the key file (`<MAN in hex>.key`), that the handheld acknowledged the keyed mail record, `pycryptodome` installed |
-| The handheld replies through the wrong (plain) mail record | an old plain record still on it: remove it, so the keyed record is used |
+| The handheld replies through the wrong (plain) mail record | the keyed record is not accepted yet: open the bold entry in the handheld's service book (View Entry) and choose Accept (`provisioning-blackberry.md`) |
