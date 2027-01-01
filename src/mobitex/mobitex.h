@@ -1003,7 +1003,6 @@ int mobitex_control_add(void);
 void mobitex_control_remove(void);
 void mobitex_msg_send(uint32_t dest_man, const char *text, int length);
 void mobitex_dteserv_send(uint32_t dest_man, uint8_t mpak_type, const uint8_t *payload, int payload_len);
-extern int mobitex_svp2_orders;
 struct mobitex_svp3_chan { uint16_t up, down; };
 extern struct mobitex_svp3_chan mobitex_svp3_list[MOBITEX_SVP3_NEIGHBOURS];
 extern int mobitex_svp3_list_n;

@@ -22,7 +22,7 @@ CYCLE_TIME, TIME_TO_NEXT, TRANS_TIME = 40, 39, 40     # --battery-saving medium
 EVAL_CUR, EVAL_OTH, DSI = 60, 3, 0
 RAND_SLOTS, FREE_SLOTS, MAX_ACCESS, SLOT_LENGTH, MAX_SPEECH = 5, 5, 1, 17, 0
 REVISION_INFO = 0                # FRI byte 17
-UPFREQ, DOFREQ = 0, 3981         # the SVP3 list's own entry as the base sends it for --tx-channel 3981
+UPFREQ, DOFREQ = 861, 3981       # the SVP3 list's own entry for --upfreq 861 --tx-channel 3981
 SVP1, SVP3, SVP6 = 1, 3, 6
 CFLAGS_FREE_CYCLE = 4            # the FRI's header: a free cycle follows
 

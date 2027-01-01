@@ -92,8 +92,6 @@ static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man);
 static void mobitex_time_tick(mobitex_t *mobitex);
 static void mobitex_tx_time_registered(mobitex_t *mobitex, uint32_t mobile_man);
 
-/* Send SVP2 channel orders (set by main when --upfreq/--dofreq is given) */
-int mobitex_svp2_orders = 0;
 /* neighbour channels for the SVP3 channel list (--svp3-channel), after our own */
 struct mobitex_svp3_chan mobitex_svp3_list[MOBITEX_SVP3_NEIGHBOURS];
 int mobitex_svp3_list_n = 0;
@@ -2270,8 +2268,8 @@ static void mobitex_tx_svp6(mobitex_t *mobitex, double now)
 /* The sweep: every CYCLE_TIME, on a fixed grid of the TX clock, a group of SVPs without other
  * frames between them: an SVP3 with the link parameters of the battery saving mobiles (every
  * --svp3-period-th sweep), an SVP5 polling a mobile the network has made inactive (every
- * --svp5-period-th), the SVP6, an SVP1 with the link parameters of the mobiles in normal mode and,
- * with channel orders on, an SVP2 (every MOBITEX_SVP2_EVERY-th). An FRI follows.
+ * --svp5-period-th), the SVP6, an SVP1 with the link parameters of the mobiles in normal mode and
+ * an SVP2 with this base's channel pair (every MOBITEX_SVP2_EVERY-th). An FRI follows.
  *
  * A battery saving mobile may time its sleep by the first SVP it hears after 2 s without one, so
  * the group starts on the grid, never early, and no SVP is sent between two groups. Returns 1 if
@@ -2304,7 +2302,7 @@ static int mobitex_tx_sweep(mobitex_t *mobitex)
 		mobitex->sweep_state = MOBITEX_SWEEP_BETWEEN;
 		mobitex->link_tx_until = mobitex->sweep_next - MOBITEX_SWEEP_MARGIN_S;
 		mobitex->tx_fri_pending = 1;
-		if (!mobitex_svp2_orders || mobitex->sweep_count % MOBITEX_SVP2_EVERY)
+		if (!mobitex->tx_upfreq || mobitex->sweep_count % MOBITEX_SVP2_EVERY)
 			return 0;
 		mobitex_tx_svp(mobitex, MOBITEX_SVP2);
 		return 1;

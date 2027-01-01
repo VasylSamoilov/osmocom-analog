@@ -30,7 +30,8 @@ decode() {
 	local name=$1
 	shift
 	timeout "$BASE_TIMEOUT_S" "$MOBITEX_BIN" --no-config --headless "$@" \
-		--tx-channel "$DOWNLINK_CHANNEL" --rx-channel "$UPLINK_CHANNEL" --fbi 4 --base-id 1 --area-id 1 \
+		--tx-channel "$DOWNLINK_CHANNEL" --rx-channel "$UPLINK_CHANNEL" --upfreq "$UPLINK_CHANNEL" \
+		--fbi 4 --base-id 1 --area-id 1 \
 		--sdr-rx-file "$CONVERTED/$name" --sdr-file-format cf32 --sdr-samplerate "$SAMPLE_RATE_HZ" \
 		--sdr-file-centre "$UPLINK_CENTRE_HZ" --sdr-file-pace fast --sdr-tx-file /dev/null -v "$DEBUG_LEVEL" 2>&1 \
 		| strip_colours | grep -E "$PATTERN" \

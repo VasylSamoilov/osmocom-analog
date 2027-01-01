@@ -643,7 +643,8 @@ def base_command(rx, tx):
     """The base's command line: its IQ on the two pipes, the gateway unless GATEWAY is off"""
     gateway = os.environ.get('GATEWAY', BASE_GATEWAY)
     command = [MOBITEX_BIN, '--no-config', '--headless', '--tx-channel', str(DOWNLINK_CHANNEL),
-               '--rx-channel', str(UPLINK_CHANNEL), '--fbi', str(FBI), '--base-id', '1', '--area-id', '1',
+               '--rx-channel', str(UPLINK_CHANNEL), '--upfreq', str(UPLINK_CHANNEL), '--fbi', str(FBI),
+               '--base-id', '1', '--area-id', '1',
                '--sdr-rx-file', rx, '--sdr-file-format', 'cf32', '--sdr-samplerate', str(SAMPLE_RATE),
                '--sdr-file-centre', str(UPLINK_HZ), '--sdr-file-pace', os.environ.get('BASE_PACE', 'real'),
                '--sdr-tx-file', tx, '-v', '6', '-v', 'time-ms'] + os.environ.get('BASE_ARGS', '').split()

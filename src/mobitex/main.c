@@ -198,7 +198,7 @@ static void print_help_frequency(void)
 	printf("    To monitor a base station downlink (RX only):\n");
 	printf("        mobitex --rx-channel 3661 --fbi 4\n");
 	printf("    To operate as base station (TX on downlink, RX on uplink):\n");
-	printf("        mobitex --tx-channel 3661 --rx-channel 541 --fbi 4\n");
+	printf("        mobitex --tx-channel 3661 --rx-channel 541 --upfreq 541 --fbi 4\n");
 }
 
 static void print_help_protocol(void)
@@ -257,13 +257,15 @@ static void print_help_roaming(void)
 	printf("    --better-base <n>\n");
 	printf("        Signal improvement threshold for roaming dB (default %d, SVP1/SVP3).\n", better_base);
 	printf("    --upfreq <channel>\n");
-	printf("        Uplink channel number for SVP2/4 (default %d).\n", upfreq_ch);
+	printf("        Uplink channel number a base announces in SVP2 and SVP3. Required to transmit:\n");
+	printf("        a BlackBerry sends on this channel. A Palm VII/VIIx ignores it and sends on\n");
+	printf("        downlink - %d; another value gives a warning.\n", MOBITEX_DUPLEX_CHANNELS);
 	printf("    --svp3-channel <downlink channel>[,<uplink channel>]\n");
 	printf("        A neighbour base's channel for the SVP3 channel list, after our own (up to 30,\n");
 	printf("        repeat the option). Palms keep the list and scan these channels first.\n");
 	printf("        The uplink (default: downlink - 3120) is ignored by the Palm VII/VIIx.\n");
 	printf("    --dofreq <channel>\n");
-	printf("        Downlink channel number for SVP2/4 (default %d).\n", dofreq_ch);
+	printf("        Downlink channel number a base announces in SVP2 and SVP3 (default --tx-channel).\n");
 }
 
 static void print_help_svp6_fri(void)
@@ -1298,6 +1300,33 @@ static int frequencies_check(void)
 	return 0;
 }
 
+/* A base that transmits announces its channel pair in SVP2 and SVP3. The downlink channel defaults
+ * to --tx-channel, the uplink channel must be given. */
+static int channel_pair_check(void)
+{
+	if (dofreq_ch == 0 && tx_channel >= 0)
+		dofreq_ch = tx_channel;
+	if (loopback || !tx)
+		return 0;
+	if (dofreq_ch == 0) {
+		fprintf(stderr, "No downlink channel number to announce: give --tx-channel or --dofreq.\n");
+		return -EINVAL;
+	}
+	if (upfreq_ch == 0) {
+		fprintf(stderr, "No uplink channel number to announce: give --upfreq.");
+		if (dofreq_ch > MOBITEX_DUPLEX_CHANNELS)
+			fprintf(stderr, " For downlink channel %d a Palm VII/VIIx uses %d (downlink - %d).", dofreq_ch,
+				dofreq_ch - MOBITEX_DUPLEX_CHANNELS, MOBITEX_DUPLEX_CHANNELS);
+		fprintf(stderr, "\n");
+		return -EINVAL;
+	}
+	if (upfreq_ch != dofreq_ch - MOBITEX_DUPLEX_CHANNELS)
+		fprintf(stderr, "Warning: --upfreq %d is not downlink channel %d - %d: a Palm VII/VIIx ignores it and "
+			"transmits on channel %d.\n", upfreq_ch, dofreq_ch, MOBITEX_DUPLEX_CHANNELS,
+			dofreq_ch - MOBITEX_DUPLEX_CHANNELS);
+	return 0;
+}
+
 static int transceiver_create(uint16_t bitsync)
 {
 	int rc;
@@ -1497,13 +1526,9 @@ static int base_start(uint16_t bitsync)
 	battery_saving_apply();
 	tx = loopback || tx_frequency > 0.0;
 	main_mobile_set_directions(tx, 1);
-	/* An SVP2 (channel order) is sent only when --upfreq or --dofreq is given, as a mobile goes
-	 * to the channel it orders. The downlink channel defaults to the TX channel, which is entry 0
-	 * of the SVP3 channel list. */
-	mobitex_svp2_orders = (dofreq_ch != 0 || upfreq_ch != 0);
-	if (dofreq_ch == 0 && tx_channel >= 0)
-		dofreq_ch = tx_channel;
 	if (frequencies_check() < 0)
+		return -EINVAL;
+	if (channel_pair_check() < 0)
 		return -EINVAL;
 	if (transceiver_create(bitsync) < 0)
 		return -EINVAL;

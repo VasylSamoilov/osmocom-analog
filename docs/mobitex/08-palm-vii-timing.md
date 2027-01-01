@@ -273,7 +273,7 @@ this section and the values in 11.5 to 11.8 describe the code of that day.
 | SVP1/3 GOOD/BAD | 9/9 | real 9/9; MIS 5/1; MASC L10658–10661 "should not be used" | initial-scan threshold | keep |
 | SVP1/3 b17 (REVISION INFO / short ACK) | 0 | real FRI 0x11 = 1 | switches the Palm to the extended branch, LOWPOWER 0xDF, short ACK | keep 0 until SBF_ACK is known. Before 1: SVP6NUM, ADDRESSED/G7, descending lists, b7 ≠ 1 |
 | SVP byte 4 | 0x18 | real 0x18 | priority/mask filter (07 §1) | keep it 0x18 in every multi-block SVP (SVP6 with list too) |
-| SVP2 | every 4th step when `--dofreq` | "when needed" | normal mode only; cmd 1 = go to channel | only on a real order (09 §6) |
+| SVP2 | every 4th sweep, our own channel pair | "when needed" | normal mode only; cmd 1 = go to channel | keep: it announces the uplink channel, which a BlackBerry takes from the base |
 | SVP4 | never | before SVP6, when needed (L10735) | battery mode channel order | none needed today |
 
 ### 11.9 Corrections to earlier readings
