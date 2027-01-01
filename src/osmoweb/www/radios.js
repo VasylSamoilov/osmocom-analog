@@ -179,7 +179,10 @@ function radioClock(r) {
 	const name = user && user.args.includes('--sdr-' + r.driver) && nameOfChild(user);
 	const v = n => App.programs[name].values['sdr/clock.' + n];
 
-	if (name && v('clock_source')) return { source: v('clock_source'), reference: v('reference'), gps: v('gps'), temperature: v('temperature'), now: name };
+	/* a driver refuses a clock source that the device does not take, so the one asked for is in use */
+	const at = name ? user.args.indexOf('--sdr-clock-source') : -1;
+
+	if (name && v('clock_source')) return { source: at >= 0 ? user.args[at + 1] : v('clock_source'), reference: v('reference'), gps: v('gps'), temperature: v('temperature'), now: name };
 	return (r.parameters && r.parameters.clock) || null;
 }
 
@@ -191,7 +194,7 @@ function radioClockText(r) {
 	return 'Clock: ' + [c.source || 'source not told', c.reference ? 'reference ' + c.reference : 'lock not told', c.gps ? 'GPS ' + c.gps : '',
 		c.temperature == null ? '' : c.temperature.toFixed(1) + ' \u00b0C'].filter(x => x).join(', ')
 		+ (c.now ? ' (now, ' + c.now + ')' : ' (when the parameters were read)')
-		+ (r.clock && c.source && r.clock !== c.source ? (c.now ? '; ' + r.clock + ' from the next start' : '; not read on ' + r.clock + ' yet') : '');
+		+ (r.clock && c.source && r.clock.toLowerCase() !== c.source.toLowerCase() ? (c.now ? '; ' + r.clock + ' from the next start' : '; not read on ' + r.clock + ' yet') : '');
 }
 
 /* Why a program that needs these directions ('rx', 'tx') cannot be started with rx as the radio that
@@ -219,9 +222,23 @@ function correctionOf(r) {
 
 const CORRECTION_HINTS = {
 	none: 'a stored measurement is not used',
-	stored: 'used if the store has one for this device',
+	stored: 'used if the store has one for this device and clock source',
 	ppm: 'positive when the crystal is slow',
 };
+
+/* What is said below the choice of the correction; the program that runs on the radio tells whether it has used a stored one */
+function correctionHint(r, correction) {
+	const user = correction === 'stored' && radioUser(r);
+	const name = user && user.args.includes('--sdr-calibration-apply') && nameOfChild(user);
+	const values = name ? App.programs[name].values : {};
+	const path = ['sdr/rx/calibration', 'sdr/tx/calibration'].find(p => values[p + '.used'] != null);
+
+	if (!path) return CORRECTION_HINTS[correction];
+	const ppm = values[path + '.ppm'], clock = values[path + '.clock_source'];
+
+	if (ppm != null) return ppm.toFixed(3) + ' ppm' + (values[path + '.used'] ? ', in use' : ' stored, not in use');
+	return 'none in use: the store has none for this device' + (clock ? ' on the clock source ' + clock : '');
+}
 
 /* Whether the choice of TX time stamps is offered: the radio has them, or it is known only while it runs (null) */
 function stampsOffered(r) {
@@ -386,7 +403,8 @@ function takeFound(child) {
 function takeProbe(child, id) {
 	request(BRIDGE, { op: 'output', child: child.child }).then(a => {
 		const out = listOutput(a.text, 'probe');
-		const r = Radios.list.find(x => x.id === id);
+		/* read from the device that the card still names */
+		const r = Radios.list.find(x => x.id === id && (x.args || '') === child.args[child.args.length - 1]);
 		const last = plain(a.text || '').trim().split('\n').pop();
 
 		if (r && out) {
@@ -558,6 +576,23 @@ App.pages.radios = (() => {
 		return input;
 	}
 
+	/* The device arguments; what was read belongs to the device named before */
+	function argsInput(r) {
+		const input = textInput(r, 'args', { placeholder: 'the first device' });
+
+		input.addEventListener('change', () => {
+			if (r.args === argsRead) return;
+			argsRead = r.args;
+			delete r.parameters;
+			Radios.notes[r.id] = '';
+			Radios.version++;
+			saveRadios();
+			changed();
+		});
+		let argsRead = r.args || '';
+		return input;
+	}
+
 	/* A select that keeps its value in the member key of a radio; choices are [value, text] */
 	function choiceInput(r, key, choices) {
 		const select = el('select', { 'data-key': key, onchange: () => { const old = r[key]; r[key] = select.value; saveRadios(); applyLive(r, key, old); } },
@@ -640,7 +675,7 @@ App.pages.radios = (() => {
 		const told = r.driver === 'rtl' || r.driver === 'rpitx' || (r.parameters && r.parameters.duplex);
 		const correction = choiceInput(r, 'correction', [['none', 'none']].concat(probed ? [['stored', 'stored measurement']] : [], [['ppm', 'typed ppm']]));
 		const ppm = textInput(r, 'ppm', { class: 'ppm', placeholder: 'ppm', 'aria-label': 'Clock correction in ppm' });
-		const correctionHint = el('span', { class: 'hint' });
+		const correctionText = el('span', { class: 'hint' });
 		const rateHint = el('span', { class: 'hint' });
 		const useHint = el('span', { class: 'hint' });
 		const stampHint = el('span', { class: 'hint' });
@@ -657,7 +692,7 @@ App.pages.radios = (() => {
 		const live = file ? null : el('p', { class: 'duplex', 'data-state': 'live' });
 
 		correction.value = correctionOf(r);
-		if (!file) both.push(el('div', { class: 'field' }, el('span', { class: 'caption' }, 'Clock correction'), el('div', { class: 'pair' }, correction, ppm), correctionHint));
+		if (!file) both.push(el('div', { class: 'field' }, el('span', { class: 'caption' }, 'Clock correction'), el('div', { class: 'pair' }, correction, ppm), correctionText));
 		if (isLive(r) && duplex === 'full') both.push(field('Use for', choiceInput(r, 'use', [['', 'RX and TX'], ['rx', 'RX only'], ['tx', 'TX only']]), useHint));
 		/* before the parameters are read these two are there, but give no choice, so that nothing moves later */
 		if (isLive(r) && (!r.parameters || clocks.length || r.clock)) both.push(field('Clock source', clockChoice, r.parameters ? 'default: the device\'s choice, mostly internal' : 'known when the parameters are read'));
@@ -668,7 +703,7 @@ App.pages.radios = (() => {
 				labelled('Name', textInput(r, 'name'), null, 'name'),
 				el('div', { class: 'field' }, el('span', { class: 'caption' }, 'Driver'),
 					el('span', { class: 'fixed' }, DRIVERS[r.driver] + (CONNECTIONS[r.connection] ? ', ' + CONNECTIONS[r.connection] : ''))),
-				!probed ? null : [labelled('Device arguments', textInput(r, 'args', { placeholder: 'the first device' }), null, 'args'), button, state],
+				!probed ? null : [labelled('Device arguments', argsInput(r), null, 'args'), button, state],
 				el('button', { class: 'danger last', onclick: () => { Radios.list = Radios.list.filter(x => x !== r); saveRadios(); } }, 'Remove'),
 				file ? null : el('p', { class: 'duplex', 'data-state': 'duplex' }, (told ? DUPLEX_WORDS[duplex] : '') + (r.driver === 'rpitx' ? '; the program corrects the carrier by the NTP time of the computer' : '')), clock, live),
 			failed,
@@ -710,7 +745,7 @@ App.pages.radios = (() => {
 			rx.classList.toggle('unused', !file && !has.rx);
 			tx.classList.toggle('unused', !file && !has.tx);
 			ppm.hidden = correction.value !== 'ppm';
-			setText(correctionHint, probed || correction.value === 'ppm' ? CORRECTION_HINTS[correction.value] : '');
+			setText(correctionText, probed || correction.value === 'ppm' ? correctionHint(r, correction.value) : '');
 			stamps.disabled = !r.parameters || duplex !== 'full' || !!r.use;
 			clockChoice.disabled = !r.parameters && !r.clock;
 			setText(useHint, r.use === 'rx' ? 'the transmitter stays closed' : r.use === 'tx' ? 'the receiver stays closed' : 'a program opens what it needs');

@@ -86,7 +86,7 @@ parameters. A calibration on an external source that is not locked is not stored
 
 - none: a measurement in the calibration store is not used (the program only names it in its output);
 - stored measurement: `--sdr-calibration-apply`, the newest one that `recalibrate` has stored for this
-  device on the clock source it runs on. The page does not know whether there is one; the output of the program tells. With two
+  device on the clock source it runs on. While a program runs on the radio, the card shows the correction in use, or that the store has none. With two
   radios the option is for both, so one that is set to none gets a correction of 0.
 - typed ppm: `--sdr-ppm`, with two radios `--sdr-rx-ppm` or `--sdr-tx-ppm`.
 
