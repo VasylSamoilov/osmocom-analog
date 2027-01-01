@@ -1,0 +1,3 @@
+LIBRARY bbclock.dll
+EXPORTS
+	RimHeader DATA

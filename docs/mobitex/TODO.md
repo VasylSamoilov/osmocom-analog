@@ -115,3 +115,17 @@ the base sending the default battery-saving sweep (whether the Palm stands by wa
   now).
 - `palm-ident.py` against a real unit: the sample server key was installed over HotSync on 2026-12-19; which tool
   did it is not recorded here.
+
+## 6. Real hardware (BlackBerry 957)
+
+Low priority:
+
+- Network clock (`tools/mobitex/bb-clock`): tested in the simulator only. Load it on a real 957, send
+  `TIME <MAN>` once and see whether the handheld passes the packet to the program and the clock is set. Then
+  `--time-on-register 1` for everyday use. Each load into the free rest of a program group costs about 2 KB of flash
+  for good.
+- Flash of removed programs: it is given back only when the whole group is erased. Getting it back means
+  erasing a 64 KB sector and writing it again without the removed program; no tool does this yet.
+- After the radio repair (`blackberry-radio-repair.md`): whether the radio comes back by itself after a restart, and the
+  cause of "Device Error 109".
+- `tools/mobitex/bb-desktop` with a real handheld, beginning with its `list` command.
