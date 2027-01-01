@@ -47,7 +47,8 @@ handheld: 32 hex digits, its master key, and after a space its e-mail address if
 `<MAN in decimal>@<domain>`. Such a handheld gets a mail service record of its own
 (`BRAMBLE_KEY_SERVICE`, default `G101102`) with the key; its mail waits until it has acknowledged
 the record and is Triple-DES both ways from then on. The record itself is not protected: whoever
-receives the downlink while it is sent has the key. Needs the Python package pycryptodome.
+receives the downlink while it is sent has the key. An example directory is `keys.example/`
+(`abcdef.key`: a throwaway key for the demo MAN 0xABCDEF). Needs the Python package pycryptodome.
 
 Address lookup (handheld software 2.5): `spool/addressbook.txt`, one line a person:
 `name;email;phone;fax;pager;pin;company`; the handheld searches it by name, e-mail or company.
