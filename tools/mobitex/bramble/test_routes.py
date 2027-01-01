@@ -33,6 +33,7 @@ import rimproto as rp
 HERE = os.path.dirname(os.path.abspath(__file__))
 PORT = 4099
 GW = 0x0186BF
+REG_PORT = 3                    # MDP port of the registration
 A = 1000001         # the sender (MAN 0F4241)
 B = 1234567         # another handheld of ours (MAN 12D687)
 NOBODY = 7654321
@@ -73,6 +74,7 @@ class Base:
         self.got = []           # (MAN, kind, value)
         self.did = {}
         self.records = {}       # MAN -> service records it got
+        self.routes = []        # (MAN, answer to its registration request)
 
     def send(self, data):
         self.s.sendto(data, ('127.0.0.1', PORT))
@@ -115,6 +117,9 @@ class Base:
             if not got:
                 continue
             man, dg = got
+            if dg.dport == REG_PORT:
+                self.routes.append((man, dg.data))
+                continue
             g = rp.gme_parse(dg.data)
             if g.command != rp.GME_DATA or g.ctype != b'CMIME':
                 if g.ctype == b'SERVICE_BOOK':
@@ -241,6 +246,24 @@ def check_key(b, spool):
     print('key:   service record with the key, enciphered mail from and to handheld %d' % C)
 
 
+def check_registration(b):
+    """A service book is given once; after a registration request the route is answered and the same
+    records are sent again"""
+    first = list(b.records[B])
+    b.mpak(B, b'\x00')
+    b.poll(time.time() + 1)
+    assert b.records[B] == first, 'the records are not repeated without a request'
+    b.did[B] = b.did.get(B, 0) % 127 + 1
+    for part in rp.mdp_build(b.did[B], b'\x22\x07', sport=REG_PORT, dport=REG_PORT):
+        b.mpak(B, part)
+    b.poll(time.time() + 1)
+    assert b.routes == [(B, rp.registration_reply(GW))], b.routes
+    b.mpak(B, b'\x00')
+    b.poll(time.time() + 1)
+    assert b.records[B] == first * 2, 'the records are sent again after the request'
+    print('registration: route answered, the %d service records sent again' % len(first))
+
+
 def check_hook_hangs(b):
     """A hook that hangs: Bramble goes on (the e-mail after it is confirmed first), the hook is ended
     after the timeout and the recipient refused"""
@@ -264,6 +287,19 @@ def check_last(b, spool):
     delivered = os.listdir(os.path.join(spool, 'delivered', '%06X' % B))
     assert any('-iap-' in n for n in delivered), delivered
     print('IAP mail acknowledged, moved to delivered/%06X/' % B)
+
+
+def run_checks(b, spool, hooks, standin):
+    check_hooks(b, spool, hooks, standin)
+    check_iap(b)
+    check_registration(b)
+    if importlib.util.find_spec('Crypto'):
+        check_key(b, spool)
+    else:
+        print('key:   not tested, pycryptodome is not installed')
+    if standin:
+        check_hook_hangs(b)
+    check_last(b, spool)
 
 
 def main():
@@ -291,15 +327,7 @@ def main():
         # B is heard from first (a mail of its own), so it is a handheld of ours
         b.mail(B, 'frank@example.org', 'hi', 'B is here.\n', 100)
         assert b.wait(B, 'confirm', 100) == (100, ['frank@example.org'])
-        check_hooks(b, spool, hooks, standin)
-        check_iap(b)
-        if importlib.util.find_spec('Crypto'):
-            check_key(b, spool)
-        else:
-            print('key:   not tested, pycryptodome is not installed')
-        if standin:
-            check_hook_hangs(b)
-        check_last(b, spool)
+        run_checks(b, spool, hooks, standin)
         ok = True
     finally:
         br.terminate()

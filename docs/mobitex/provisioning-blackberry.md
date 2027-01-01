@@ -138,8 +138,11 @@ the version byte 0x10, then fields of tag, length and value, then 0:
 | 0x32 | description |
 
 The handheld acknowledges each datagram. Bramble then notes the UID in `spool/state/<MAN>.json` and
-does not send that record again. A record that is not acknowledged within two minutes is sent again
-at the next occasion.
+does not send that record again until the handheld sends a new registration request. It does so on its
+own when it has no gateway, for example after a wipe, and with the menu item Register Now in Options >
+Network Settings (seen in the simulator with software 2.5). An encrypted record sent again may have to
+be accepted again (below). A record that is not acknowledged within two minutes is sent again at the
+next occasion.
 
 ### Encrypted mail needs a step on the handheld
 

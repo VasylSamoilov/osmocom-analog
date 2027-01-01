@@ -69,6 +69,12 @@ class Handheld:
         """It acknowledged the service record with its key"""
         return self.man in KEYS and KEY_SERVICE.decode() in self.state.get('service_books', [])
 
+    def forget_service_book(self):
+        """Its service records count as not given, so that they are sent again; the caller saves"""
+        for k in ('service_books', 'service_book', 'key_in_use'):
+            self.state.pop(k, None)
+        self.sb_sent.clear()
+
     def note_key_use(self, encrypted):
         """Whether the last mail of a handheld with a key was encrypted: in its state file (key_in_use),
         and in the log when that changes and for every mail that was not"""

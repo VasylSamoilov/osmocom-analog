@@ -18,13 +18,16 @@ class Services:
 
     def registration(self, h, dg):
         """A handheld's registration request (to the registration MAN, port 3): answer from
-        that MAN with a host routing table of one record, our gateway MAN as the default."""
+        that MAN with a host routing table of one record, our gateway MAN as the default. The
+        request comes from a handheld without a gateway, such as a wiped one, and from its menu
+        item Register Now: its service book is sent again with its next message to the gateway."""
         log('MAN %06X: registration request %s' % (h.man, rp.registration_text(dg.data)))
         did = h.new_datagram_id()
         for part in rp.mdp_build(did, rp.registration_reply(MAN), sport=REG_PORT, dport=REG_PORT):
             self.send_mpak(h.man, part, sender=REG_MAN)
         log('MAN %06X: registered, gateway %06X' % (h.man, MAN))
         h.state['registered'] = MAN
+        h.forget_service_book()
         h.save()
 
     def browser(self, h, content):

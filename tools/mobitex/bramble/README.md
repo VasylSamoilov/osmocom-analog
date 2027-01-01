@@ -38,8 +38,9 @@ A handheld that has no gateway yet registers first: Bramble answers its registra
 
 Before its first mail to a handheld (or when a handheld first sends something) Bramble sends it
 a service book: its e-mail service record with the gateway route (`spool/state/<MAN>.json`
-remembers it). The base says hello to Bramble when it starts, so mail can go to a handheld that
-has not sent anything. A state file that cannot be read is kept as `<MAN>.json.bad`, and the
+remembers it). A registration request makes Bramble send the service book again: a wiped handheld
+sends one on its own, and the menu item Register Now in its Network Settings sends one too. The base
+says hello to Bramble when it starts, so mail can go to a handheld that has not sent anything. A state file that cannot be read is kept as `<MAN>.json.bad`, and the
 handheld's mails get reference ids from the clock, not again from 1.
 
 Encrypted mail: `BRAMBLE_KEYS=<dir>` names a directory with a file `<MAN>.key` (MAN in hex) per
