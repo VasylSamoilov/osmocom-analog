@@ -92,6 +92,8 @@ SUBDIRS += \
 	sdrbackend
 
 if HAVE_ALSA
+SUBDIRS += \
+	osmosound
 if HAVE_FUSE
 SUBDIRS += \
 	datenklo

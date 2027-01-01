@@ -67,6 +67,9 @@ int asrc_max_out(const asrc_t *a, int n);
 /* the consumer side: the buffer's fill (samples) at time (seconds, a
  * monotonic clock), e.g. once per period; the ratio follows */
 void asrc_update(asrc_t *a, double fill, double time);
+/* begin with a target that is known, the mean of the buffer's fill at this time:
+ * with the final bandwidth from the start, the drift estimate stays */
+void asrc_start(asrc_t *a, double target_fill, double time);
 double asrc_ratio(const asrc_t *a);
 /* (ratio - 1) in ppm: the producer's clock against the consumer's */
 double asrc_ppm(const asrc_t *a);

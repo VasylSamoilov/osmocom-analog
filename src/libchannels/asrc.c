@@ -75,6 +75,16 @@ int asrc_max_out(const asrc_t *a, int n)
 	return (int)ceil(n * (1.0 + ASRC_MAX_PPM * 1e-6)) + resamp_var_max_out(&a->rv, 0) + 1;
 }
 
+void asrc_start(asrc_t *a, double target_fill, double time)
+{
+	a->target = target_fill;
+	a->err = 0.0;
+	a->pending = 0;
+	a->started = 1;
+	a->t_last = a->t_start = time;
+	set_bandwidth(a, a->bw_final);
+}
+
 void asrc_update(asrc_t *a, double fill, double time)
 {
 	double e, dt, u, lim = ASRC_MAX_PPM * 1e-6;

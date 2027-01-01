@@ -62,6 +62,7 @@ src/osmoconvert/osmoconvert
 src/osmoctl/osmo-ctl
 src/osmoconsole/osmo-console
 src/osmophone/osmo-phone
+src/osmosound/osmo-sound
 src/osmoweb/osmo-web
 src/osmoweb/osmo-sdr-list
 src/sdrbackend/osmo-sdr-backend

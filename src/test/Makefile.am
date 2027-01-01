@@ -24,6 +24,7 @@ test_nmt_cw_CPPFLAGS = $(AM_CPPFLAGS)
 test_nmt_sms_CPPFLAGS = $(AM_CPPFLAGS)
 test_subscribers_CPPFLAGS = $(AM_CPPFLAGS)
 test_phone_CPPFLAGS = $(AM_CPPFLAGS)
+test_sound_voice_CPPFLAGS = $(AM_CPPFLAGS)
 test_img_load_CPPFLAGS = $(AM_CPPFLAGS)
 test_selcall_tone_CPPFLAGS = $(AM_CPPFLAGS)
 test_selcall_dtmf_CPPFLAGS = $(AM_CPPFLAGS)
@@ -115,6 +116,7 @@ noinst_PROGRAMS = \
 	test_channels_control \
 	test_calls_control \
 	test_phone \
+	test_sound_voice \
 	test_subscribers \
 	test_img_load \
 	test_pocsag_nomem
@@ -160,6 +162,7 @@ CHECK_RUNS = \
 	test_channels_control \
 	test_calls_control \
 	test_phone \
+	test_sound_voice \
 	test_subscribers \
 	test_img_load \
 	test_pocsag_nomem
@@ -1321,6 +1324,12 @@ test_phone_LDADD = \
 	$(top_builddir)/src/liblogging/liblogging.a \
 	$(LIBOSMOCORE_LIBS) \
 	$(LIBOSMOCC_LIBS) \
+	-lm
+
+test_sound_voice_SOURCES = test_sound_voice.c ../osmosound/voice.c
+
+test_sound_voice_LDADD = \
+	$(top_builddir)/src/libchannels/libchannels.a \
 	-lm
 
 test_subscribers_SOURCES = test_subscribers.c ../libmobile/subscribers.c
