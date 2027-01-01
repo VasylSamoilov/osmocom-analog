@@ -41,6 +41,11 @@ Settings (environment):
                    rest with "More"
   BRAMBLE_DOMAIN   the handheld's address in its service book: <MAN in decimal>@<domain>
                    (default bramble.local)
+  BRAMBLE_KEYS     directory of the files <MAN>.key of handhelds with encrypted mail: 32 hex digits (the
+                   master key), then the handheld's address if it is not <MAN in decimal>@<domain>
+                   (default: none; needs pycryptodome). The key goes to the handheld unprotected, in
+                   a service record of its own: whoever receives the downlink then can read it.
+  BRAMBLE_KEY_SERVICE  service id of that record (default G101102)
   BRAMBLE_HOOKS    directory of hook programs for the recipients that are not e-mail: <dir>/pager
                    (TAP:), phone (PHN:), fax (FAX:), voice (IVR:), run if it exists and is executable
                    (default: none, these recipients stay in the outbox file only)
@@ -59,7 +64,7 @@ Unknown or invalid: 0xFE 0x23.
 A handheld gets a service book (its e-mail service record, gateway route included) before the
 first mail Bramble sends it or the first datagram it sends; Bramble keeps in
 spool/state/<MAN>.json that it has one. Not done: the handheld's registration with a real
-network's registrar, encryption (Enterprise Edition).
+network's registrar. Mail for a handheld with a key waits until it has its record.
 
 Modules: settings.py (the environment), handheld.py (what Bramble keeps per handheld), delivery.py
 (datagrams to the handheld), mailin.py and mailout.py (mail from and to it), services.py
@@ -81,7 +86,7 @@ from handheld import Handheld
 from mailin import MailIn
 from mailout import MailOut
 from services import Services
-from settings import BASE_HOST, BASE_PORT, CT_DATA, LISTEN, MAN, REG_MAN, REG_PORT, SPOOL, log
+from settings import BASE_HOST, BASE_PORT, CT_DATA, KEYS, LISTEN, MAN, REG_MAN, REG_PORT, SPOOL, log
 
 DATAGRAM_MAX = 4096
 SELECT_TIMEOUT_S = 1.0
@@ -208,7 +213,7 @@ class Bramble(Delivery, MailIn, MailOut, Services):
     def cmime(self, h, g):
         """A mail program's envelope: a message, or a "More" request"""
         try:
-            content, _ = rp.container_parse(g.content)
+            content, _ = rp.container_parse(g.content, KEYS.get(h.man))
             m = rp.mail_parse(content)
         except ValueError as e:
             log('MAN %06X: mail not decoded (%s): %s' % (h.man, e, g.content.hex()))

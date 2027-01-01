@@ -5,8 +5,8 @@ import os
 import time
 
 import rimproto as rp
-from settings import (ADDRESS_TYPES, ALP_SERVICE, DOMAIN, FIRST, IPPP_SERVICE, MAN, REF_MAX, SENT_KEEP,
-                      SERVICE, SERVICE_BOOK_AGAIN_S, SPOOL, log)
+from settings import (ADDRESS_TYPES, ALP_SERVICE, FIRST, IPPP_SERVICE, KEY_NAME, KEY_SERVICE, KEYS, MAN,
+                      REF_MAX, SENT_KEEP, SERVICE, SERVICE_BOOK_AGAIN_S, SPOOL, address_of, log)
 
 NOTICE_KINDS = ('system', 'network', 'registration')
 CONFIRM_READ = b'\x02'          # field 0xF8: a read receipt is asked
@@ -38,14 +38,17 @@ class MailOut:
         have = set(h.state.get('service_books', []))
         if h.state.get('service_book'):
             have.add(h.state['service_book'])
+        key = KEYS.get(h.man)
+        mail_uid = (KEY_SERVICE if key else SERVICE).decode()
         for cid, uid, name, desc, types in (
-                ('CMIME', SERVICE.decode(), 'Bramble', 'Bramble gateway', ADDRESS_TYPES),
+                ('CMIME', mail_uid, 'Bramble', 'Bramble gateway', ADDRESS_TYPES),
                 ('ALP', ALP_SERVICE.decode(), 'Bramble lookup', 'Bramble address lookup', None),
                 ('IPPP', IPPP_SERVICE.decode(), 'Bramble web', 'Bramble web gateway', None)):
             if uid in have or time.time() - h.sb_sent.get(uid, 0) < SERVICE_BOOK_AGAIN_S:
                 continue
-            rec = rp.service_book_build(uid, MAN, name=name, address='%d@%s' % (h.man, DOMAIN), cid=cid,
-                                        description=desc, address_types=types)
+            rec = rp.service_book_build(uid, MAN, name=name, address=address_of(h.man), cid=cid,
+                                        description=desc, address_types=types,
+                                        key=key if cid == 'CMIME' else None, key_name=KEY_NAME)
             self.send_datagram(h, rp.service_book_gme(h.new_txid(), rec), 'service book %s (%s)' % (uid, cid),
                                'sb:' + uid)
             h.sb_sent[uid] = time.time()
@@ -92,6 +95,8 @@ class MailOut:
         with open(path, encoding='latin-1') as f:
             msg = email.parser.Parser().parse(f)
         self.ensure_service_book(h)
+        if h.man in KEYS and not h.has_key():
+            return
         notice = (msg.get('X-Bramble-Notice') or '').strip().lower()
         text, attachments = _text_and_attachments(msg)
         if notice in NOTICE_KINDS:

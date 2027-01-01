@@ -5,8 +5,8 @@ import time
 
 import rimproto as rp
 from handheld import Outgoing
-from settings import (CT_DATA, LOST_AFTER, MAN, RESENDS, RETRY_AFTER_S, SERVICE, SPOOL, STORED, WINDOW,
-                      backoff, log)
+from settings import (CT_DATA, KEY_NAME, KEY_SERVICE, KEYS, LOST_AFTER, MAN, RESENDS, RETRY_AFTER_S, SERVICE,
+                      SPOOL, STORED, WINDOW, backoff, log)
 
 MPAK_TO_BASE = 0x50     # the first byte of an MPAK datagram between Bramble and the base
 RETURNED_DELIVERED = 0x08
@@ -37,7 +37,11 @@ class Delivery:
         self.pump(h)
 
     def send_cmime(self, h, content, what, path=None):
-        g = rp.gme_build(h.new_txid(), rp.container_build(content, STORED), [(rp.GME_TAG_GATEWAY, SERVICE)])
+        if h.has_key():
+            service, body = KEY_SERVICE, rp.container_build(content, key=KEYS[h.man], key_name=KEY_NAME)
+        else:
+            service, body = SERVICE, rp.container_build(content, STORED)
+        g = rp.gme_build(h.new_txid(), body, [(rp.GME_TAG_GATEWAY, service)])
         self.send_datagram(h, g, what, path)
 
     def pump(self, h):

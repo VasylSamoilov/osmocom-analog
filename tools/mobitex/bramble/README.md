@@ -42,6 +42,13 @@ remembers it). The base says hello to Bramble when it starts, so mail can go to 
 has not sent anything. A state file that cannot be read is kept as `<MAN>.json.bad`, and the
 handheld's mails get reference ids from the clock, not again from 1.
 
+Encrypted mail: `BRAMBLE_KEYS=<dir>` names a directory with a file `<MAN>.key` (MAN in hex) per
+handheld: 32 hex digits, its master key, and after a space its e-mail address if it is not
+`<MAN in decimal>@<domain>`. Such a handheld gets a mail service record of its own
+(`BRAMBLE_KEY_SERVICE`, default `G101102`) with the key; its mail waits until it has acknowledged
+the record and is Triple-DES both ways from then on. The record itself is not protected: whoever
+receives the downlink while it is sent has the key. Needs the Python package pycryptodome.
+
 Address lookup (handheld software 2.5): `spool/addressbook.txt`, one line a person:
 `name;email;phone;fax;pager;pin;company`; the handheld searches it by name, e-mail or company.
 
@@ -109,7 +116,9 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
   `POCSAG_ARGS="-k 466.230 -a none --write-tx-wave page.wav --overwrite"` runs the example hooks;
   `src/pocsag/pocsag -a none --read-rx-wave page.wav -R -k 466.230` decodes the page back
   ("Lunch: At noon, table 5.").
-- Not yet against a real handheld.
+- On air: a real RIM 957 registers through the base and exchanges mail both ways. The browser and
+  the calendar have not run on a real handheld, and the encrypted round trip is confirmed on the
+  simulator and on a real unit.
 
 ## Flow control
 

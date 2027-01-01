@@ -23,9 +23,11 @@ Layers, inside a Mobitex DATA MPAK between the handheld and its mail gateway MAN
             Strings are a length (varint) and the bytes. A varint is 7 bits per byte,
             most significant first, bit 7 set on every byte but the last.
   container (the content of a GME data command):
-              0 | algorithm (0: no key) | key alias (string, empty) | coding byte |
-              data
-            coding byte: high nibble 1 = compressed, low nibble = cipher (0 none).
+              0 | algorithm (0) | per key: its name, 0-terminated, and the session key
+              enciphered with it (16 bytes) | 0 | coding byte | data
+            coding byte: high nibble 1 = compressed, low nibble = cipher (0 none, 9 Triple-DES
+            with a 16-byte key, CBC, zero IV; it also enciphers the session key). The data is
+            compressed first, then enciphered.
             Compressed data: blocks of up to 4096 bytes each (rimlz.py): 0x2? LZ77,
             0xC0 stored, 0xCA Burrows-Wheeler + move-to-front + Huffman, 0x1? end;
             padded with zeros to a multiple of 8 bytes.
@@ -41,6 +43,7 @@ A published capture of a RIM 950's mail (January 2002) is the test vector: pytho
 
 import dataclasses
 import datetime
+import os
 import struct
 import time
 from dataclasses import dataclass, field
@@ -76,6 +79,9 @@ GME_TAG_SERVICE = 0x20        # from the handheld: a service id it uses (or a PI
 
 CODING_COMPRESSED = 0x10      # the container's coding byte: compressed, no cipher
 CIPHER_MASK = 0x0F
+CIPHER_3DES = 9               # Triple-DES with a 16-byte key
+CIPHER_BLOCK = 8
+SESSION_KEY_BYTES = 16
 
 CMIME_VERSION = 0x10
 CMD_MESSAGE_1, CMD_MESSAGE = 1, 2
@@ -144,6 +150,13 @@ class Reader:
 
     def vstr(self):
         return self.take(self.vint())
+
+    def cstr(self):
+        """A 0-terminated string, without its 0"""
+        end = self.b.find(b'\0', self.i)
+        if end < 0:
+            raise ValueError('string without an end')
+        return self.take(end + 1 - self.i)[:-1]
 
     def rest(self):
         return self.take(self.left())
@@ -318,28 +331,65 @@ def gme_build(txid, content, fields=(), ctype=b'CMIME'):
 
 # ---- container ----
 
-def container_parse(data):
+def _tdes(key):
+    """Triple-DES with a 16-byte key, CBC, zero IV"""
+    try:
+        from Crypto.Cipher import DES3  # noqa: PLC0415  needed only for handhelds with a key
+    except ImportError:
+        raise ValueError('container: encryption needs the Python package pycryptodome') from None
+    return DES3.new(key, DES3.MODE_CBC, bytes(CIPHER_BLOCK))
+
+
+def _session_key():
+    """A random key; the handheld refuses one with the top bit of a byte set"""
+    while True:
+        key = bytes(b & 0x7F for b in os.urandom(SESSION_KEY_BYTES))
+        # DES ignores the lowest bit of each key byte; equal halves would be single DES
+        if bytes(b & 0xFE for b in key[:8]) != bytes(b & 0xFE for b in key[8:]):
+            return key
+
+
+def container_parse(data, key=None):
+    """(content, {'names': key names, 'coding': coding byte}); key: the handheld's master key"""
     r = Reader(data)
     if r.u8() != 0:
         raise ValueError('container: first byte not 0')
     alg = r.u8()
     if alg != 0:
-        raise ValueError('container: algorithm %d (keyed) not supported' % alg)
-    alias = r.vstr()
+        raise ValueError('container: algorithm %d not supported' % alg)
+    names, wrapped = [], []
+    while name := r.cstr():
+        names.append(name)
+        wrapped.append(r.take(SESSION_KEY_BYTES))
     coding = r.u8()
-    if coding & CIPHER_MASK:
-        raise ValueError('container: cipher %d not supported' % (coding & CIPHER_MASK))
+    body = r.rest()
+    cipher = coding & CIPHER_MASK
+    if cipher:
+        if cipher != CIPHER_3DES:
+            raise ValueError('container: cipher %d not supported' % cipher)
+        if not key or len(names) != 1:
+            raise ValueError('container: enciphered with the key %s, %s'
+                             % (names, 'one key expected' if key else 'no key for this handheld'))
+        if len(body) % CIPHER_BLOCK:
+            raise ValueError('container: %d enciphered bytes, not whole blocks' % len(body))
+        body = _tdes(_tdes(key).decrypt(wrapped[0])).decrypt(body)
+    meta = {'names': names, 'coding': coding}
     if not coding >> 4:
-        return r.rest(), {'alias': alias, 'coding': coding}
+        return body, meta
     try:
-        return rimlz.decompress(r.rest(), strict=False)[0], {'alias': alias, 'coding': coding}
+        return rimlz.decompress(body, strict=False)[0], meta
     except rimlz.FormatError as e:
         raise ValueError('container: %s' % e) from None
 
 
-def container_build(data, compressed_form=True):
+def container_build(data, compressed_form=True, key=None, key_name=b''):
     """Compressed as the handheld compresses (stored, LZ or BWT blocks, padded to 8 bytes,
-    which the handheld's decoder needs), or plain."""
+    which the handheld's decoder needs), or plain. With a master key: compressed and enciphered."""
+    if key:
+        session = _session_key()
+        return (b'\0\0' + key_name + b'\0' + _tdes(key).encrypt(session) + b'\0'
+                + bytes([CODING_COMPRESSED | CIPHER_3DES])
+                + _tdes(session).encrypt(rimlz.compress(data, pad8=True)))
     if not compressed_form:
         return b'\0\0\0\x00' + data
     return b'\0\0\0' + bytes([CODING_COMPRESSED]) + rimlz.compress(data, pad8=True)
@@ -389,14 +439,18 @@ def registration_text(data):
 # Tags: 1 name, 2 account address, 4 network address (MAN, 4 bytes), 5 port (4 bytes),
 # 6 UID, 8 content id, 0x0A compression and 0x0B encryption mode (4 bytes; 1 = never, missing
 # = 2), 0x28 host routing (the gateway MAN, needed on a handheld without a routing table),
-# 0x32 description, 9 application data (for mail: the address types it serves, below). A handheld
-# ignores a second record with a UID it already has.
+# 0x32 description, 9 application data (for mail: the address types it serves, below), 0x14 the
+# key of the service: 1, its name (0-terminated, <realm>+<key set>+<version>), 16 bytes. The key
+# is not protected in the record. A handheld ignores a second record with a UID it already has.
 
 ADDR_ALL = 0x1C1E   # address types a service serves (bit n = type n): e-mail 2, phone 4, fax 8,
                     # one-way pager 0x10, PIN 0x400, IVR 0x800, I@P 0x1000
 SB_VERSION = 0x10
 SB_NAME, SB_ADDRESS, SB_MAN, SB_PORT, SB_UID, SB_CID = 1, 2, 4, 5, 6, 8
 SB_APP_DATA, SB_COMPRESSION, SB_ENCRYPTION, SB_ROUTING, SB_DESCRIPTION = 9, 0x0A, 0x0B, 0x28, 0x32
+SB_KEY = 0x14
+SB_NEVER, SB_ALWAYS = 1, 2                 # compression and encryption modes
+SB_KEY_SYMMETRIC = b'\x01'                 # the first byte of the key field
 SB_APP_ADDRESS_TYPES = b'\x10\x30\x04'    # application data version 0x10, a 4-byte 30-int
 
 
@@ -405,7 +459,9 @@ def _sb_field(tag, value):
 
 
 def service_book_build(uid, gateway_man, name='Bramble', address='', cid='CMIME',  # noqa: PLR0913
-                       description='Bramble gateway', compression=1, encryption=1, address_types=None):
+                       description='Bramble gateway', address_types=None, key=None, key_name=b''):
+    """A service record; with a key, the handheld enciphers what it sends to the service"""
+    mode = SB_ALWAYS if key else SB_NEVER
     m4 = struct.pack('>I', gateway_man)
     route = b'\x20\x08\x02\x00' + vstr(b'Mobitex') + b'\x05\x00\x05\x01' + m4 + b'\x00'
     out = bytes([SB_VERSION]) + _sb_field(SB_NAME, name.encode())
@@ -417,8 +473,10 @@ def service_book_build(uid, gateway_man, name='Bramble', address='', cid='CMIME'
         # application data: version 0x10, entries tag | varint length | value, 0; 0x30 = a
         # 30-int: the address types (without it e-mail only)
         out += _sb_field(SB_APP_DATA, SB_APP_ADDRESS_TYPES + struct.pack('>I', address_types) + b'\x00')
-    out += _sb_field(SB_COMPRESSION, struct.pack('>I', compression))
-    out += _sb_field(SB_ENCRYPTION, struct.pack('>I', encryption))
+    out += _sb_field(SB_COMPRESSION, struct.pack('>I', mode))
+    out += _sb_field(SB_ENCRYPTION, struct.pack('>I', mode))
+    if key:
+        out += _sb_field(SB_KEY, SB_KEY_SYMMETRIC + key_name + b'\0' + key)
     if description:
         out += _sb_field(SB_DESCRIPTION, description.encode())
     return out + b'\x00'
@@ -824,6 +882,15 @@ def _selftest():
     # the encoder gives back the same layers
     assert gme_parse(gme_build(g.txid, g.content, g.fields)) == g
     assert container_parse(container_build(content))[0] == content
+    try:
+        import Crypto  # noqa: F401, PLC0415
+    except ImportError:
+        print('pycryptodome is not installed: encryption not tested')
+    else:
+        key = bytes(range(16))
+        keyed = container_build(content, key=key, key_name=b'B+1+1')
+        assert keyed[:8] == b'\0\0B+1+1\0' and keyed[24:26] == b'\0\x19' and len(keyed[26:]) % 8 == 0
+        assert container_parse(keyed, key) == (content, {'names': [b'B+1+1'], 'coding': 0x19})
     sb = service_book_build('G101101', 0x0186BF, address='sim@bramble.local')
     assert sb == SERVICE_BOOK_VECTOR, sb.hex()
     mb = mail_build('16589672', 'kingpin@atstake.com', 'Foo', 'Sell the farm.\n', when=0x3C1116E4,

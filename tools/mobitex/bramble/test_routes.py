@@ -10,12 +10,15 @@ DATA MPAKs as 0x50 datagrams) and checks what Bramble answers:
   - IAP:<MAN of another handheld of ours>: 0xFB to the sender; the other handheld gets the mail
     from <sender MAN>@bramble.local
   - IAP: of a handheld Bramble never heard from: 0xFE 0x23
+  - a handheld with a key: its service record carries it, its mail is enciphered both ways (with
+    pycryptodome installed)
 
   python3 test_routes.py                  # stand-in hooks
   python3 test_routes.py --hooks DIR      # the hooks of DIR instead (e.g. hooks/, with POCSAG_ARGS
                                           # to write the page to a file); the pager result shown
 """
 
+import importlib.util
 import os
 import shutil
 import socket
@@ -32,6 +35,9 @@ GW = 0x0186BF
 A = 1000001         # the sender (MAN 0F4241)
 B = 1234567         # another handheld of ours (MAN 12D687)
 NOBODY = 7654321
+C = 2345678         # a handheld with a key and an address of its own (MAN 23CACE)
+C_ADDRESS = 'carol@example.net'
+KEYS = {C: bytes.fromhex('00112233445566778899aabbccddeeff')}
 
 
 MPAK = 0x50                 # an MPAK datagram between the base and Bramble
@@ -65,6 +71,7 @@ class Base:
         self.asm = {}
         self.got = []           # (MAN, kind, value)
         self.did = {}
+        self.records = {}       # MAN -> service records it got
 
     def send(self, data):
         self.s.sendto(data, ('127.0.0.1', PORT))
@@ -74,7 +81,8 @@ class Base:
 
     def mail(self, man, to, subject, text, ref):
         c = rp.mail_build(str(man), to, subject, text, command=1, extra=[(0xF1, ref.to_bytes(4, 'big'))])
-        g = rp.gme_build(ref, rp.container_build(c, True), [(0x20, b'G101101')])
+        g = rp.gme_build(ref, rp.container_build(c, key=KEYS.get(man), key_name=b'B+1+1'),
+                         [(0x20, b'G101102' if man in KEYS else b'G101101')])
         self.did[man] = self.did.get(man, 0) % 127 + 1
         for part in rp.mdp_build(self.did[man], g, ack=True):
             self.mpak(man, part)
@@ -106,8 +114,13 @@ class Base:
             man, dg = got
             g = rp.gme_parse(dg.data)
             if g.command != rp.GME_DATA or g.ctype != b'CMIME':
-                continue        # service books
-            self.got.append((man,) + answer(rp.container_parse(g.content)[0]))
+                if g.ctype == b'SERVICE_BOOK':
+                    self.records.setdefault(man, []).append(rp.container_parse(g.content)[0])
+                continue
+            content, meta = rp.container_parse(g.content, KEYS.get(man))
+            assert bool(meta['coding'] & rp.CIPHER_MASK) == (man in KEYS), 'mail enciphered only with a key'
+            assert g.fields == [(rp.GME_TAG_GATEWAY, b'G101102' if man in KEYS else b'G101101')]
+            self.got.append((man,) + answer(content))
 
     def wait_any(self, man, ref, timeout=15):
         end = time.time() + timeout
@@ -139,6 +152,14 @@ def standin_hooks(d):
         f.write('#!/bin/sh\nsleep 97.25\n')
     for n in ('pager', 'phone', 'voice'):
         os.chmod(os.path.join(d, n), 0o755)
+
+
+def write_key(d):
+    """The key directory d with C's key; returns d"""
+    os.makedirs(d)
+    with open(os.path.join(d, '%06X.key' % C), 'w') as f:
+        f.write('%s %s\n' % (KEYS[C].hex(), C_ADDRESS))
+    return d
 
 
 def check_hooks(b, spool, hooks, standin):
@@ -185,6 +206,25 @@ def check_iap(b):
     assert e[1] == INVALID_ADDRESS
 
 
+def check_key(b):
+    """A handheld with a key: the record with the key before any mail, then mail both ways"""
+    b.mpak(C, b'\x00')
+    b.poll(time.time() + 1)
+    record = b'\x14' + rp.vstr(b'\x01B+1+1\0' + KEYS[C])
+    assert [record in r for r in b.records[C]] == [True, False, False], 'the key in the mail record only'
+    assert all(C_ADDRESS.encode() in r for r in b.records[C])
+    assert not [r for man in (A, B) for r in b.records.get(man, []) if b'B+1+1' in r]
+    b.mail(C, 'IAP:%d' % B, 'Secret', 'Under the mat.\n', 20)
+    assert b.wait(C, 'confirm', 20) == (20, ['IAP:%d' % B])
+    mail = b.wait(B, 'mail')
+    assert 'From: ' + C_ADDRESS in mail and 'Under the mat.' in mail, mail
+    b.mail(B, C_ADDRESS, 'Re: Secret', 'Found it.\n', 21)
+    assert b.wait(B, 'confirm', 21) == (21, [C_ADDRESS])
+    reply = b.wait(C, 'mail')
+    assert 'Found it.' in reply, reply
+    print('key:   service record with the key, enciphered mail from and to handheld %d' % C)
+
+
 def check_hook_hangs(b):
     """A hook that hangs: Bramble goes on (the e-mail after it is confirmed first), the hook is ended
     after the timeout and the recipient refused"""
@@ -222,8 +262,8 @@ def main():
     with open(os.path.join(spool, 'pagers.txt'), 'w') as f:
         f.write('5550100;1234567\n')
     env = dict(os.environ, BRAMBLE_LISTEN='127.0.0.1:%d' % PORT, BRAMBLE_SPOOL=spool, BRAMBLE_WEB='0',
-               BRAMBLE_HOOKS=os.path.abspath(hooks), PYTHONDONTWRITEBYTECODE='1',
-               BRAMBLE_HOOK_TIMEOUT='3' if standin else '60')
+               BRAMBLE_KEYS=write_key(os.path.join(tmp, 'keys')), BRAMBLE_HOOKS=os.path.abspath(hooks),
+               PYTHONDONTWRITEBYTECODE='1', BRAMBLE_HOOK_TIMEOUT='3' if standin else '60')
     log = open(os.path.join(tmp, 'bramble.log'), 'w')
     br = subprocess.Popen([sys.executable, os.path.join(HERE, 'bramble.py')], env=env, stdout=log,
                           stderr=subprocess.STDOUT)
@@ -237,6 +277,10 @@ def main():
         assert b.wait(B, 'confirm', 100) == (100, ['frank@example.org'])
         check_hooks(b, spool, hooks, standin)
         check_iap(b)
+        if importlib.util.find_spec('Crypto'):
+            check_key(b)
+        else:
+            print('key:   not tested, pycryptodome is not installed')
         if standin:
             check_hook_hangs(b)
         check_last(b, spool)

@@ -19,6 +19,34 @@ IPPP_SERVICE = os.environ.get('BRAMBLE_IPPP_SERVICE', 'I101101').encode()
 WEB = os.environ.get('BRAMBLE_WEB', '1') != "0"
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
 DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
+KEY_BYTES = 16
+
+
+def _load_keys(directory):
+    """({MAN: master key}, {MAN: address}) of the files <MAN>.key: 32 hex digits, then the handheld's
+    e-mail address if it has one of its own"""
+    keys, addresses = {}, {}
+    for name in sorted(os.listdir(directory)) if directory else ():
+        stem, ext = os.path.splitext(name)
+        if ext != '.key':
+            continue
+        with open(os.path.join(directory, name), encoding='ascii') as f:
+            words = f.read().split()
+        try:
+            man, key = int(stem, 16), bytes.fromhex(words.pop(0))
+        except (ValueError, IndexError):
+            man, key = 0, b''
+        if len(key) != KEY_BYTES or key[:8] == key[8:] or words[1:]:    # equal halves: single DES
+            raise SystemExit('%s: not "<32 hex digits> [address]" in a file <MAN>.key' % name)
+        keys[man] = key
+        if words:
+            addresses[man] = words[0]
+    return keys, addresses
+
+
+KEYS, ADDRESSES = _load_keys(os.environ.get('BRAMBLE_KEYS', ''))
+KEY_SERVICE = os.environ.get('BRAMBLE_KEY_SERVICE', 'G101102').encode()
+KEY_NAME = b'B+1+1'     # <realm>+<key set>+<version>
 HOOKS = os.environ.get('BRAMBLE_HOOKS', '')
 HOOK_TIMEOUT = float(os.environ.get('BRAMBLE_HOOK_TIMEOUT', '60'))
 HOOK_ROUTES = ('pager', 'phone', 'fax', 'voice')
@@ -37,6 +65,11 @@ CT_DATA = 0x02          # MPAK class 0 (PSUBCOM), type 2 (DATA)
 DATAGRAM_ID_MAX = 127   # MDP datagram ids run 1..127
 TXID_MASK = 0x7FFFFFFF
 REF_MAX = 0x7FFFFFFF
+
+
+def address_of(man):
+    """A handheld's e-mail address"""
+    return ADDRESSES.get(man, '%d@%s' % (man, DOMAIN))
 
 
 def backoff(tries):

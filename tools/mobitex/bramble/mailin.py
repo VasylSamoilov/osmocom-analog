@@ -8,7 +8,8 @@ import time
 
 import rimproto as rp
 from handheld import load_state
-from settings import DOMAIN, HOOK_ROUTES, HOOK_TIMEOUT, HOOKS, MAN, MORE_MAX, REG_MAN, SPOOL, log
+from settings import (ADDRESSES, DOMAIN, HOOK_ROUTES, HOOK_TIMEOUT, HOOKS, MAN, MORE_MAX, REG_MAN, SPOOL,
+                      address_of, log)
 
 ERR_INVALID_ADDRESS = 0x23
 ERR_ORIGINAL_NOT_FOUND = 0x31
@@ -59,11 +60,14 @@ class MailIn:
     def recipients(self, m):
         """([(route, address as written, address, name)], [invalid addresses])"""
         recipients, bad = [], []
+        own = {a.lower(): str(man) for man, a in ADDRESSES.items()}
         for t in (rp.TAG_TO, rp.TAG_CC, rp.TAG_BCC):
             for v in rp.mail_fields(m, t):
                 raw = v.decode('latin-1').partition('\0')[0].strip()
                 kind, addr, name = rp.address_kind(v.decode('latin-1'))
                 local, _, domain = addr.partition('@')
+                if addr.lower() in own:
+                    local, domain = own[addr.lower()], DOMAIN
                 if kind == 'email' and domain.lower() == DOMAIN.lower() and self.iap_man(local) is not None:
                     kind, addr = 'iap', local      # <MAN>@our domain: one of our handhelds (a reply)
                 if kind == 'email' and '@' not in addr:
@@ -81,7 +85,7 @@ class MailIn:
         if receipts:
             self.receipt(h, receipts[0])
             return
-        text = rp.mail_text(m).replace('From: pin:%d' % h.man, 'From: %d@%s' % (h.man, DOMAIN))
+        text = rp.mail_text(m).replace('From: pin:%d' % h.man, 'From: ' + address_of(h.man))
         body = rp.mail_body(m).decode('latin-1')
         quote = self.original(h, m, ref)
         if quote is None:
@@ -104,7 +108,7 @@ class MailIn:
     def route(self, h, ref, txid, recipients, subject, body):
         """Each recipient: IAP to its handheld, a hooked route to its hook in the background, the rest
         confirmed (the outbox file has them)"""
-        sender = '%d@%s' % (h.man, DOMAIN)
+        sender = address_of(h.man)
         done, hooked = [], []
         for kind, raw, addr, name in recipients:
             if kind == 'iap':
@@ -204,8 +208,8 @@ class MailIn:
         os.makedirs(d, exist_ok=True)
         fn = os.path.join(d, '%s-iap-%06X-%08X.txt' % (time.strftime('%Y%m%d-%H%M%S'), h.man, txid))
         with open(fn + '.tmp', 'w', encoding='latin-1', errors='replace') as f:
-            f.write('From: %s\nTo: %d@%s\nSubject: %s\n\n%s'
-                    % (sender, man, DOMAIN, ' '.join(subject.split()), text))
+            f.write('From: %s\nTo: %s\nSubject: %s\n\n%s'
+                    % (sender, address_of(man), ' '.join(subject.split()), text))
         os.replace(fn + '.tmp', fn)
         log('MAN %06X: message to handheld %d (MAN %06X) -> %s' % (h.man, man, man, fn))
 

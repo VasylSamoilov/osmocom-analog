@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from typing import Optional
 
 import rimproto as rp
-from settings import DATAGRAM_ID_MAX, PARTS_KEEP_S, SPOOL, TXID_MASK, log
+from settings import DATAGRAM_ID_MAX, KEY_SERVICE, KEYS, PARTS_KEEP_S, SPOOL, TXID_MASK, log
 
 REF_CLOCK_MAX = 0x3FFFFFFF      # reference ids from the clock stay in the handheld's 30-bit integers
 
@@ -64,6 +64,10 @@ class Handheld:
         with open(tmp, 'w') as f:
             json.dump(self.state, f)
         os.replace(tmp, self.state_file)
+
+    def has_key(self):
+        """It acknowledged the service record with its key"""
+        return self.man in KEYS and KEY_SERVICE.decode() in self.state.get('service_books', [])
 
     def new_datagram_id(self):
         did = self.next_id
