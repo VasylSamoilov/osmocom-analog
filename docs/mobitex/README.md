@@ -11,6 +11,7 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | file | what |
 |---|---|
 | `quick-start.md` | **Start here for a real Palm**: from a built tree and a USRP B210 to an activated Palm doing web clipping, mail and MbxTest (key, TUN, crystal, batteries and power, HotSync, the network, Activate, troubleshooting) |
+| `quick-start-blackberry.md` | **Start here for a real BlackBerry (RIM 950/957)**: from a built tree and a USRP B210 to a handheld registering and doing mail through Bramble (crystal, frequency, the gateway and base, register, mail both ways, encrypted mail, address lookup, browser, the no-radio path, troubleshooting) |
 | `01-mis-spec.md` | MIS (Mobitex Interface Specification, open version): catalog of what it says, with line numbers |
 | `02-masc-mobione.md` | MASC/MPAK Protocol Description and MobiOne User's Guide: catalog |
 | `03-other-sources.md` | other sources (BH 2008 paper, Ericsson documents, hobbyist decoders, team notes) and where they conflict |
@@ -38,7 +39,7 @@ seq, repetitions, mailbox, AKT, inactivation, SVP5 poll, uplink timeline, REB/RE
 | `web-clipping-pages.md` | **What a page can show on the Palm VII (Palm OS 3.2)**: every Web Clipping feature with its source and how the Palm VII draws it, 4-level grey pictures, %zipcode and %deviceid; Elaine's sample applications (weather, news, quotes, ... bank, photo) that use them all; screenshots in `palm-vii/`; pages from the web (feeds, reader mode, Wikipedia, pagination, pictures, settings) |
 | `ip-routing.md` | **Overview of what goes where**: the Palm's IP forms (C-UDP, raw IP), what the base passes to Elaine or the host, what Elaine answers, plain TCP/UDP/ICMP sockets in an application; the TUN set-up (`--gateway-tun`), MbxTest, keeping the radio up |
 | `palm-i705-battery-saving.md` | The Palm i705's radio between transactions: its sleep after each SVP6 (from the ROM), what it means for requests and answers, and its channel scans (commands 0x19, 0x36, 0x41-0x43, 0x4B and what the radio library reads from their answers) |
-| `blackberry.md` | **BlackBerry (RIM 950/957) mail over Mobitex**: MDP, the gateway envelope, the container, the mail; the 2002 capture decoded byte by byte; our gateway `tools/mobitex/bramble` (`--gateway-term`) |
+| `blackberry.md` | **BlackBerry (RIM 950/957) mail over Mobitex**: MDP, the gateway envelope, the container, the mail; address lookup and the web browser (software 2.5); the 2002 capture decoded byte by byte; the radio link and idle cadence the base sends; our gateway `tools/mobitex/bramble` (`--gateway-term`). Getting started: `quick-start-blackberry.md` |
 
 Tools: `tools/mobitex/` (its README lists them). MbxTest, the Palm test application (every way to use the radio, the
 radio counters, the transmitter charge state, the radio power-up at each test, remote control over the cradle serial

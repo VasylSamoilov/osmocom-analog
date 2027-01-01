@@ -201,8 +201,18 @@ fetching the URL again).
 
 ## Radio link to the base
 
-What a RIM 950 needs from the base's downlink. The base (src/mobitex) is built to these; no real
-handheld has confirmed them yet (see Open).
+What a RIM 950/957 needs from the base's downlink. A real RIM 957 registers on the base and
+exchanges mail (see Open).
+
+- **Idle cadence.** The base sends its SVP group (SVP3, SVP6, SVP1) once per cycle on the network
+  clock's grid, and a free cycle (FRI) between groups, the cadence a recorded Mobitex network
+  sends (`15-standard-conformance.md`, idle cadence; `08-palm-vii-timing.md` §11.4). No SVP is sent
+  between two groups: a battery-saving handheld times its sleep by the first SVP after a pause, so
+  an extra SVP between groups can make it miss the next group. The grid is kept on the PC clock, so
+  the groups fall on the same moments and keep their numbering across a base restart.
+- **Network time** (the DTESERV "Time" message) is sent on registration: date and time to the
+  minute, as minutes of local time since 1985, no time-zone field. The 957 receives it but does not
+  set its clock from it (the clock is set on the unit); see Open.
 
 - **FRI control flags.** It starts counting its access slots on an FRI whose frame header has
   control flag bit 2 set (0x04, as the real network's FRIs), and never sends without one.
@@ -218,9 +228,11 @@ handheld has confirmed them yet (see Open).
 
 ## Open
 
-
-- A real network's registration of a handheld ("Handheld is not registered"), and what the
-  gateway sends back besides mail (delivery confirmations, errors).
-- Encryption (Enterprise Edition: the container's key and cipher).
-- No real handheld has run against the base yet. The browser gateway is tested against a stand-in
-  only. The calendar (`CICAL`) is not done.
+- **Network time into the clock.** The 957 has no handler for the "Time" message, so it keeps the
+  time set on the unit. A small program loaded onto the unit can read the message and set the
+  clock; it is meant to correct only a drift of more than two minutes (the message carries whole
+  minutes).
+- The calendar (`CICAL`) is not done. The browser gateway is tested against a stand-in and a real
+  handheld's browser has not run against it.
+- Contacts and attachment content are not carried to the handheld; notification-level control (the
+  header's notification tag) is not set.
