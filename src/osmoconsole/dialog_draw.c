@@ -88,6 +88,24 @@ static void draw_choose(app_t *app)
 	show_keys(app, keys);
 }
 
+static void draw_menu(app_t *app)
+{
+	static const char *const keys[] = { "Up/Dn", "choose", "Enter", "its arguments", "Esc", "leave", NULL };
+	dialog_t *dialog = &app->dialog;
+	const area_t area = open_box(app, layout_limit(dialog->menu_count, 1, BOX_ROWS), dialog->title);
+	const int top = layout_top(dialog->choice, dialog->menu_count, area.rows);
+	char text[TEXT_MAX_BYTES];
+	int i, chosen;
+
+	dialog->rows = area.rows;
+	for (i = 0; i < area.rows && top + i < dialog->menu_count; i++) {
+		chosen = top + i == dialog->choice;
+		snprintf(text, sizeof(text), "%c %s: %.600s", chosen ? '>' : ' ', dialog->menu[top + i], text_of(dialog_find_action(app, dialog->menu[top + i]), "help"));
+		screen_field(&app->screen, area.row + i, area.col, area.cols, chosen ? LOOK_REVERSE : 0, text);
+	}
+	show_keys(app, keys);
+}
+
 /* The width of the names of the arguments */
 static int name_width(const dialog_t *dialog, int most)
 {
@@ -290,6 +308,7 @@ void dialog_draw(app_t *app)
 	case DIALOG_FILTER: draw_line(app, "Filter:", filter_keys); break;
 	case DIALOG_START: draw_start(app); break;
 	case DIALOG_STOP: draw_stop(app); break;
+	case DIALOG_MENU: draw_menu(app); break;
 	case DIALOG_NONE: break;
 	}
 }

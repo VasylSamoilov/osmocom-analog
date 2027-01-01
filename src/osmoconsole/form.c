@@ -34,6 +34,16 @@ void form_free(dialog_t *dialog)
 	dialog->field_count = 0;
 }
 
+void form_fill(dialog_t *dialog, const char *name, const char *value)
+{
+	int i;
+
+	for (i = 0; i < dialog->field_count; i++) {
+		if (!strcmp(text_of(dialog->fields[i].meta, "name"), name))
+			input_set(&dialog->fields[i].input, value);
+	}
+}
+
 /* 1 if the argument is sent: it differs from what the program takes without it. An empty one is a value only for a text */
 static int is_given(const form_field_t *field)
 {

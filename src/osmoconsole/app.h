@@ -8,6 +8,7 @@
 #include "../libconsole/screen.h"
 #include "input.h"
 #include "links.h"
+#include "lists.h"
 #include "show.h"
 #include "start.h"
 
@@ -15,8 +16,12 @@
 #define TEXT_MAX_BYTES	1024		/* of a value or a message in one row */
 #define ROWS_LEAST	10		/* a smaller screen shows no page */
 #define COLS_LEAST	40
+#define VIEW_LISTS	5		/* lists of a page at most */
 
 enum page { PAGE_OVERVIEW, PAGE_PROGRAM };
+
+/* What the page of a program shows */
+enum view { VIEW_COMPONENTS, VIEW_PAGER, VIEW_NETWORK };
 
 /* The panel of the program page that has the keys */
 enum panel { PANEL_COMPONENTS, PANEL_VALUES };
@@ -43,6 +48,7 @@ enum dialog_kind {
 	DIALOG_FILTER,			/* the filter is typed */
 	DIALOG_START,			/* a program is started */
 	DIALOG_STOP,			/* one is stopped */
+	DIALOG_MENU,			/* one of several actions is chosen */
 };
 
 /* An argument of an action with its value */
@@ -67,6 +73,9 @@ typedef struct dialog {
 	int			top;		/* the first line of it that is shown */
 	int			lines, rows;	/* of the last drawing: all lines, those that are shown */
 	long			pid;		/* DIALOG_STOP: of the program */
+	char			(*menu)[LINK_ADDR_MAX];	/* DIALOG_MENU: the addresses of the actions */
+	int			menu_count;
+	char			number[NAME_MAX_BYTES];	/* of the phone they are for, "": none */
 } dialog_t;
 
 typedef struct app {
@@ -82,8 +91,8 @@ typedef struct app {
 	int		row_at;
 	int		page_rows;			/* of the list that has the keys, for PgUp and PgDn */
 	int		all_values;			/* of a program that has a page of its own kind: show the components */
-	char		pager_row[2][24];		/* the chosen rows of the pager page: in the queue, below it */
-	int		pager_at[2];
+	int		list;				/* the one of such a page that has the keys */
+	chosen_t	chosen[VIEW_LISTS];
 	input_t		filter;
 	dialog_t	dialog;
 	start_t		start;
@@ -106,6 +115,9 @@ int app_second(app_t *app);
 void app_told(void *arg, link_t *link, long id, const json_node_t *answer);
 /* The program that is chosen or shown, NULL: it does not run */
 link_t *app_link(const app_t *app);
+/* What is shown of that program, and what there is beside its components */
+enum view app_view(const app_t *app);
+enum view app_own_view(const link_t *link);
 /* Show the page of the program with this name */
 void app_open(app_t *app, const char *name);
 void app_status(app_t *app, int look, const char *text);
@@ -127,15 +139,17 @@ void program_wants(const app_t *app, wants_t *wants);
 void program_describe(link_t *link);
 void program_second(app_t *app);
 
-/* pager.c */
-/* 1 if the page of a pager program is shown, 0: that of its components */
-int pager_shown(const app_t *app);
-/* 1 if it is a pager program */
+/* pager.c, network.c: the pages of programs of one kind. is: 1 if it is such a program */
 int pager_is(const link_t *link);
 void pager_draw(app_t *app, int row, int rows);
 void pager_key(app_t *app, enum key key, const char *text);
 void pager_wants(const link_t *link, wants_t *wants, double every);
-void pager_second(app_t *app);
+/* Once a second: ask for the values that count time */
+void pager_second(app_t *app, link_t *link);
+int network_is(const link_t *link);
+void network_draw(app_t *app, int row, int rows);
+void network_key(app_t *app, enum key key, const char *text);
+void network_wants(const link_t *link, wants_t *wants, double every);
 
 /* dialog.c, dialog_draw.c, form.c */
 void dialog_close(app_t *app);
@@ -148,6 +162,13 @@ void dialog_start(app_t *app);
 void dialog_stop(app_t *app, const char *title, long pid);
 void dialog_setting(app_t *app, const char *addr, const json_node_t *meta, const json_node_t *value);
 void dialog_action(app_t *app, const char *addr, const json_node_t *meta);
+/* Choose one of several actions, which are added one by one; number: written into their argument "to" */
+void dialog_menu(app_t *app, const char *title, const char *number);
+void dialog_menu_add(app_t *app, const char *addr);
+/* Open the form of the action that is chosen */
+void dialog_menu_run(app_t *app);
+/* The action at an address, or NULL */
+const json_node_t *dialog_find_action(const app_t *app, const char *addr);
 /* Fill dialog.choices from the choices of an item; chosen: the value of now. 0: it has none */
 int dialog_choices(dialog_t *dialog, const json_node_t *meta, const char *chosen);
 /* A choice as it is shown */
@@ -155,6 +176,8 @@ const char *dialog_choice_text(const json_node_t *meta, const char *choice);
 /* 0 or -1: no memory */
 int form_open(dialog_t *dialog);
 void form_free(dialog_t *dialog);
+/* Write a value into the argument with this name, if there is one */
+void form_fill(dialog_t *dialog, const char *name, const char *value);
 void form_key(app_t *app, enum key key, const char *text);
 
 /* start_keys.c */

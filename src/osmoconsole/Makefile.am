@@ -21,6 +21,8 @@ libosmoconsole_a_SOURCES = \
 	model.c \
 	overview.c \
 	path.c \
+	lists.c \
+	network.c \
 	pager.c \
 	program.c \
 	radios.c \
@@ -35,6 +37,7 @@ noinst_HEADERS = \
 	items.h \
 	link.h \
 	links.h \
+	lists.h \
 	model.h \
 	radios.h \
 	show.h \

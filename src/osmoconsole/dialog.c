@@ -15,6 +15,7 @@ void dialog_close(app_t *app)
 	input_free(&dialog->input);
 	doc_free(&dialog->meta);
 	free(dialog->choices);
+	free(dialog->menu);
 	free(dialog->text);
 	memset(dialog, 0, sizeof(*dialog));
 }
@@ -124,8 +125,97 @@ void dialog_action(app_t *app, const char *addr, const json_node_t *meta)
 }
 
 /*
+ * A menu of actions
+ */
+
+void dialog_menu(app_t *app, const char *title, const char *number)
+{
+	snprintf(open_dialog(app, DIALOG_MENU, title)->number, sizeof(app->dialog.number), "%s", number);
+}
+
+void dialog_menu_add(app_t *app, const char *addr)
+{
+	dialog_t *dialog = &app->dialog;
+	void *longer = realloc(dialog->menu, (size_t)(dialog->menu_count + 1) * sizeof(*dialog->menu));
+
+	if (!longer)
+		return;
+	dialog->menu = longer;
+	snprintf(dialog->menu[dialog->menu_count++], sizeof(dialog->menu[0]), "%s", addr);
+}
+
+const json_node_t *dialog_find_action(const app_t *app, const char *addr)
+{
+	const link_t *link = app_link(app);
+	char path[LINK_ADDR_MAX];
+	size_t len;
+	const char *name = path_split(addr, &len);
+
+	if (!link || !name)
+		return NULL;
+	snprintf(path, sizeof(path), "%.*s", (int)len, addr);
+	return component_item(model_find(&link->model, path), "actions", name);
+}
+
+/* The values of now for the arguments of the same name, as the name and the note of a phone */
+static void fill_values(app_t *app, const char *addr)
+{
+	const link_t *link = app_link(app);
+	const component_t *component;
+	const json_node_t *value;
+	char path[LINK_ADDR_MAX];
+	size_t len;
+	int i;
+
+	if (!link || !path_split(addr, &len))
+		return;
+	snprintf(path, sizeof(path), "%.*s", (int)len, addr);
+	component = model_find(&link->model, path);
+	for (i = 0; component && i < app->dialog.field_count; i++) {
+		value = component_value(component, text_of(app->dialog.fields[i].meta, "name"));
+		if (value && value->text)
+			input_set(&app->dialog.fields[i].input, value->text);
+	}
+}
+
+void dialog_menu_run(app_t *app)
+{
+	dialog_t *dialog = &app->dialog;
+	char addr[LINK_ADDR_MAX], number[NAME_MAX_BYTES];
+	const json_node_t *action;
+
+	if (!dialog->menu_count) {
+		dialog_close(app);
+		return;
+	}
+	snprintf(addr, sizeof(addr), "%s", dialog->menu[dialog->choice]);
+	snprintf(number, sizeof(number), "%s", dialog->number);
+	action = dialog_find_action(app, addr);
+	dialog_close(app);
+	if (!action) {
+		app_status(app, LOOK_YELLOW, "The program does not have this action now.");
+		return;
+	}
+	dialog_action(app, addr, action);
+	fill_values(app, addr);
+	if (number[0])
+		form_fill(&app->dialog, "to", number);
+}
+
+/*
  * Keys
  */
+
+static void menu_key(app_t *app, enum key key)
+{
+	dialog_t *dialog = &app->dialog;
+	const int place = choose_move(key, dialog->choice, dialog->menu_count, dialog->rows);
+
+	if (key == KEY_ENTER)
+		dialog_menu_run(app);
+	else if (place >= 0)
+		dialog->choice = place;
+}
 
 /* Send the new value of the setting */
 static void send_value(app_t *app, const char *value)
@@ -242,6 +332,7 @@ void dialog_key(app_t *app, enum key key, const char *text)
 	case DIALOG_FILTER: filter_key(app, key, text); break;
 	case DIALOG_START: start_key(app, key, text); break;
 	case DIALOG_STOP: stop_key(app, key); break;
+	case DIALOG_MENU: menu_key(app, key); break;
 	case DIALOG_NONE: break;
 	}
 }

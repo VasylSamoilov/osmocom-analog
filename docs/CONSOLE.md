@@ -30,6 +30,13 @@ opens the form of a new message with everything that the system takes, `c` takes
 of the queue, Enter shows all of a message. A program that only receives has the lower list alone. `v`
 changes to the page of its components and back.
 
+**The page of a phone network** has its channels with the phones on them, the phones it knows, the calls,
+the short messages that wait and the last events, side by side from 130 columns on. In a window too low
+for all lists only the one with the keys is shown. `a` opens what can be done with the selected row: the
+name and note of a phone and the orders to it, the release of a call, the cancelling of a message. `s`
+sends a short message to the selected phone, Enter shows everything about the row, for a phone also what
+has happened with it. `v` changes to the page of its components and back.
+
 **The page of a program** has its components at the left (above, in a terminal with less than 100
 columns) and what the selected one has at the right: settings, status, actions, streams and events
 as `osmo-ctl <program> list` tells them, with their values, and the last events of the component. Below
@@ -66,7 +73,8 @@ started, or with `kill` and the process number of the overview.
 | Enter | open the program or the component; edit the setting; run the action; show the whole value |
 | `n`, `X` | start a program; stop the selected one |
 | `m`, `c` | of a pager program: a new message; take the selected one out of the queue |
-| `v` | of a pager program: its messages, or all its components |
+| `a`, `s` | of a phone network: what can be done with the selected row; a short message |
+| `v` | of a pager program or a phone network: its own page, or all its components |
 | `/` | show only the components, settings and so on with a text in their name |
 | `:` | a request in the words of `osmo-ctl`: `get`, `set`, `do`, `list`, `history`, `hello`, as `do pocsag.page to=1234567 text="Call the office"` |
 | `S` | save the changed settings in the configuration file (`config.save`) |

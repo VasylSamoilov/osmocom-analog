@@ -65,6 +65,8 @@ const json_node_t *component_value(const component_t *component, const char *nam
 const json_node_t *model_value(const model_t *model, const char *path, const char *name);
 /* The first item of one kind ("settings", "status" ...) of a component, the others follow by ->next, or NULL */
 const json_node_t *component_items(const component_t *component, const char *kind);
+/* The item of one kind with this name, or NULL */
+const json_node_t *component_item(const component_t *component, const char *kind, const char *name);
 /* The number of the newest event, 0: none */
 unsigned long model_last_event(const model_t *model);
 

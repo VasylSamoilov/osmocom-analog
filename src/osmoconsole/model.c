@@ -179,6 +179,18 @@ const json_node_t *component_items(const component_t *component, const char *kin
 	return list ? list->child : NULL;
 }
 
+const json_node_t *component_item(const component_t *component, const char *kind, const char *name)
+{
+	const json_node_t *n = component_items(component, kind), *has;
+
+	for (; n; n = n->next) {
+		has = json_get(n, "name");
+		if (has && has->text && !strcmp(has->text, name))
+			break;
+	}
+	return n;
+}
+
 void model_take_list(model_t *model, const json_node_t *answer, int whole)
 {
 	const json_node_t *list = json_get(answer, "components"), *n;

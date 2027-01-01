@@ -206,10 +206,10 @@ static places_t place_panels(const screen_t *screen, int row, int rows)
 	return p;
 }
 
-void program_draw(app_t *app, int row, int rows)
+static void draw_components(app_t *app, int row, int rows)
 {
-	static const char *const with_pager[] = { "v", "messages", "Enter", "edit", "Tab", "panel", "/", "filter", ":", "request", "S", "save", "Esc", "back", "?", "help", "q", "quit", NULL };
-	const char *const *keys = with_pager + 2;
+	static const char *const with_own[] = { "v", "own page", "Enter", "edit", "Tab", "panel", "/", "filter", ":", "request", "S", "save", "Esc", "back", "?", "help", "q", "quit", NULL };
+	const char *const *keys = with_own + 2;
 	const link_t *link = app_link(app);
 	const places_t places = place_panels(&app->screen, row, rows);
 	component_t **shown, *component;
@@ -217,8 +217,8 @@ void program_draw(app_t *app, int row, int rows)
 	item_t *items;
 	int count;
 
-	if (link && link->ready && pager_is(link))
-		keys = with_pager;
+	if (link && link->ready && app_own_view(link) != VIEW_COMPONENTS)
+		keys = with_own;
 	draw_keys(&app->screen, app->screen.rows - 1, keys);
 	if (!link || !link->ready) {
 		screen_put(&app->screen, row + 1, 2, app->screen.cols - 2, 0, !link ? "This program does not run." : link->reason[0] ? link->reason : "Connecting");
@@ -236,6 +236,15 @@ void program_draw(app_t *app, int row, int rows)
 	draw_items(app, &places, component, items, count);
 	draw_detail(app, &places, component, item);
 	free(items);
+}
+
+void program_draw(app_t *app, int row, int rows)
+{
+	switch (app_view(app)) {
+	case VIEW_PAGER: pager_draw(app, row, rows); break;
+	case VIEW_NETWORK: network_draw(app, row, rows); break;
+	default: draw_components(app, row, rows); break;
+	}
 }
 
 /* 1 if a question of this kind has no answer yet */
@@ -269,10 +278,13 @@ void program_wants(const app_t *app, wants_t *wants)
 {
 	wants_add(wants, ALL_EVERY, "", "");
 	wants_add(wants, UNSAVED_EVERY, "config", "changed");
-	if (pager_shown(app))
-		pager_wants(app_link(app), wants, SHOWN_EVERY);
-	else if (app->path[0])
-		wants_add(wants, SHOWN_EVERY, app->path, "");
+	switch (app_view(app)) {
+	case VIEW_PAGER: pager_wants(app_link(app), wants, SHOWN_EVERY); break;
+	case VIEW_NETWORK: network_wants(app_link(app), wants, SHOWN_EVERY); break;
+	default:
+		if (app->path[0])
+			wants_add(wants, SHOWN_EVERY, app->path, "");
+	}
 }
 
 /* 1 if the component has values that the program does not tell by itself, because they count time */
@@ -299,9 +311,9 @@ void program_second(app_t *app)
 	if (!link || !link->ready)
 		return;
 	program_describe(link);
-	if (pager_shown(app)) {
-		if (!is_asked(link, ASK_VALUES))
-			pager_second(app);
+	if (app_view(app) != VIEW_COMPONENTS) {
+		if (app_view(app) == VIEW_PAGER && !is_asked(link, ASK_VALUES))
+			pager_second(app, link);
 		return;
 	}
 	if (component && has_ticks(component) && !is_asked(link, ASK_VALUES))
@@ -389,24 +401,37 @@ static void save(app_t *app, link_t *link)
 void program_key(app_t *app, enum key key, const char *text)
 {
 	link_t *link = app_link(app);
+	const enum view view = app_view(app);
 	component_t **shown;
 	int count;
 
 	if (key == KEY_ESC) {
-		go_back(app);
+		if (view == VIEW_COMPONENTS)
+			go_back(app);
+		else
+			app->page = PAGE_OVERVIEW;
 		return;
 	}
 	if (!link || !link->ready)
 		return;
+	if (key == KEY_CHAR && text[0] == ':') {
+		dialog_line(app);
+		return;
+	}
+	if (view != VIEW_COMPONENTS && !(key == KEY_CHAR && (text[0] == 'v' || text[0] == 'S'))) {
+		if (view == VIEW_PAGER)
+			pager_key(app, key, text);
+		else
+			network_key(app, key, text);
+		return;
+	}
 	if (key == KEY_TAB || key == KEY_BACK_TAB)
 		app->panel = (app->panel == PANEL_VALUES) ? PANEL_COMPONENTS : PANEL_VALUES;
 	else if (key == KEY_CHAR && text[0] == '/')
 		dialog_filter(app);
-	else if (key == KEY_CHAR && text[0] == ':')
-		dialog_line(app);
 	else if (key == KEY_CHAR && text[0] == 'S')
 		save(app, link);
-	else if (key == KEY_CHAR && text[0] == 'v' && pager_is(link)) {
+	else if (key == KEY_CHAR && text[0] == 'v' && app_own_view(link) != VIEW_COMPONENTS) {
 		app->all_values = !app->all_values;
 		app->panel = PANEL_COMPONENTS;
 	}
