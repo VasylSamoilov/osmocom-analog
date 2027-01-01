@@ -19,6 +19,7 @@ DATA MPAKs as 0x50 datagrams) and checks what Bramble answers:
 """
 
 import importlib.util
+import json
 import os
 import shutil
 import socket
@@ -79,10 +80,12 @@ class Base:
     def mpak(self, man, part):
         self.send(bytes([MPAK]) + man.to_bytes(3, 'big') + GW.to_bytes(3, 'big') + b'\x02\0\0\0' + part)
 
-    def mail(self, man, to, subject, text, ref):
+    def mail(self, man, to, subject, text, ref, plain=False):  # noqa: PLR0913
+        """A mail from a handheld, enciphered if it has a key, unless plain"""
+        key = None if plain else KEYS.get(man)
         c = rp.mail_build(str(man), to, subject, text, command=1, extra=[(0xF1, ref.to_bytes(4, 'big'))])
-        g = rp.gme_build(ref, rp.container_build(c, key=KEYS.get(man), key_name=b'B+1+1'),
-                         [(0x20, b'G101102' if man in KEYS else b'G101101')])
+        g = rp.gme_build(ref, rp.container_build(c, key=key, key_name=b'B+1+1'),
+                         [(0x20, b'G101102' if key else b'G101101')])
         self.did[man] = self.did.get(man, 0) % 127 + 1
         for part in rp.mdp_build(self.did[man], g, ack=True):
             self.mpak(man, part)
@@ -206,16 +209,29 @@ def check_iap(b):
     assert e[1] == INVALID_ADDRESS
 
 
-def check_key(b):
-    """A handheld with a key: the record with the key before any mail, then mail both ways"""
+def key_in_use(spool):
+    """What the state file of C says about its key"""
+    with open(os.path.join(spool, 'state', '%06X.json' % C)) as f:
+        return json.load(f).get('key_in_use')
+
+
+def check_key(b, spool):
+    """A handheld with a key: the record with the key before any mail, a mail that is not enciphered
+    noticed, then mail both ways"""
     b.mpak(C, b'\x00')
     b.poll(time.time() + 1)
     record = b'\x14' + rp.vstr(b'\x01B+1+1\0' + KEYS[C])
     assert [record in r for r in b.records[C]] == [True, False, False], 'the key in the mail record only'
     assert all(C_ADDRESS.encode() in r for r in b.records[C])
-    assert not [r for man in (A, B) for r in b.records.get(man, []) if b'B+1+1' in r]
+    assert [b'Bramble secure' in r for r in b.records[C]] == [True, False, False]
+    assert not [r for man in (A, B) for r in b.records.get(man, [])
+                if b'B+1+1' in r or b'Bramble secure' in r]
+    b.mail(C, 'frank@example.org', 'Open', 'Not enciphered.\n', 19, plain=True)
+    assert b.wait(C, 'confirm', 19) == (19, ['frank@example.org'])
+    assert key_in_use(spool) is False
     b.mail(C, 'IAP:%d' % B, 'Secret', 'Under the mat.\n', 20)
     assert b.wait(C, 'confirm', 20) == (20, ['IAP:%d' % B])
+    assert key_in_use(spool) is True
     mail = b.wait(B, 'mail')
     assert 'From: ' + C_ADDRESS in mail and 'Under the mat.' in mail, mail
     b.mail(B, C_ADDRESS, 'Re: Secret', 'Found it.\n', 21)
@@ -278,7 +294,7 @@ def main():
         check_hooks(b, spool, hooks, standin)
         check_iap(b)
         if importlib.util.find_spec('Crypto'):
-            check_key(b)
+            check_key(b, spool)
         else:
             print('key:   not tested, pycryptodome is not installed')
         if standin:

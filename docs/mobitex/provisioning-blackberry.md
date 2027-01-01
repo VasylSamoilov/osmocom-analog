@@ -152,9 +152,10 @@ an encrypted record in addition to its plain one:
 3. The user opened the bold entry (View Entry, titled "Verify New Service Record") and chose Accept.
 4. The next reply came through `G101102`, encrypted, and Bramble read it.
 
-Both mail records are named "Bramble", so Message Services on the handheld does not show which one
-is in use. To see it from outside, look at the service id of the handheld's next mail in Bramble's
-log: `envelope [('0x20', b'G101102')]`.
+The plain record is named "Bramble", the encrypted one "Bramble secure". A handheld that got its
+encrypted record under the old name "Bramble" keeps that name. From outside, Bramble's log warns about
+each mail that such a handheld sends unencrypted, and `key_in_use` in `spool/state/<MAN>.json` says
+whether its last mail was encrypted.
 
 The key travels in the record unprotected. Whoever receives the downlink at that moment has it.
 

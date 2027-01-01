@@ -40,8 +40,9 @@ class MailOut:
             have.add(h.state['service_book'])
         key = KEYS.get(h.man)
         mail_uid = (KEY_SERVICE if key else SERVICE).decode()
+        mail_name = 'Bramble secure' if key else 'Bramble'
         for cid, uid, name, desc, types in (
-                ('CMIME', mail_uid, 'Bramble', 'Bramble gateway', ADDRESS_TYPES),
+                ('CMIME', mail_uid, mail_name, 'Bramble gateway', ADDRESS_TYPES),
                 ('ALP', ALP_SERVICE.decode(), 'Bramble lookup', 'Bramble address lookup', None),
                 ('IPPP', IPPP_SERVICE.decode(), 'Bramble web', 'Bramble web gateway', None)):
             if uid in have or time.time() - h.sb_sent.get(uid, 0) < SERVICE_BOOK_AGAIN_S:

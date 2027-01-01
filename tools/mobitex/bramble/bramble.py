@@ -213,11 +213,13 @@ class Bramble(Delivery, MailIn, MailOut, Services):
     def cmime(self, h, g):
         """A mail program's envelope: a message, or a "More" request"""
         try:
-            content, _ = rp.container_parse(g.content, KEYS.get(h.man))
+            content, meta = rp.container_parse(g.content, KEYS.get(h.man))
             m = rp.mail_parse(content)
         except ValueError as e:
             log('MAN %06X: mail not decoded (%s): %s' % (h.man, e, g.content.hex()))
             return
+        if h.man in KEYS:
+            h.note_key_use(bool(meta['coding'] & rp.CIPHER_MASK))
         if m.command == rp.CMD_MORE_REQUEST:
             self.more(h, m)
         elif m.command in (rp.CMD_MESSAGE_1, rp.CMD_MESSAGE):

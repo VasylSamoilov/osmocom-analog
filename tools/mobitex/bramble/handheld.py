@@ -69,6 +69,18 @@ class Handheld:
         """It acknowledged the service record with its key"""
         return self.man in KEYS and KEY_SERVICE.decode() in self.state.get('service_books', [])
 
+    def note_key_use(self, encrypted):
+        """Whether the last mail of a handheld with a key was encrypted: in its state file (key_in_use),
+        and in the log when that changes and for every mail that was not"""
+        if not encrypted:
+            log('MAN %06X: WARNING: mail NOT encrypted, the handheld does not use its record with the key: '
+                'accept the bold entry of its service book' % self.man)
+        elif not self.state.get('key_in_use'):
+            log('MAN %06X: mail encrypted, the handheld uses its record with the key' % self.man)
+        if self.state.get('key_in_use') != encrypted:
+            self.state['key_in_use'] = encrypted
+            self.save()
+
     def new_datagram_id(self):
         did = self.next_id
         self.next_id = self.next_id % DATAGRAM_ID_MAX + 1

@@ -45,8 +45,11 @@ handheld's mails get reference ids from the clock, not again from 1.
 Encrypted mail: `BRAMBLE_KEYS=<dir>` names a directory with a file `<MAN>.key` (MAN in hex) per
 handheld: 32 hex digits, its master key, and after a space its e-mail address if it is not
 `<MAN in decimal>@<domain>`. Such a handheld gets a mail service record of its own
-(`BRAMBLE_KEY_SERVICE`, default `G101102`) with the key; its mail waits until it has acknowledged
-the record and is Triple-DES both ways from then on. The record itself is not protected: whoever
+(`BRAMBLE_KEY_SERVICE`, default `G101102`), named "Bramble secure", with the key; its mail waits
+until it has acknowledged the record, and is sent Triple-DES encrypted from then on. A handheld that
+already has a plain mail record goes on sending through that one, not encrypted, until the new record
+is accepted on it. Bramble logs a warning for each such mail; `key_in_use` in `spool/state/<MAN>.json`
+says whether its last mail was encrypted. The record itself is not protected: whoever
 receives the downlink while it is sent has the key. An example directory is `keys.example/`
 (`abcdef.key`: a throwaway key for the demo MAN 0xABCDEF). Needs the Python package pycryptodome.
 
