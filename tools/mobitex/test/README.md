@@ -63,7 +63,8 @@ Synthetic terminal scenarios (`synth.sh`, no emulator, about two minutes each):
 | Name | What it checks |
 |---|---|
 | `hpid` | `--gateway-tun`: HPDATA to a MAN that is no terminal with the higher protocol IDs 147, 3, 4, 12 and 64 goes back to the sender with NO_TRANSFER; the Palm's CUDP short form and a CUDP TCP segment go to the TUN device |
-| `live` | `--mailbox 0`: ACTIVE gets no LIVE; a LIVE ordered (`--fifo`) while the terminal is inactive, and one that fails MAX_REP to a terminal not heard yet, wait in the mailbox and go out FROM_MAIL when the terminal sends ACTIVE; a DIE is not kept |
+| `live` | `--mailbox 0`: ACTIVE gets no LIVE; a LIVE ordered (`--fifo`) while the terminal is inactive, and one that fails MAX_REP to a terminal not heard yet, wait in the mailbox and go out FROM_MAIL when the terminal sends ACTIVE; a DIE from the FIFO or from the server of `--gateway-term` is not sent, only logged |
+| `die` | with `MOBITEX_ALLOW_DIE=1` a DIE from the FIFO goes to the terminal |
 | `mailbox` | the mailbox: a terminal's TEXT with MAILBOX_F to a terminal that is inactive (IN_MAIL to the sender, FROM_MAIL at the addressee's ACTIVE, then the positive acknowledgement FROM_MAIL), to one not heard yet and to a subscription logged in nowhere (IN_MAIL), to MAN 7 (NO_TRANSFER, the group still works); the later returns to the sending terminal: NO_TRANSFER at mailbox expiry, CONGEST at a full queue, NO_TRANSFER after MAX_REP. About five minutes |
 
 The loss scenarios (`vii-ulbad`, `viix-dlbad`, `viix-drop`) inject loss. The emulated Palm does not

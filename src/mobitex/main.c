@@ -428,9 +428,10 @@ static void print_help_fifo_periods(void)
 	printf("          INFOREQ <MAN>        the mobile answers INFO\n");
 	printf("          ESNREQ <MAN>         the mobile answers ESNINFO\n");
 	printf("          LIVE <MAN>           the mobile may send user traffic again\n");
-	printf("          DIE <MAN>            the mobile must not send user traffic. A Palm VII that\n");
-	printf("                               has received no data for a while clears its own MAN\n");
-	printf("                               and must be activated again: emulated Palm only.\n");
+	printf("          DIE <MAN>            the mobile must not send user traffic. Not sent, only\n");
+	printf("                               logged, unless MOBITEX_ALLOW_DIE=1 is in the environment:\n");
+	printf("                               a Palm VII that has received no data for a while clears\n");
+	printf("                               its own MAN and must be activated again.\n");
 	printf("          LOGOUTORD <MAN> <subscription MAN>\n");
 	printf("          FLEXLIST <MAN> [<subscription MAN> ...]   at most %d\n", MPAK_FLEXLIST_SLOTS);
 	printf("          AREALIST <MAN> <bitmap> <command>\n");

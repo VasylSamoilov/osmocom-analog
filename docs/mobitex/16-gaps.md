@@ -28,7 +28,7 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 
 - ~~No switching between subscribers~~: done (an MPAK to another subscriber is switched to it, else returned with NO_TRANSFER).
 - ~~No network time stamp~~: done (minutes since 1985-01-01, on downlink PSUBCOM MPAKs). The 24-bit count runs out in November 2016; `--retro-time` (on by default) moves the date to the latest year up to 2015 with the same calendar.
-- **No ESN check:** DIE, AREALIST, ESNREQ, INFOREQ, ROAMORD and LIVE are sent only on the operator's order from the message FIFO (15 §6); DIE only to the emulated Palm.
+- **No ESN check:** DIE, AREALIST, ESNREQ, INFOREQ, ROAMORD and LIVE are sent only on the operator's order from the message FIFO (15 §6); DIE only with `MOBITEX_ALLOW_DIE=1` in the environment.
 - **A terminal that kept a DIE state:** the MIS has it send BORN, which gets LIVE and GROUPLIST. One that sends ACTIVE instead gets no LIVE (the MIS answers ACTIVE with nothing) unless the operator orders `LIVE <MAN>`; that LIVE waits in the mailbox, with `--mailbox 0` too, until the terminal is heard (15 §6). DIE is not kept in the mailbox (MIS; MASC L10373 would keep it).
 - ~~No network time~~: done. TIME goes to the All Terminals group at each full hour (`--time-hourly`) and to a terminal that registers with BORN, ACTIVE or ROAM (`--time-on-register`); the MIS says only "when traffic load permits". Both are off by default.
 - ~~LOGINREQ is always granted~~: done with `--subscription` (password checked, LOGINREF instead of the MIS's ILLEGAL return, LOGOUTORD to the old terminal, FLEXLIST after each change and on FLEXREQ, at most 7 per terminal). Still open: a LOGOUTORD the old terminal missed is not repeated (MIS L18639–18641). ~~An MPAK from a terminal to a subscription logged in nowhere goes back NO_TRANSFER~~: done (the mailbox, with MAILBOX_F and `--mailbox`).
@@ -48,7 +48,7 @@ Many "Implemented" rows on the radio and link layers are [inf]: MIS Open leaves 
 | 1 | ~~Network time stamp~~: done | | MASC L6689–6707 |
 | 2 | ~~MAILBOX_F on LIVE, GROUPLIST and AREALIST~~: done | | MIS "Raised flags" |
 | 3 | ~~Switching between subscribers~~: done, with SENDLIST fan-out, POSACK for mobile senders, UNKNOWN_F, the mailbox for a terminal's MPAKs and the later returns to it (CONGEST, MAX_REP, IN_MAIL, mailbox expiry) | | MASC L6243–6320 |
-| 4 | ESN allow-list, low priority (a test network): a registration with an unknown ESN is ignored, not answered with DIE. DIE and ESNREQ are sent from the FIFO only; DIE only to the emulated Palm: a real Palm VII with no recent data answers DIE by clearing its own MAN in flash (07 §6) | S–M | 15 §6 |
+| 4 | ESN allow-list, low priority (a test network): a registration with an unknown ESN is ignored, not answered with DIE. DIE (held back by default) and ESNREQ are sent from the FIFO only | S–M | 15 §6 |
 | 5 | ~~ROAMORD, INFOREQ, ESNREQ, TIME, AREALIST from the message FIFO~~: done, with DIE, LIVE, LOGOUTORD and FLEXLIST. The Palm answers ROAMORD with ROAM, INFOREQ with INFO, ESNREQ with ESNINFO: cheap probes. TIME also hourly and at registration: done | | 15 §6 |
 | 6 | ~~Configurable groups~~: done; ~~personal subscriptions and login~~: done, still open the LOGOUTORD repeat (S); separate SVP3 portable values (S); fixed-terminal MASC host interface over TCP (M–L) | S–L | 15 §6–8 |
 

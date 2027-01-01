@@ -2730,8 +2730,8 @@ static int mobitex_dteserv_group_allowed(uint8_t mpak_type)
 	return mpak_type == MPAK_DTE_TIME || mpak_type == MPAK_DTE_ROAMORD;
 }
 
-/* Does the DTESERV type exist, and may it go to this MAN (a group MAN takes only some types)? A
- * refusal is logged. */
+/* Does the DTESERV type exist, and may it go to this MAN (a group MAN takes only some types, a DIE
+ * is held back by default)? A refusal is logged. */
 static int mobitex_dteserv_type_allowed(const mobitex_t *mobitex, uint32_t dest_man, uint8_t mpak_type,
 					const char *name)
 {
@@ -2743,7 +2743,7 @@ static int mobitex_dteserv_type_allowed(const mobitex_t *mobitex, uint32_t dest_
 		LOGP_CHAN(DDSP, LOGL_ERROR, "%s goes to a terminal, not to the group MAN=%06X.\n", name, dest_man);
 		return 0;
 	}
-	return 1;
+	return mpak_type != MPAK_DTE_DIE || !link_die_guarded(mobitex, dest_man);
 }
 
 /* Is the AREALIST payload one with no valid area and command 0, which disables a mobile for good?

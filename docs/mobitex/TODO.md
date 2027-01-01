@@ -21,9 +21,9 @@ Build order:
    personal subscriptions with password, mailbox on/off. Today groups and personal subscriptions come from the `--group` and `--subscription` options.
    Refuse MANs that collide with the gateway MANs (0x0186A5, 0x018AA0, 0x000015) and the temporary MANs
    0x20–0x2F. Decide what "subscriber" means for the C-UDP → TUN rule (today: "no such mobile here").
-2. **Guards before anything that can send them**: DIE (a real Palm VII with no recent data clears its own MAN
-   in flash), an empty AREALIST, an ILLEGAL return (the Palm offers deactivation). Each only with an explicit
-   per-MAN opt-in.
+2. **Guards before anything that can send them**: an ILLEGAL return (the Palm offers deactivation) only with an
+   explicit per-MAN opt-in. Done: DIE goes out only with `MOBITEX_ALLOW_DIE=1` in the
+   environment, an AREALIST that allows no area never.
 3. **What MASC specifies** (MASC guide, MIS). Done: SENDLIST fan-out; MAILBOX_F on LIVE, GROUPLIST and
    AREALIST; the network DTESERV MPAKs (TIME, INFOREQ, ESNREQ, ROAMORD, AREALIST, LIVE, DIE, LOGOUTORD,
    FLEXLIST) from the message FIFO; TIME to all terminals at each full hour (`--time-hourly`) and to a terminal

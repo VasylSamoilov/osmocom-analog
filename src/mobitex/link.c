@@ -895,8 +895,27 @@ int link_psub_login(mobitex_t *mobitex, uint32_t man, uint32_t terminal)
 	return n;
 }
 
+/* Is it a DTESERV DIE, with or without the external flag? */
+static int link_mpak_is_die(const uint8_t *mpak)
+{
+	return (mpak[MPAK_CLASS_TYPE] & ~MPAK_FLAG_EXTERN) == ((MPAK_CLASS_DTESERV << MPAK_CLASS_SHIFT) | MPAK_DTE_DIE);
+}
+
+/* Whether a DIE to this MAN is held back: always, unless the environment variable MOBITEX_ALLOW_DIE
+ * is 1. Logged when it is. A DIE stops a mobile's traffic, and a Palm VII may clear its own MAN. */
+int link_die_guarded(const mobitex_t *mobitex, uint32_t dest_man)
+{
+	const char *allow = getenv("MOBITEX_ALLOW_DIE");
+
+	if (allow && !strcmp(allow, "1"))
+		return 0;
+	LOGP_CHAN(DDSP, LOGL_NOTICE, "WARNING: DIE to MAN=%06X not sent. MOBITEX_ALLOW_DIE=1 in the environment "
+		  "allows it.\n", dest_man);
+	return 1;
+}
+
 /* A copy of a downlink MPAK to queue, stamped with the time, or NULL (logged) when it does not fit
- * one MRM or there is no memory */
+ * one MRM, there is no memory, or it is a DIE that is held back */
 static mobitex_mrm_t *link_mrm_new(const mobitex_t *mobitex, uint32_t dest_man, const uint8_t *mpak, int mpak_len,
 				   enum mobitex_mrm_kind kind)
 {
@@ -907,6 +926,8 @@ static mobitex_mrm_t *link_mrm_new(const mobitex_t *mobitex, uint32_t dest_man, 
 			  mpak_len, dest_man);
 		return NULL;
 	}
+	if (link_mpak_is_die(mpak) && link_die_guarded(mobitex, dest_man))
+		return NULL;
 	mrm = calloc(1, sizeof(*mrm));
 	if (!mrm) {
 		LOGP_CHAN(DDSP, LOGL_ERROR, "No memory for an MPAK to MAN=%06X.\n", dest_man);

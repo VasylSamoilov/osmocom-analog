@@ -11,6 +11,7 @@ namespace of their own with a TUN device, for the scenario that needs --gateway-
 """
 import os
 import re
+import socket
 import sys
 import threading
 import time
@@ -351,14 +352,46 @@ def scenario_hpid(run):
 
 FAIL_WAIT_S = 120.0         # s for MAX_REP transmissions to a terminal that does not answer
 CT_DIE = 0xC9
+DIE_HELD_BACK = r'WARNING: DIE to MAN=00002B not sent'
+FLAG_EXTERN = 0x20          # the external flag in the class and type octet
+TERM_SERVER = ('127.0.0.1', 4062)
+TERM_MAN = 0x0186BF
+KIND_TERM = 0x50            # datagram: kind, terminal MAN, gateway MAN, class and type, payload
+TERM_PAYLOAD_MIN = bytes(3)   # the base drops a datagram with a shorter payload
+
+
+def live_die_refused(run, server):
+    """A DIE is held back from the FIFO and from the terminal gateway's server"""
+    run.order('DIE 2B')
+    run.check('DIE from the FIFO not sent', run.log_wait(DIE_HELD_BACK) is not None)
+    _, base = server.recvfrom(1)
+    mans = TERMINAL_B.to_bytes(3, 'big') + TERM_MAN.to_bytes(3, 'big')
+    for name, class_type in (('', CT_DIE), (' with the external flag', CT_DIE | FLAG_EXTERN)):
+        server.sendto(bytes([KIND_TERM]) + mans + bytes([class_type]) + TERM_PAYLOAD_MIN, base)
+        run.check('DIE%s from the gateway not sent' % name, run.log_wait(DIE_HELD_BACK) is not None)
+
+
+def scenario_die(run):
+    """With MOBITEX_ALLOW_DIE=1 a DIE ordered on the FIFO goes to the terminal"""
+    os.environ['MOBITEX_ALLOW_DIE'] = '1'
+    run.start([TERMINAL_B])
+    run.register(TERMINAL_B)
+    run.check('ACTIVE registered', run.log_wait(r'ACTIVE from MAN=00002B') is not None)
+    start = time.monotonic()
+    run.order('DIE 2B')
+    run.check('DIE sent', run.mpak_wait(of_type(TERMINAL_B, CT_DIE), since=start) is not None)
 
 
 def scenario_live(run):
     """Without the mailbox subscription (--mailbox 0): ACTIVE alone gets no LIVE (MIS dialogue 16.3);
     a LIVE ordered while the terminal is inactive, or one that fails MAX_REP to a terminal not heard
     yet, waits in the mailbox and goes out FROM_MAIL when the terminal is heard again (MIS L16221-16224,
-    dialogue L18799-18801); a DIE is not kept (MIS L16120-16121: no raised flags)."""
+    dialogue L18799-18801). A DIE is not sent by default."""
+    os.environ.pop('MOBITEX_ALLOW_DIE', None)
     live = returned(TERMINAL_B, NETWORK_MAN, TERMINAL_B, TS_FROM_MAIL, CT_LIVE)
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(TERM_SERVER)
+    server.settimeout(WAIT_S)
     run.start([TERMINAL_B, TERMINAL_C])
     start = time.monotonic()
     run.register(TERMINAL_B)
@@ -369,9 +402,7 @@ def scenario_live(run):
     run.order('LIVE 2B')
     line = run.log_wait(r'MPAK from MAN=000001 to MAN=00002B \(8 bytes\) put in the mailbox')
     run.check('LIVE to the inactive terminal kept in the mailbox', line is not None)
-    run.order('DIE 2B')
-    run.check('DIE to the inactive terminal not kept',
-              run.log_wait(r'MPAK from MAN=000001 to MAN=00002B \(8 bytes\) not delivered') is not None)
+    live_die_refused(run, server)
     start = time.monotonic()
     run.register(TERMINAL_B)
     run.check('LIVE from the mailbox at ACTIVE', run.mpak_wait(live, since=start) is not None)
@@ -503,8 +534,10 @@ def scenario_mailbox(run):
 
 
 SCENARIOS = {
+    'die': (scenario_die, []),
     'hpid': (scenario_hpid, ['--gateway-tun', TUN_DEVICE]),
-    'live': (scenario_live, ['--mailbox', '0']),
+    'live': (scenario_live, ['--mailbox', '0', '--gateway-term', '%s:%d' % TERM_SERVER,
+                             '--gateway-term-man', '0x%06X' % TERM_MAN]),
     'mailbox': (scenario_mailbox, MAILBOX_ARGS),
 }
 
