@@ -10,14 +10,19 @@ DATA MPAKs as 0x50 datagrams) and checks what Bramble answers:
   - IAP:<MAN of another handheld of ours>: 0xFB to the sender; the other handheld gets the mail
     from <sender MAN>@bramble.local
   - IAP: of a handheld Bramble never heard from: 0xFE 0x23
+  - a message by PIN: passed on unchanged with the sender's PIN
+  - contacts both ways, attached texts, the notification level, the address book search by mail
+  - a mail with files forwarded: the files added for an e-mail address, named for another handheld
   - a handheld with a key: its service record carries it, its mail is enciphered both ways (with
     pycryptodome installed)
+  - after a restart of Bramble mail goes out without a hello from the base
 
   python3 test_routes.py                  # stand-in hooks
   python3 test_routes.py --hooks DIR      # the hooks of DIR instead (e.g. hooks/, with POCSAG_ARGS
                                           # to write the page to a file); the pager result shown
 """
 
+import email.message
 import importlib.util
 import json
 import os
@@ -28,6 +33,7 @@ import sys
 import tempfile
 import time
 
+import contacts
 import rimproto as rp
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -47,6 +53,7 @@ MPAK = 0x50                 # an MPAK datagram between the base and Bramble
 MPAK_HEADER = 11            # type, MAN, sender, class/type, 3 bytes, then the MDP part
 DATAGRAM_MAX = 4096
 INVALID_ADDRESS = 0x23      # the error code of a refused recipient
+ORIGINAL_NOT_FOUND = 0x31   # the error code of a forward whose original is gone
 
 
 def answer(content):
@@ -78,6 +85,8 @@ class Base:
         self.records = {}       # MAN -> service records it got
         self.routes = []        # (MAN, answer to its registration request)
         self.notices = []       # (MAN, text) of the mails about new or changed services
+        self.contacts = []      # (name, text) of the contacts attached to mails
+        self.pins = []          # (MAN, envelope fields, content) of the messages by PIN
 
     def send(self, data):
         self.s.sendto(data, ('127.0.0.1', PORT))
@@ -85,10 +94,11 @@ class Base:
     def mpak(self, man, part):
         self.send(bytes([MPAK]) + man.to_bytes(3, 'big') + GW.to_bytes(3, 'big') + b'\x02\0\0\0' + part)
 
-    def mail(self, man, to, subject, text, ref, plain=False):  # noqa: PLR0913
+    def mail(self, man, to, subject, text, ref, plain=False, cards=(), extra=()):  # noqa: PLR0913
         """A mail from a handheld, enciphered if it has a key, unless plain"""
         key = None if plain else KEYS.get(man)
-        c = rp.mail_build(str(man), to, subject, text, command=1, extra=[(0xF1, ref.to_bytes(4, 'big'))])
+        c = rp.mail_build(str(man), to, subject, text, command=1,
+                          extra=[(0xF1, ref.to_bytes(4, 'big')), *extra], contacts=cards)
         g = rp.gme_build(ref, rp.container_build(c, key=key, key_name=b'B+1+1'),
                          [(0x20, b'G101102' if key else b'G101101')])
         self.did[man] = self.did.get(man, 0) % 127 + 1
@@ -128,6 +138,9 @@ class Base:
                 if g.ctype == b'SERVICE_BOOK':
                     self.records.setdefault(man, []).append(rp.container_parse(g.content)[0])
                 continue
+            if g.fields[0][1].isdigit():
+                self.pins.append((man, g.fields, g.content))
+                continue
             content, meta = rp.container_parse(g.content, KEYS.get(man))
             if b'Services updated' in content:
                 assert not meta['coding'] & rp.CIPHER_MASK, 'readable without the key'
@@ -136,6 +149,9 @@ class Base:
             assert bool(meta['coding'] & rp.CIPHER_MASK) == (man in KEYS), 'mail enciphered only with a key'
             assert g.fields == [(rp.GME_TAG_GATEWAY, b'G101102' if man in KEYS else b'G101101')]
             self.got.append((man,) + answer(content))
+            if content[0] == rp.CMD_MESSAGE:
+                self.contacts += [(p.type.removeprefix(rp.DEVICE_TYPE), p.data)
+                                  for p in rp.mail_parse(content).parts if p.is_contact()]
 
     def wait_any(self, man, ref, timeout=15):
         end = time.time() + timeout
@@ -219,6 +235,150 @@ def check_iap(b):
     e = b.wait(A, 'error', 5)
     print('IAP unknown:', e)
     assert e[1] == INVALID_ADDRESS
+
+
+CARD = [('Name', 'Dora'), ('Name', 'Sample'), ('Email', 'dora@example.net'), ('Work #', '5550123')]
+
+
+def inbox(spool, man, name, mail):
+    """A mail for a handheld, as a mail server would put it there"""
+    d = os.path.join(spool, 'inbox', '%06X' % man)
+    os.makedirs(d, exist_ok=True)
+    path = os.path.join(d, name)
+    with open(path + '.new', 'w', encoding='latin-1') as f:
+        f.write(mail)
+    os.replace(path + '.new', path)
+
+
+def outbox_files(spool, man, ending):
+    d = os.path.join(spool, 'outbox', '%06X' % man)
+    return [os.path.join(d, n) for n in sorted(os.listdir(d)) if n.endswith(ending)]
+
+
+def check_contacts(b, spool):
+    """A contact attached on A: kept as a vCard, and passed on to B as a contact; a vCard in a mail to A
+    arrives as a contact"""
+    data = contacts.build(CARD)
+    b.mail(A, ['IAP:%d' % B, 'joe@example.org'], 'Card', 'See the card.\n', 30, cards=[('Dora Sample', data)])
+    assert b.wait(A, 'confirm', 30)[1] == ['IAP:%d' % B, 'joe@example.org']
+    vcards = outbox_files(spool, A, '.vcf')
+    assert len(vcards) == 1, vcards
+    with open(vcards[0], encoding='utf-8', newline='') as f:
+        text = f.read()
+    assert contacts.from_vcards(text) == [CARD], text
+    with open(vcards[0].replace('-1-Dora_Sample.vcf', '.eml')) as f:
+        assert 'X-Bramble-File: ' + os.path.basename(vcards[0]) in f.read()
+    assert 'See the card.' in b.wait(B, 'mail') and b.contacts.pop() == ('Address Book:Dora Sample', data)
+    inbox(spool, A, 'card.txt', 'From: eve@example.net\nSubject: Card\nContent-Type: text/vcard\n\n' + text)
+    b.wait(A, 'mail')
+    assert b.contacts.pop() == ('Address Book:Dora Sample', data)
+    print('contacts: from a handheld kept as a vCard and passed on, to a handheld from a vCard')
+
+
+def check_attached_text(b, spool):
+    """Attached texts stand below the mail's text, other files are listed; the notification level"""
+    msg = email.message.EmailMessage()
+    msg['From'], msg['Subject'], msg['X-Priority'] = 'eve@example.net', 'Grüße', '1'
+    msg.set_content('Two files.\n')
+    msg.add_attachment('first;second\n', filename='table.csv')
+    msg.add_attachment('<head><title>no</title></head><p>Hello <b>page</b><p>End', 'html',
+                       filename='page.html')
+    msg.add_attachment(b'1234567', 'image', 'png', filename='dot.png')
+    inbox(spool, A, 'files.txt', msg.as_string())
+    mail = b.wait(A, 'mail')
+    files = '----- table.csv -----\nfirst;second\n\n\n----- page.html -----\nHello page\nEnd\n'
+    assert 'Two files.\n\n\n' + files in mail, mail
+    assert 'X-RIM-Attachment: dot.png' in mail and 'Subject: Grüße' in mail, mail
+    assert 'X-Bramble-Level: 1' in mail, 'an urgent mail'
+    for name, header, level in (('a.txt', '', 2), ('b.txt', 'X-Bramble-Level: 7\n', 7)):
+        inbox(spool, A, name, 'From: eve@example.net\nSubject: x\n%s\ny\n' % header)
+        assert 'X-Bramble-Level: %d' % level in b.wait(A, 'mail')
+    print('attached texts below the mail, other files listed; notification levels 1, 2 and 7')
+
+
+def last_ref(spool, man):
+    """The reference id of the last mail with attachments to a handheld"""
+    with open(os.path.join(spool, 'state', '%06X.json' % man)) as f:
+        return max(int(ref) for ref, mail in json.load(f)['sent'].items() if 'mail' in mail)
+
+
+def check_forward(b, spool):
+    """A mail with files forwarded from A to B and to an e-mail address, and by B to an e-mail address: B sees
+    the name of the ZIP file, the outbox has the file. A reply takes no files along, and a forward of a mail
+    that is no longer in the spool is refused."""
+    data = bytes(range(256)) * 8
+    msg = email.message.EmailMessage()
+    msg['From'], msg['Subject'] = 'eve@example.net', 'Archive'
+    msg.set_content('Three files.\n')
+    msg.add_attachment(data, 'application', 'zip', filename='my files.zip')
+    msg.add_attachment('first;second\n', filename='list.csv')
+    msg.add_attachment(contacts.to_vcard(CARD).encode(), 'text', 'vcard', filename='dora.vcf')
+    inbox(spool, A, 'archive.txt', msg.as_string())
+    assert 'X-RIM-Attachment: my files.zip' in b.wait(A, 'mail')
+    b.poll(time.time() + 1)
+    b.contacts.clear()
+
+    def send(man, to, ref, kind, cards=()):
+        extra = [(rp.TAG_ORIGINAL_REF, last_ref(spool, man).to_bytes(4, 'big')), (rp.TAG_KIND, bytes([kind]))]
+        before = set(os.listdir(os.path.join(spool, 'outbox', '%06X' % man)))
+        b.mail(man, to, 'Fw: Archive', 'See below.\n', ref, extra=extra, cards=cards)
+        answer = b.wait_any(man, ref)
+        new = set(os.listdir(os.path.join(spool, 'outbox', '%06X' % man))) - before
+        return answer, sorted(n.split('-', 3)[3] for n in new if not n.endswith('.eml')), sorted(new)
+
+    answer, names, new = send(A, ['IAP:%d' % B, 'joe@example.org'], 40, 4)
+    assert answer[0] == 'confirm' and names == ['1-my_files.zip', '2-list.csv', '3-dora.vcf'], (answer, names)
+    archive = next(n for n in new if n.endswith('.zip'))
+    with open(os.path.join(spool, 'outbox', '%06X' % A, archive), 'rb') as f:
+        assert f.read() == data
+    mail = b.wait(B, 'mail')
+    assert mail.count('X-RIM-Attachment: my files.zip') == 1, mail
+    assert 'list.csv' not in mail.partition('\n\n')[0], mail
+    assert mail.count('first;second') == 1 and 'Three files.' in mail, mail
+    assert b.contacts == [('Address Book:Dora Sample', contacts.build(CARD))], b.contacts
+    b.contacts.clear()
+    b.poll(time.time() + 1)
+
+    answer, names, _ = send(B, 'joe@example.org', 41, 4, cards=[('Dora Sample', contacts.build(CARD))])
+    assert answer[0] == 'confirm' and names == ['1-Dora_Sample.vcf', '2-my_files.zip'], (answer, names)
+    assert send(A, 'joe@example.org', 42, 2)[1] == [], 'a reply'
+    os.remove(os.path.join(spool, 'delivered', '%06X' % A, 'archive.txt'))
+    answer, names, new = send(A, 'joe@example.org', 43, 4)
+    assert answer == ('error', (43, ORIGINAL_NOT_FOUND, '')) and not new, (answer, new)
+    print('forward: files of the original added for an e-mail address, named for another handheld')
+
+
+def check_find(b, spool):
+    """The address book searched by mail"""
+    with open(os.path.join(spool, 'addressbook.txt'), 'w', encoding='utf-8') as f:
+        f.write('Dora Sample;dora@example.net;5550123;;;;Example Ltd\nJoe Miller;joe@example.org;;;;;Mill\n')
+    for ref, subject, body, expected in ((31, 'dora example', 'x\n', '1 found for "dora example"'),
+                                         (32, '', 'mill\n', 'Joe Miller\nEmail: joe@example.org'),
+                                         (33, 'nobody', 'x\n', 'Nothing found for "nobody"'),
+                                         (34, '', '\n', 'Write the name')):
+        b.mail(A, 'Find@bramble.local', subject, body, ref)
+        assert b.wait(A, 'confirm', ref) == (ref, ['Find@bramble.local'])
+        mail = b.wait(A, 'mail')
+        assert expected in mail and 'From: find@bramble.local' in mail, mail
+    b.mail(A, 'find@x@bramble.local', 'dora', 'x\n', 35)
+    assert b.wait(A, 'error', 35)[1] == INVALID_ADDRESS, 'an address with two @'
+    assert [name for name, _ in b.contacts] == ['Address Book:Dora Sample', 'Address Book:Joe Miller']
+    b.contacts.clear()
+    print('search by mail: entries found by name, company and e-mail, each as a contact')
+
+
+def check_pin(b):
+    """A message by PIN passes unchanged, with either tag for the addressee; the receiver gets the
+    sender's PIN"""
+    for tag in (rp.GME_TAG_SERVICE, rp.GME_TAG_SERVICE_2):
+        content = bytes([0, 0, tag]) * 20
+        b.did[A] = b.did.get(A, 0) % 127 + 1
+        g = rp.gme_build(tag, content, [(tag, str(B).encode())])
+        for part in rp.mdp_build(b.did[A], g, ack=True):
+            b.mpak(A, part)
+        b.poll(time.time() + 1)
+        assert b.pins.pop() == (B, [(rp.GME_TAG_GATEWAY, str(A).encode())], content)
+    print('PIN:   relayed with the sender\'s PIN')
 
 
 def key_in_use(spool):
@@ -312,6 +472,19 @@ def after_restart(env, log, man, acknowledge=True):
     return b.records.get(man, []), b.notices
 
 
+def check_base_known(b, env, log, spool):
+    """After a start of Bramble, with a base that goes on running and says nothing, mail goes out"""
+    br = subprocess.Popen([sys.executable, os.path.join(HERE, 'bramble.py')], env=env, stdout=log,
+                          stderr=subprocess.STDOUT)
+    try:
+        inbox(spool, A, 'restart.txt', 'From: eve@example.net\nSubject: After the restart\n\nx\n')
+        assert 'After the restart' in b.wait(A, 'mail')
+        b.poll(time.time() + 0.5)
+    finally:
+        stop(br)
+    print('restart of Bramble: mail goes out to the base it knew')
+
+
 def check_versions(env, log, spool):
     """A state file without versions counts as up to date; a changed record is sent with its flags reset,
     then acknowledged and announced in one notice; records that have not changed are not sent"""
@@ -365,6 +538,11 @@ def check_last(b, spool):
 def run_checks(b, spool, hooks, standin):
     check_hooks(b, spool, hooks, standin)
     check_iap(b)
+    check_pin(b)
+    check_contacts(b, spool)
+    check_attached_text(b, spool)
+    check_forward(b, spool)
+    check_find(b, spool)
     check_registration(b)
     if importlib.util.find_spec('Crypto'):
         check_key(b, spool)
@@ -398,6 +576,7 @@ def main():
         assert b.wait(B, 'confirm', 100) == (100, ['frank@example.org'])
         run_checks(b, spool, hooks, standin)
         stop(br)
+        check_base_known(b, env, log, spool)
         check_versions(env, log, spool)
         ok = True
     finally:

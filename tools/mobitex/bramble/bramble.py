@@ -11,10 +11,13 @@ handheld's mail comes as DATA MPAKs (format: rimproto.py):
                       to hook programs (BRAMBLE_HOOKS); iap: to our own handheld's inbox; a reply
                       or forward that names one of our mails
                       gets its original text added (0xFE 0x31 if we no longer have it); read
-                      receipts -> spool/outbox/<MAN>/<time>-receipt-<ref>.txt; "More" requests
+                      receipts -> spool/outbox/<MAN>/<time>-receipt-<ref>.txt; attachments as
+                      files next to the mail; a mail to <BRAMBLE_FIND>@<domain> answered with the
+                      address book entries that match its subject; "More" requests
                       answered from the text kept in spool/state/<MAN>.json
   to the handheld:    spool/inbox/<MAN>/*.txt (an RFC 822 mail, MIME allowed: From, To, Cc,
-                      Reply-To, Subject, X-Priority/Importance, attachments listed by name) ->
+                      Reply-To, Subject, X-Priority/Importance, X-Bramble-Level; attachments: vCards
+                      as contacts, texts below the mail, others listed by name) ->
                       one mail each with a reference id, long texts cut at BRAMBLE_FIRST bytes;
                       with "X-Bramble-Notice: system|network|registration" a notice instead;
                       the file moves to spool/delivered/<MAN>/ when the handheld acknowledges it
@@ -41,6 +44,7 @@ Settings (environment):
                    rest with "More"
   BRAMBLE_DOMAIN   the handheld's address in its service book: <MAN in decimal>@<domain>
                    (default bramble.local)
+  BRAMBLE_FIND     name of the address book search by mail (default find)
   BRAMBLE_KEYS     directory of the files <MAN>.key of handhelds with encrypted mail: 32 hex digits (the
                    master key), then the handheld's address if it is not <MAN in decimal>@<domain>
                    (default: none; needs pycryptodome). The key goes to the handheld unprotected, in
@@ -69,7 +73,8 @@ network's registrar. Mail for a handheld with a key waits until it has its recor
 
 Modules: settings.py (the environment), handheld.py (what Bramble keeps per handheld), delivery.py
 (datagrams to the handheld), mailin.py and mailout.py (mail from and to it), service_book.py (its
-service records), services.py (registration, browser, PIN messages, lookup), rimproto.py and
+service records), services.py (registration, browser, PIN messages, lookup), contacts.py
+(contacts as vCards, the search in the address book), rimproto.py and
 rimlz.py (the formats), ippp.py and wml.py (the browser's protocol and pages).
 """
 
@@ -99,6 +104,11 @@ FROM_BASE_RETURNED = 0xD0    # one of our MPAKs given back (the low nibble: deli
 TYPE_MASK = 0xF0
 STRANGERS_LOGGED = 100      # addresses logged at most when datagrams come from others than the base
 HEADER_BYTES = 8            # type, MAN, sender, class/type
+BASE_FILE = os.path.join(SPOOL, 'base')     # the base's address and port
+
+
+def is_base(peer):
+    return peer[0] == BASE_HOST and BASE_PORT in (None, peer[1])
 
 
 class Bramble(Delivery, MailIn, MailOut, ServiceBook, Services):
@@ -108,13 +118,34 @@ class Bramble(Delivery, MailIn, MailOut, ServiceBook, Services):
     def __init__(self):
         self.sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
         self.sock.bind(LISTEN)
-        self.base = None
+        self.base = self.known_base()
         self.hh = {}
         self.done = queue.Queue()   # (handheld, connection, answer) from the web fetches
         self.hooked = queue.Queue()  # (handheld, ref, delivered, failed) from the hooks
         self.strangers = set()      # addresses whose datagrams were dropped, for logging each once
         for d in ('inbox', 'outbox', 'delivered', 'state'):
             os.makedirs(os.path.join(SPOOL, d), exist_ok=True)
+
+    def known_base(self):
+        """The base's address from the last run, or None. The base says hello only when it starts, so without
+        it nothing could go out after a restart of Bramble until a handheld sends something."""
+        try:
+            with open(BASE_FILE, encoding='ascii') as f:
+                host, port = f.read().split()
+            return (host, int(port)) if is_base((host, int(port))) else None
+        except (OSError, ValueError):
+            return None
+
+    def base_heard(self, peer):
+        if peer == self.base:
+            return
+        self.base = peer
+        try:
+            with open(BASE_FILE + '.tmp', 'w', encoding='ascii') as f:
+                f.write('%s %d\n' % peer)
+            os.replace(BASE_FILE + '.tmp', BASE_FILE)
+        except OSError as e:
+            log('the address of the base is not stored: %s' % e)
 
     def handheld(self, man):
         if man not in self.hh:
@@ -196,7 +227,8 @@ class Bramble(Delivery, MailIn, MailOut, ServiceBook, Services):
         man = h.man
         log('MAN %06X: envelope %s txid %08X type %s command %d' %
             (man, [(hex(t), v) for t, v in g.fields], g.txid, g.ctype, g.command))
-        pins = [v.decode() for t, v in g.fields if t == rp.GME_TAG_SERVICE and v.isdigit()
+        pins = [v.decode() for t, v in g.fields
+                if t in (rp.GME_TAG_SERVICE, rp.GME_TAG_SERVICE_2) and v.isdigit()
                 and rp.PIN_DIGITS[0] <= len(v) <= rp.PIN_DIGITS[1]]
         if pins and g.command == rp.GME_DATA:
             self.relay_pin(h, g, pins[0])
@@ -229,12 +261,12 @@ class Bramble(Delivery, MailIn, MailOut, ServiceBook, Services):
     def datagram(self, data, peer):
         """One datagram from the base; a failure in its handling is logged and the datagram dropped.
         A datagram from another address is dropped, logged once per address."""
-        if peer[0] != BASE_HOST or BASE_PORT is not None and peer[1] != BASE_PORT:
+        if not is_base(peer):
             if peer not in self.strangers and len(self.strangers) < STRANGERS_LOGGED:
                 self.strangers.add(peer)
                 log('datagram from %s:%d dropped: not the base (BRAMBLE_BASE)' % peer)
             return
-        self.base = peer
+        self.base_heard(peer)
         if len(data) < HEADER_BYTES and data[:1] != bytes([FROM_BASE_HELLO]):
             return
         kind = data[0]

@@ -15,7 +15,8 @@ Files: `bramble.py` (the datagrams from the base and the loop), `settings.py` (t
 and the log), `handheld.py` (what is kept per handheld), `delivery.py` (datagrams to the
 handheld, resends and give-ups), `mailin.py` and `mailout.py` (mail from and to the handheld),
 `service_book.py` (the service records and their status),
-`services.py` (registration, browser, PIN messages, address lookup), `rimproto.py` and
+`services.py` (registration, browser, PIN messages, address lookup), `contacts.py` (contacts as
+vCards, the search in the address book), `rimproto.py` and
 `rimlz.py` (the formats), `ippp.py` and `wml.py` (the browser's protocol and pages).
 
 ## Run
@@ -23,6 +24,7 @@ handheld, resends and give-ups), `mailin.py` and `mailout.py` (mail from and to 
 ```sh
 python3 rimproto.py              # self-test: decodes the 2002 capture of a RIM 950's mail
 python3 rimlz.py                 # self-test of the compression
+python3 contacts.py              # self-test of the contacts
 python3 bramble.py               # listens on 127.0.0.1:4062, spool ./spool
 src/mobitex/mobitex ... --gateway-term 127.0.0.1:4062 [--gateway-term-man 0x0186BF]
 ```
@@ -41,7 +43,8 @@ Before its first mail to a handheld (or when a handheld first sends something) B
 a service book: its e-mail service record with the gateway route (`spool/state/<MAN>.json`
 remembers it). A registration request makes Bramble send the service book again: a wiped handheld
 sends one on its own, and the menu item Register Now in its Network Settings sends one too. The base
-says hello to Bramble when it starts, so mail can go to a handheld that has not sent anything. A state
+says hello to Bramble when it starts, so mail can go to a handheld that has not sent anything; Bramble keeps
+the base's address in `spool/base` for its own next start. A state
 file that cannot be read is kept as `<MAN>.json.bad`, and the handheld's mails get reference ids from
 the clock, not again from 1.
 
@@ -109,9 +112,33 @@ the same way.
 Mail to a handheld: a file `spool/inbox/<MAN in hex>/<name>.txt` with header lines (`From:`,
 `To:`, `Subject:`), an empty line and the body. It goes out once the base has passed anything to
 Bramble; when the handheld acknowledges the datagram the file moves to `spool/delivered/<MAN>/`.
-A file Bramble cannot send (for example a text part in an unknown charset) moves to
-`spool/failed/<MAN>/`, with the reason in the log.
+A file Bramble cannot send moves to `spool/failed/<MAN>/`, with the reason in the log.
 Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
+
+Attachments of a mail to a handheld (the file may be a MIME mail): a vCard (`.vcf`) arrives as a contact that
+the handheld opens and saves in its Address Book; text files and HTML pages stand below the mail's text, each
+after a line with its name, and "More" fetches them like the rest of a long text; of other files the handheld
+sees the name and the size. A mail that has only an HTML part is turned into text.
+
+Attachments from a handheld: the content is stored next to the `.eml` file as
+`<time>-<transaction id>-<number>-<name>`, named in its `X-Bramble-File:` line. A contact becomes a vCard; in
+a mail to another handheld of ours it arrives there as a contact. `contacts.py` converts between the two.
+
+Forwarding a mail with files: the handheld has only their names, so Bramble takes the files from the original
+mail in `spool/delivered/` and stores them next to the forward in the outbox. Another handheld of ours gets the
+forward with the names and sizes, and can forward it with the files in turn. When the original mail is no longer
+in the spool the forward is refused (0xFE 0x31).
+
+Notification level: a mail with high priority (`X-Priority: 1` or `Importance: high`) has level 1, others
+level 2; `X-Bramble-Level: <1-7>` sets it. The handheld lists unread mails of level 1 in bold, and its Notify
+options have "Level 1 Notify Only" (the alerts themselves are not tested).
+
+Address book search by mail (any handheld software): a mail to `find@<BRAMBLE_DOMAIN>` (`BRAMBLE_FIND` changes
+the name) with the words to look for as the subject, or in the first line of the text, is answered with up to
+10 matching entries of `spool/addressbook.txt`, as text and as contacts to save.
+
+PIN messages are enciphered by the handhelds with a key they share; Bramble passes them on unread to the
+handheld whose MAN in decimal is the PIN. The sender's handheld shows them as sent, never as delivered.
 
 ## Tested
 
@@ -137,6 +164,13 @@ Mail from a handheld lands in `spool/outbox/<MAN>/<time>-<transaction id>.eml`.
   `POCSAG_ARGS="-k 466.230 -a none --write-tx-wave page.wav --overwrite"` runs the example hooks;
   `src/pocsag/pocsag -a none --read-rx-wave page.wav -R -k 466.230` decodes the page back
   ("Lunch: At noon, table 5.").
+  It also covers PIN messages, contacts both ways, attached texts, the notification level and the search
+  by mail.
+- The simulator with the programs of handheld software 2.1, and two of them on one Bramble: encrypted mail,
+  long texts with "More", replies and forwards, refused recipients with the reason shown, a PIN message and
+  its answer, contacts received, saved and sent to the other handheld, text and HTML attachments, a ZIP file forwarded twice, the
+  notification level (unread mails of level 1 are bold), the search by mail, and Register Now. None of the
+  menus of 2.1 has an address lookup; the search by mail takes its place there.
 - On air: a real RIM 957 registers through the base and exchanges mail both ways. The browser and
   the calendar have not run on a real handheld, and the encrypted round trip is confirmed on the
   simulator and on a real unit.
@@ -151,6 +185,6 @@ until the resend time, so the rest of a long answer is not sent while it is out 
 
 ## Not done
 
-- Encryption (Enterprise Edition).
+- Calendar entries over the air.
 - Whether a handheld shows both a confirmation (0xFB) and an error (0xFE) for one message with
   recipients that went out and others that did not.

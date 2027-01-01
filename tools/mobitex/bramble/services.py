@@ -1,14 +1,13 @@
 """The handheld's other services: registration, the web browser (IPPP), messages by PIN, the address
 lookup (ALP)"""
-import os
 import threading
 
+import contacts
 import ippp
 import rimproto as rp
-from settings import ALP_SERVICE, IPPP_SERVICE, MAN, REG_MAN, REG_PORT, SPOOL, STORED, WEB, WEB_IDLE_S, log
+from settings import (ADDRESS_BOOK, ALP_SERVICE, IPPP_SERVICE, MAN, REG_MAN, REG_PORT, STORED, WEB,
+                      WEB_IDLE_S, log)
 
-ADDRESS_BOOK_KEYS = ('name', 'email', 'phone', 'fax', 'pager', 'pin', 'company')
-LOOKUP_KEYS = ('name', 'email', 'company')
 WEB_OFF = 503
 WEB_FAILED = 502
 
@@ -79,10 +78,10 @@ class Services:
     def relay_pin(self, h, g, pin):
         """A message from one handheld to another by PIN comes to the gateway (encrypted with
         the handhelds' PIN key): pass it on unchanged to the MAN = PIN, the destination field
-        (0x20) replaced by the sender's PIN (0x10)."""
+        (0x20 or 0x21) replaced by the sender's PIN (0x10)."""
         to = self.handheld(int(pin))
-        fields = [(rp.GME_TAG_GATEWAY, str(h.man).encode()) if t == rp.GME_TAG_SERVICE else (t, v)
-                  for t, v in g.fields]
+        fields = [(rp.GME_TAG_GATEWAY, str(h.man).encode())
+                  if t in (rp.GME_TAG_SERVICE, rp.GME_TAG_SERVICE_2) else (t, v) for t, v in g.fields]
         g2 = rp.gme_build(g.txid, g.content, fields, ctype=g.ctype)
         log('MAN %06X: PIN message to %s (MAN %06X), relayed' % (h.man, pin, to.man))
         self.send_datagram(to, g2, 'PIN message from %d' % h.man, 'pin:%d' % h.man)
@@ -95,7 +94,7 @@ class Services:
         except ValueError as e:
             log('MAN %06X: lookup not decoded (%s): %s' % (h.man, e, content.hex()))
             return
-        found = address_book_search(q.query if q.query is not None else '')
+        found = contacts.search(ADDRESS_BOOK, q.query if q.query is not None else '')
         count = q.count or rp.ALP_COUNT_DEFAULT
         page = found[q.offset:q.offset + count]
         log('MAN %06X: lookup %r: %d found, %d sent from %d'
@@ -103,22 +102,3 @@ class Services:
         answer = rp.container_build(rp.alp_build_results(q.id, page, len(found)), STORED)
         g = rp.gme_build(h.new_txid(), answer, [(rp.GME_TAG_GATEWAY, ALP_SERVICE)], ctype=b'ALP')
         self.send_datagram(h, g, 'lookup answer')
-
-
-def address_book_search(query):
-    """The entries of spool/addressbook.txt whose name, e-mail and company hold every word of the query,
-    each as [(field, value)]"""
-    found = []
-    try:
-        with open(os.path.join(SPOOL, 'addressbook.txt'), encoding='utf-8') as f:
-            for line in f:
-                if not line.strip() or line.startswith('#'):
-                    continue
-                values = [x.strip() for x in line.rstrip('\n').split(';')]
-                rec = dict(zip(ADDRESS_BOOK_KEYS, values))  # noqa: B905  a line may hold fewer fields
-                hay = ' '.join(rec.get(k, '') for k in LOOKUP_KEYS).lower()
-                if all(w in hay for w in query.lower().split()):
-                    found.append([(k, rec.get(k, '')) for k in ADDRESS_BOOK_KEYS])
-    except OSError:
-        pass
-    return found

@@ -59,11 +59,12 @@ Build order:
 7. **BlackBerry (started 2026-12-16):** the base passes the BlackBerry gateway MANs' MPAKs to a server
    (`--gateway-term`; 0x0186BF mail, 0x018C0A registration) and `tools/mobitex/bramble` is the gateway:
    registration, service book, mail with compression, every mail command ("More", confirmations, errors,
-   notices, phone/fax/pager recipients, replies/forwards, read receipts); format in `blackberry.md`. The base
+   notices, phone/fax/pager recipients, replies/forwards, read receipts), encrypted mail, PIN messages,
+   contacts as attachments, address book search by mail; format in `blackberry.md`. The base
    has what a RIM 950 needs on the air: FRI CFlags 4, the free-cycle window, the SBF_ACK (`--revision-info`),
    the SVP6 list length both terminals read (`--svp6-count both`, the default). Tested with RIM's SDK 2.5
-   simulator (957) through a directory bridge, not with a real handheld. Open: a real 950/957 (its network ID
-   and channels are in its flash configuration), calendar (CICAL), encryption (Enterprise Edition). The 2.5
+   simulator (957) through a directory bridge, and on air with a real 957, which registers and exchanges mail
+   both ways, plain and encrypted. Open: calendar (CICAL); the browser on a real handheld. The 2.5
    browser (IPPP) and the address lookup (ALP) are in Bramble (`services.py`, `blackberry.md`).
 
 Test harness: first check whether osmocom's mobile mode can do a whole ABD → ATD → MRM → ACK exchange against

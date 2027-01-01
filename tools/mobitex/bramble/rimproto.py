@@ -76,6 +76,7 @@ GME_DATA_MARKER = 0x40
 GME_LENGTH_WIDTH = 4          # the content length is sent as a 4-byte varint
 GME_TAG_GATEWAY = 0x10        # the service id (from the gateway) or the handheld's MAN (from it)
 GME_TAG_SERVICE = 0x20        # from the handheld: a service id it uses (or a PIN)
+GME_TAG_SERVICE_2 = 0x21      # the same; software 2.1 uses it for a PIN
 
 CODING_COMPRESSED = 0x10      # the container's coding byte: compressed, no cipher
 CIPHER_MASK = 0x0F
@@ -92,7 +93,7 @@ NOTICES = {'system': CMD_SYSTEM, 'network': CMD_NETWORK, 'registration': CMD_REG
 
 TAG_FROM, TAG_SENDER, TAG_REPLY_TO, TAG_TO, TAG_CC, TAG_BCC = 1, 2, 3, 4, 5, 6
 TAG_DATE, TAG_SUBJECT, TAG_MESSAGE_ID, TAG_ORIGINAL_ID, TAG_PRIORITY = 7, 8, 9, 10, 0x0B
-TAG_REF, TAG_ORIGINAL_REF, TAG_KIND, TAG_CONFIRM = 0xF1, 0xF2, 0xF6, 0xF8
+TAG_REF, TAG_ORIGINAL_REF, TAG_KIND, TAG_CONFIRM, TAG_LEVEL = 0xF1, 0xF2, 0xF6, 0xF8, 0xF9
 PART_TAG_KIND, PART_TAG_TOTAL, PART_TAG_PART_ID, PART_TAG_NAME = 1, 0xF0, 0xF1, 0xF2
 PART_KIND_BYTES = 2
 INT30 = 0x30
@@ -502,14 +503,17 @@ def service_book_gme(txid, record):
 # 1970), 8 Subject, 9 message id, 10 original message id, 0x0B priority (1 normal, 2 high),
 # 0xF1 message reference id (4 bytes), 0xF2 the original's reference id (a reply or forward
 # whose original text the gateway adds), 0xF6 2 reply / 4 forward, 0xF8 confirmations asked
-# (bit 0 delivery, bit 1 read), 0xF9 notification level.
+# (bit 0 delivery, bit 1 read), 0xF9 notification level (1 byte; 1 = urgent, see the handheld's
+# option "Level 1 Notify Only").
 # Addresses: "address[\0name]"; prefixes PHN: phone, FAX: fax (with \0 name), TAP: one-way
 # pager, IVR: voice call, IAP: another pager, PIN: (or 6..8 digits) a handheld's PIN, which the
 # handheld sends straight to that handheld's MAN; anything else is an e-mail address.
 # Body part: fields (1 = kind and encoding, 2 bytes; 0xF0 total length; 0xF1 part id for "More";
 # 0xF2 file name) | 0 | data (string). Kinds: 1 multipart (data = parts), 2 text, 3 attachment,
 # 4 receipt data (tag, 1-byte length, value: F1 ref id, F9 recipient, FA status 0x10 read,
-# 0x20 delivered, 0x40 error).
+# 0x20 delivered, 0x40 error). Encoding 0xFF: a string with the type follows; the handheld's own
+# attachments have kind 3 and the type "X-rimdevice<name>", for a contact "X-rimdeviceAddress Book:<name>"
+# with its fields as text (contacts.py).
 
 FIELD_NAMES = {TAG_FROM: 'From', TAG_SENDER: 'Sender', TAG_REPLY_TO: 'Reply-To', TAG_TO: 'To', TAG_CC: 'Cc',
                TAG_BCC: 'Bcc', TAG_DATE: 'Date', TAG_SUBJECT: 'Subject', TAG_MESSAGE_ID: 'Message-Id',
@@ -519,6 +523,9 @@ PREFIXES = {'PHN:': 'phone', 'FAX:': 'fax', 'TAP:': 'pager', 'IVR:': 'voice', 'I
 KIND_TEXT, KIND_MULTI, KIND_ATTACH, KIND_RECEIPT = 2, 1, 3, 4
 TEXT_KIND = bytes([KIND_TEXT, 1])          # kind and encoding of a text part
 ATTACH_KIND = bytes([KIND_ATTACH, 1])
+ENCODING_NAMED = 0xFF                      # the type of the part is a string
+DEVICE_TYPE = 'X-rimdevice'
+CONTACT_TYPE = DEVICE_TYPE + 'Address Book:'
 
 
 @dataclass
@@ -531,7 +538,11 @@ class Part:
     total: Optional[int] = None
     part_id: Optional[int] = None
     name: Optional[str] = None
+    type: Optional[str] = None        # with encoding 0xFF
     parts: List['Part'] = field(default_factory=list)   # a multipart's parts
+
+    def is_contact(self):
+        return bool(self.type and self.type.startswith(CONTACT_TYPE))
 
 
 @dataclass
@@ -591,6 +602,8 @@ def _part(r):
     for t, v in p.fields:
         if t == PART_TAG_KIND and len(v) >= PART_KIND_BYTES:
             p.kind, p.encoding = v[0], v[1]
+            if p.encoding == ENCODING_NAMED:
+                p.type = Reader(v[PART_KIND_BYTES:]).vstr().decode('latin-1')
         elif t == PART_TAG_TOTAL and v:
             p.total = int.from_bytes(v, 'big')
         elif t == PART_TAG_PART_ID and v:
@@ -677,6 +690,14 @@ def attachment_part(name, size):
         bytes([PART_TAG_TOTAL]) + vstr(int_field(size)) + b'\0' + vstr(b'')
 
 
+def contact_part(name, data):
+    """A contact that the handheld can open and add to its Address Book"""
+    kind = bytes([KIND_ATTACH, ENCODING_NAMED]) + vstr(
+        (CONTACT_TYPE + name).encode('latin-1', 'replace')[:ATTACHMENT_NAME_MAX])
+    total = struct.pack('>I', len(data))
+    return bytes([PART_TAG_KIND]) + vstr(kind) + bytes([PART_TAG_TOTAL]) + vstr(total) + b'\0' + vstr(data)
+
+
 def _latin1(x):
     return x if isinstance(x, bytes) else x.encode('latin-1', 'replace')
 
@@ -686,9 +707,11 @@ def _field(tag, value):
 
 
 def mail_build(frm, to, subject, text, when=None, command=CMD_MESSAGE, extra=(), cc=(),  # noqa: PLR0913
-               reply_to=None, ref=None, priority=None, total=None, part_id=None, attachments=()):
+               reply_to=None, ref=None, priority=None, total=None, part_id=None, attachments=(),
+               contacts=()):
     """A message to the handheld. text: the part sent now (bytes or str); total/part_id: the
-    whole text's length and an id when only the first part is sent ("More" fetches the rest)."""
+    whole text's length and an id when only the first part is sent ("More" fetches the rest).
+    attachments: (name, size) listed by name; contacts: (name, the handheld's text of a contact)."""
     when = int(when if when is not None else datetime.datetime.now(datetime.timezone.utc).timestamp())
     out = bytes([command, CMIME_VERSION]) + _field(TAG_FROM, _latin1(frm) + b'\0')
     if reply_to:
@@ -707,6 +730,8 @@ def mail_build(frm, to, subject, text, when=None, command=CMD_MESSAGE, extra=(),
     out += b'\0' + text_part(_latin1(text), total, part_id)
     for name, size in attachments:
         out += attachment_part(name, size)
+    for name, data in contacts:
+        out += contact_part(name, data)
     return out
 
 
@@ -758,6 +783,8 @@ def _field_line(t, v):
         return 'X-RIM-Kind: %s' % {2: 'reply', 4: 'forward'}.get(v[0], v[0])
     if t == TAG_CONFIRM and v:
         return 'X-RIM-Confirm: %s' % ' '.join(n for b, n in ((1, 'delivery'), (2, 'read')) if v[0] & b)
+    if t == TAG_LEVEL and v:
+        return 'X-Bramble-Level: %d' % v[0]
     return 'X-RIM-Field-%02X: %s' % (t, v.hex())
 
 
@@ -766,7 +793,8 @@ def mail_text(m):
     lines = [_field_line(t, v) for t, v in m.fields]
     for p in flat_parts(m.parts):
         if p.kind == KIND_ATTACH:
-            lines.append('X-RIM-Attachment: %s' % (p.name if p.name is not None else 'unrecognized'))
+            name = p.type.removeprefix(DEVICE_TYPE) if p.type else p.name
+            lines.append('X-RIM-Attachment: %s' % (name if name is not None else 'unrecognized'))
     return '\n'.join(lines) + '\n\n' + mail_body(m).decode('latin-1')
 
 

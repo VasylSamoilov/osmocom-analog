@@ -9,6 +9,7 @@ _b, _, _bp = os.environ.get('BRAMBLE_BASE', '127.0.0.1').partition(':')
 BASE_HOST = socket.gethostbyname(_b)                    # only datagrams from here are the base's
 BASE_PORT = int(_bp) if _bp else None                   # and from this port, if one is given
 SPOOL = os.environ.get('BRAMBLE_SPOOL', os.path.join(os.path.dirname(os.path.abspath(__file__)), 'spool'))
+ADDRESS_BOOK = os.path.join(SPOOL, 'addressbook.txt')
 MAN = int(os.environ.get('BRAMBLE_MAN', '0x0186BF'), 0)
 REG_MAN = int(os.environ.get('BRAMBLE_REG_MAN', '0x018C0A'), 0)
 REG_PORT = 3
@@ -19,6 +20,8 @@ IPPP_SERVICE = os.environ.get('BRAMBLE_IPPP_SERVICE', 'I101101').encode()
 WEB = os.environ.get('BRAMBLE_WEB', '1') != "0"
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
 DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
+FIND = os.environ.get('BRAMBLE_FIND', 'find')           # <this>@<domain> answers with address book entries
+FIND_MAX = 10                                           # most entries in one answer
 KEY_BYTES = 16
 
 
