@@ -82,14 +82,14 @@ def send(fifo, frame):
 
 SLOT_UNIT_S = 0.004              # a slot length unit: 32 bits at 8000 bit/s
 CYCLE_UNIT_S = 0.25              # CYCLE_TIME counts these
-SVP_INTERVAL_S = 0.5             # --svp-interval: an SVP1 this often between the SVP6s
-SWEEP_FIRST_S = 1.0              # the first SVP6 this long after the start
+FRI_INTERVAL_S = 0.5             # from FRI to FRI
+SWEEP_FIRST_S = 1.0              # the first sweep this long after the start
 LOOP_DEFAULT_S = 60
 
 
 def loop(secs):
-    """The base's cadence: an SVP1 and FRI every SVP_INTERVAL_S, and on the sweep grid (CYCLE_TIME) the
-    SVP3 and the SVP6 instead (--svp3-period 1)"""
+    """The base's cadence: an FRI every FRI_INTERVAL_S, and every CYCLE_TIME the SVP3, the SVP6 and the
+    SVP1 before it"""
     free_cycle = max(FREE_SLOTS, RAND_SLOTS) * SLOT_LENGTH * SLOT_UNIT_S
     start = time.time()
     t_end = start + secs
@@ -100,14 +100,13 @@ def loop(secs):
             if time.time() >= next_sweep:
                 send(fifo, svp(SVP3))
                 send(fifo, svp(SVP6, sweep))
+                send(fifo, svp(SVP1))
                 sweep += 1
                 next_sweep += CYCLE_TIME * CYCLE_UNIT_S
-            else:
-                send(fifo, svp(SVP1))
             send(fifo, fri())
             time.sleep(free_cycle)
             send(fifo, silence())
-            time.sleep(max(0.0, SVP_INTERVAL_S - free_cycle))
+            time.sleep(max(0.0, FRI_INTERVAL_S - free_cycle))
 
 
 if __name__ == '__main__':

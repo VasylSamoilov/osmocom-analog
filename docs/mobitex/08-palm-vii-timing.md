@@ -194,7 +194,8 @@ this section and the values in 11.5 to 11.8 describe the code of that day.
 - **No other frame may overlap** [t_n − burst, t_n + 37 ms + list blocks × 30 ms].
   - `link_tx` must not start a frame that would end after t_n − burst. The longest MRM is 32 blocks ≈ 1 s.
   - The FRI before it may be skipped if its free cycle would run into the burst. The uplink is a different frequency, so only the Palm's own half-duplex TX could collide [inf].
-- **Between SVP6s:** SVP1 + FRI for normal-mode mobiles at `--svp-interval` (any value). These are not part of the battery timing.
+- **The base now starts the group at t_n** (the grid lies on the multiples of CYCLE_TIME of the PC's clock): SVP3, SVP5, SVP6, SVP1, SVP2, then the FRI. The SVP6 comes up to 0.2 s after t_n.
+- **Between SVP6s:** FRIs only. A terminal can time its sleep by the first SVP after a pause of more than 2 s, so an SVP1 between two groups (`--svp-interval`) can make it miss the next SVP6. The SVP1 after each SVP6 serves the normal-mode mobiles: a Palm VII needs one within 32 s.
 - **Option bounds**, so that no value makes the network inoperable:
   - 1 ≤ TTN ≤ CYCLE − 1;
   - CYCLE × 250 ms ≥ burst + SVP6 + FRI + free cycle (≈ 0.6 s), so CYCLE ≥ 3 (the base refuses a cycle below 8 and a transaction time below 12);

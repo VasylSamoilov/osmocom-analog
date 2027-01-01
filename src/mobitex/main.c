@@ -40,7 +40,7 @@
 #define DEFAULT_FBI			4	/* 900 MHz band, 12.5 kHz spacing */
 #define DEFAULT_DEVIATION_HZ		2000.0
 #define DEFAULT_BASE_MAN		0x000001
-#define DEFAULT_SVP_INTERVAL_S		0.5
+#define DEFAULT_SVP_INTERVAL_S		0.0	/* none besides the one after each SVP6 */
 #define DEFAULT_RSSI_PERIOD		5	/* units of 20 ms */
 #define DEFAULT_SCAN_TIME		5	/* units of 100 ms */
 #define DEFAULT_BAD_BASE_DBUV		9
@@ -239,7 +239,9 @@ static void print_help_roaming(void)
 	printf("        24-bit MAN of the network: sender of DTESERV and text MPAKs; the Palm takes\n");
 	printf("        DTESERV only from MAN 1 (default %06X).\n", base_man);
 	printf("    --svp-interval <seconds>\n");
-	printf("        Seconds between SVP frames when idle (default %.1f).\n", svp_interval);
+	printf("        An SVP1 goes after every SVP6. This many seconds apart, further ones are sent\n");
+	printf("        between them, 0 = none (default %.1f). A mobile in battery saving mode that\n", svp_interval);
+	printf("        hears them may lose the time of the next SVP6.\n");
 	printf("    --txpow <dB>\n");
 	printf("        TX power reduction for mobiles, 0-255 dB (default %d).\n", txpow);
 	printf("    --rssi-proc <0|1>\n");
@@ -396,7 +398,7 @@ static void print_help_uplink_timing(void)
 	printf("        Access timeout in seconds (default %d). Not sent: FRI byte 11 stays 0,\n", timeout_sec);
 	printf("        as on the real network.\n");
 	printf("    --fri-interval <seconds>\n");
-	printf("        An FRI (free cycle) follows every SVP, but waits while downlink frames wait\n");
+	printf("        One FRI (free cycle) follows the other, but it waits while downlink frames wait\n");
 	printf("        for the uplink, at most this long since the last one (s, 0.5..30, default %.1f).\n",
 	       fri_interval);
 	printf("    --turn-cycles <n>\n");
@@ -1352,7 +1354,7 @@ static int link_counts_out_of_range(const mobitex_link_params_t *link)
 
 static int sweep_out_of_range(const mobitex_link_params_t *link)
 {
-	return fri_interval < FRI_INTERVAL_MIN_S || fri_interval > FRI_INTERVAL_MAX_S
+	return fri_interval < FRI_INTERVAL_MIN_S || fri_interval > FRI_INTERVAL_MAX_S || svp_interval < 0.0
 	    || link->svp3_period < 1 || link->svp3_period > SVP_PERIOD_MAX || !(link->svp3_period & 1)
 	    || link->svp5_period < 1 || link->svp5_period > SVP_PERIOD_MAX || !(link->svp5_period & 1)
 	    || (link->svp5_recover
@@ -1376,7 +1378,7 @@ static int link_parameters_check(void)
 			"--max-atd-rep 0..10, --group-reps 1..10, --inactivation-threshold 1..99,\n"
 			"--akt-threshold 0 or less than the inactivation threshold, --svp5-period odd 1..15,\n"
 			"--svp5-timeout 5..1440 min, --svp5-recover 0 or 10..3600 s, --svp3-period odd 1..15,\n"
-			"--fri-interval 0.5..30 s, --turn-cycles 1..4, --cycle-time 8..255,\n"
+			"--fri-interval 0.5..30 s, --svp-interval 0 or more, --turn-cycles 1..4, --cycle-time 8..255,\n"
 			"--time-to-next 1..cycle-time - 1, --transaction-time 12..255 (MIS ranges; the lower\n"
 			"bounds: a cycle must hold the SVP6 burst and the longest frame, 32 blocks, and the\n"
 			"awake time of a battery-saving mobile that frame and its answer).\n");

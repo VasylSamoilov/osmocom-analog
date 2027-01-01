@@ -789,8 +789,10 @@ typedef struct mobitex_link_params {
 
 /* Where the sweep is between two SVP6 */
 enum mobitex_sweep_state {
-	MOBITEX_SWEEP_BETWEEN = 0,	/* other frames may be sent until the burst before the SVP6 */
-	MOBITEX_SWEEP_BURST,		/* the burst (SVP5, SVP3) and the SVP6 are being sent */
+	MOBITEX_SWEEP_BETWEEN = 0,	/* other frames may be sent until the next sweep */
+	MOBITEX_SWEEP_SVP6,		/* the SVP3, the SVP5 and the SVP6 are being sent */
+	MOBITEX_SWEEP_SVP1,		/* the SVP1 is next */
+	MOBITEX_SWEEP_SVP2,		/* the SVP2 is next, if one is due */
 };
 
 /* Top-level transceiver instance */
@@ -836,20 +838,18 @@ typedef struct mobitex {
 	uint8_t             tx_area_id;         /* 6-bit Area ID for TX frame headers */
 	uint32_t            tx_base_man;        /* the network's MAN: sender of DTESERV and text MPAKs (a mobile takes DTESERV only from MAN 1) */
 	uint8_t             tx_fbi;             /* FBI for TX SVP frames */
-	double              tx_svp_interval;    /* SVP interval in seconds (default 1.0) */
+	double              tx_svp_interval;    /* further SVP1s between the sweeps, every so many seconds, 0 = none */
 	int                 tx_svp_auto;        /* Auto-transmit SVP when idle */
-	int                 tx_svp_seq;         /* sweeps between the SVP6s while channel orders are on; every 4th is an SVP2 */
 	uint32_t            tx_svp5_man;        /* the MAN the SVP5 polls */
 	uint32_t            svp5_last_man;      /* the MAN polled last: the next SVP5 polls the next higher one */
-	/* The sweep: an SVP6 frame head every CYCLE_TIME on a fixed grid
-	 * (link_now), a burst (SVP5, SVP3) right before it, an FRI after it;
-	 * SVP1 + FRI between at --svp-interval */
-	double              sweep_next;         /* link_now of the next SVP6 head, 0 = not started */
+	/* The sweep: every CYCLE_TIME, on a fixed grid (link_now), the SVPs
+	 * in one group, an FRI after it */
+	double              sweep_next;         /* link_now of the start of the next sweep, 0 = not started */
 	enum mobitex_sweep_state sweep_state;
-	int                 sweep_count;        /* SVP6s sent (SVP3/SVP5 periods, SVP6NUM) */
-	int                 sweep_svp5, sweep_svp3; /* still to send in this burst */
-	double              sweep_svp1_next;    /* link_now of the next SVP1 */
-	double              link_tx_until;      /* no frame may end after this (the burst) */
+	int                 sweep_count;        /* number of the last sweep (SVP3/SVP5 periods, SVP6NUM) */
+	int                 sweep_svp5, sweep_svp3; /* still to send in this sweep */
+	double              sweep_svp1_next;    /* link_now of the next further SVP1 */
+	double              link_tx_until;      /* no frame may end after this (the sweep) */
 	time_t              time_checked;       /* wall clock second of the last look for a new hour, 0 = none yet */
 	int                 time_hour;          /* local hour of that look */
 	double              time_due;           /* link_now since when the hourly TIME is due, 0 = not due */
@@ -919,7 +919,7 @@ typedef struct mobitex {
 						 * the extended battery saving protocol (short ACKs, LOWPOWER 0xDF MPAKs,
 						 * gated SVP5/SVP6 lists); --revision-info, default 0 */
 	double              tx_fri_interval;    /* longest time between FRIs while downlink frames wait (s) */
-	int                 tx_fri_pending;     /* 1 = FRI should follow the SVP just sent */
+	int                 tx_fri_pending;     /* 1 = an FRI is due */
 	int                 tx_silence_pending; /* 1 = free-cycle window open, no SVP1 starts */
 	uint64_t            tx_roam_clock;      /* tx_clock at the last roam signal */
 	double              tx_silence_timer;   /* countdown of the free-cycle window (rand_slots × slot_length × 4ms) */

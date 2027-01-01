@@ -8,7 +8,9 @@
 #include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 #include <time.h>
+#include <sys/time.h>
 #include <errno.h>
 #include <osmocom/core/bit16gen.h>
 #include <osmocom/core/bit32gen.h>
@@ -38,12 +40,14 @@
 /* SVP1 and SVP3 byte 10, TIME_TO_NEXT, as base stations on air send it */
 #define MOBITEX_SVP1_TIME_TO_NEXT	9
 /* Timings of the sweep (s) */
-#define MOBITEX_SWEEP_FIRST_S		1.0	/* from the start to the first SVP6 */
-#define MOBITEX_SWEEP_MARGIN_S		0.01	/* free time before the burst */
-#define MOBITEX_SWEEP_LATE_S		0.05	/* an SVP6 later than this is logged */
-/* Blocks of an SVP5 (one MAN), and of an SVP3 without its channel list */
+#define MOBITEX_SWEEP_FIRST_S		1.0	/* from the start to the first sweep, at least */
+#define MOBITEX_SWEEP_MARGIN_S		0.01	/* free time before a sweep */
+#define MOBITEX_SWEEP_LATE_S		0.05	/* a sweep later than this is logged */
+#define MOBITEX_US_PER_S		1000000.0
+/* From FRI to FRI while nothing else is to be sent, as base stations on air send it (s) */
+#define MOBITEX_FRI_IDLE_S		0.4
+/* Blocks of an SVP5 (one MAN) */
 #define MOBITEX_SVP5_BLOCKS		2
-#define MOBITEX_SVP3_BLOCKS_PLAIN	1
 /* The roam signal: at most this long between two (s), MIS 1551-CNH160 014 Typical Network
  * Parameter Values; a terminal's channel scan lasts SCAN_TIME × 100 ms less 100 ms and may want two
  * of them in it: three periods fit into the scan, so a frame in progress that delays one still
@@ -54,7 +58,7 @@
 #define MOBITEX_SCAN_ROAM_PERIODS	3.0
 /* Some terminals start slot 0 of the free cycle this long after the FRI head (s) */
 #define MOBITEX_FREE_CYCLE_LEAD_S	0.038
-/* With channel orders on, every 4th sweep between the SVP6 is an SVP2 */
+/* With channel orders on, an SVP2 goes into every 4th sweep */
 #define MOBITEX_SVP2_EVERY	4
 /* Mobile mode: the wait after an access request before it is repeated, at least this, plus up to
  * the spread */
@@ -220,7 +224,6 @@ int mobitex_create(const char *kanal, double rx_frequency, double tx_frequency,
 	mobitex->tx_svp_interval = svp_interval;
 	mobitex->tx_fbi = fbi;
 	mobitex->tx_svp_auto = (tx ? 1 : 0);
-	mobitex->tx_svp_seq = 0;
 	mobitex_set_sweep_params(mobitex, txpow, rssi_proc, rssi_period, scan_time, bad_base, good_base, better_base,
 				 upfreq, dofreq, cycle_time, time_to_next, transaction_time, eval_current, eval_others,
 				 deep_sleep_inhibit);
@@ -1903,7 +1906,8 @@ void mobitex_tx_roam_signal(mobitex_t *mobitex)
 	if (dwell > 0.0 && dwell / MOBITEX_SCAN_ROAM_PERIODS < interval)
 		interval = dwell / MOBITEX_SCAN_ROAM_PERIODS;
 	interval -= mobitex_frame_seconds(mobitex, 0);
-	if ((double)(mobitex->tx_clock - mobitex->tx_roam_clock) < interval * (double)mobitex->samplerate)
+	if ((double)(mobitex->tx_clock - mobitex->tx_roam_clock) < interval * (double)mobitex->samplerate
+	 || !link_fits(mobitex, mobitex_frame_seconds(mobitex, 0)))
 		return;
 	mobitex->tx_roam_clock = mobitex->tx_clock;
 	mobitex_tx_send(mobitex, MOBITEX_CFLAGS_HEADER_ONLY, NULL, 0);
@@ -1971,15 +1975,6 @@ static int mobitex_svp3_channel_list(const mobitex_t *mobitex, uint8_t *list)
 		osmo_store16be(mobitex_svp3_list[i].down, entry + sizeof(uint16_t));
 	}
 	return mobitex_svp3_list_blocks(entries);
-}
-
-/* The blocks of the SVP3 frame: the first block, and the channel list when this base has channel
- * numbers set. */
-static int mobitex_svp3_frame_blocks(const mobitex_t *mobitex)
-{
-	if (!mobitex->tx_dofreq && !mobitex->tx_upfreq)
-		return MOBITEX_SVP3_BLOCKS_PLAIN;
-	return MOBITEX_SVP3_BLOCKS_PLAIN + mobitex_svp3_list_blocks(1 + mobitex_svp3_list_n);
 }
 
 /* SVP5: the poll of one MAN, tx_svp5_man, which is in the block after the first. Returns the
@@ -2227,31 +2222,31 @@ static void mobitex_tx_grouplist(mobitex_t *mobitex, uint32_t mobile_man)
 
 /* ---- Transmitter: scheduling ---- */
 
-/* Whether the burst before the next SVP6 is a slot for polling the mobiles the network made
- * inactive (every --svp5-period-th) */
+/* Whether the next sweep is a slot for polling the mobiles the network made inactive (every
+ * --svp5-period-th) */
 static int mobitex_svp5_slot(const mobitex_t *mobitex)
 {
 	return (mobitex->sweep_count + 1) % mobitex->link.svp5_period == 0;
 }
 
-/* Plan the burst before the next SVP6: whether an SVP5 and an SVP3 go into it, and from when no
- * other frame may start, so that none runs into it (link_tx_until). Returns 1 when the burst
- * starts now. */
-static int mobitex_sweep_plan(mobitex_t *mobitex, double now)
+/* Set the grid of the sweeps: they start at the multiples of CYCLE_TIME since the epoch, by the
+ * PC's clock, and are numbered from there. After a restart they come at the same moments with the
+ * same numbers, and a sleeping mobile wakes for them as before. */
+static void mobitex_sweep_start(mobitex_t *mobitex, double now)
 {
-	double burst;
-	int svp3_blocks = mobitex_svp3_frame_blocks(mobitex);
+	double cycle = mobitex->tx_cycle_time * MOBITEX_SVP6_TIME_UNIT_S, utc, number;
+	struct timeval tv;
 
-	mobitex->sweep_svp5 = link_svp5_target(mobitex, mobitex_svp5_slot(mobitex)) != 0;
-	mobitex->sweep_svp3 = ((mobitex->sweep_count + 1) % mobitex->link.svp3_period == 0);
-	burst = (mobitex->sweep_svp5 ? mobitex_frame_seconds(mobitex, MOBITEX_SVP5_BLOCKS) : 0.0)
-	      + (mobitex->sweep_svp3 ? mobitex_frame_seconds(mobitex, svp3_blocks) : 0.0);
-	mobitex->link_tx_until = mobitex->sweep_next - burst - MOBITEX_SWEEP_MARGIN_S;
-	return now >= mobitex->link_tx_until;
+	gettimeofday(&tv, NULL);
+	utc = (double)tv.tv_sec + (double)tv.tv_usec / MOBITEX_US_PER_S;
+	number = ceil((utc + MOBITEX_SWEEP_FIRST_S) / cycle);
+	mobitex->sweep_next = now + number * cycle - utc;
+	mobitex->sweep_count = (int)number - 1;
+	mobitex->sweep_svp1_next = now;
 }
 
-/* Send the SVP6 with the battery saving mobiles that have traffic waiting, and set the time of
- * the next one; an FRI follows. */
+/* Send the SVP6 with the battery saving mobiles that have traffic waiting, and set the start of
+ * the next sweep. */
 static void mobitex_tx_svp6(mobitex_t *mobitex, double now)
 {
 	double cycle = mobitex->tx_cycle_time * MOBITEX_SVP6_TIME_UNIT_S;
@@ -2266,36 +2261,59 @@ static void mobitex_tx_svp6(mobitex_t *mobitex, double now)
 		LOGP_CHAN(DDSP, LOGL_INFO, "SVP6 lists %d mobile(s) with traffic waiting, first MAN=%06X%s.\n",
 			  mobitex->tx_svp6_n, mobitex->tx_svp6_list[0], mobitex->tx_svp6_g7 ? " (G7)" : "");
 	link_svp6_sent(mobitex, mobitex->tx_svp6_list, mobitex->tx_svp6_n);
-	if (now - mobitex->sweep_next > MOBITEX_SWEEP_LATE_S)
-		LOGP_CHAN(DDSP, LOGL_NOTICE, "SVP6 %.0f ms late.\n", (now - mobitex->sweep_next) * MOBITEX_MS_PER_S);
-	mobitex->sweep_count++;
-	mobitex->sweep_next += cycle;
-	while (mobitex->sweep_next <= now)
+	do {
+		mobitex->sweep_count++;
 		mobitex->sweep_next += cycle;
-	mobitex->sweep_state = MOBITEX_SWEEP_BETWEEN;
-	mobitex->link_tx_until = 0.0;
-	mobitex->tx_fri_pending = 1;
+	} while (mobitex->sweep_next <= now);
 }
 
-/* The sweep for battery saving mobiles (MASC 7.2): an SVP6 every CYCLE_TIME on a fixed grid of
- * the TX clock, never early, because a sleeping mobile wakes for it. Right before it, while the
- * sleeping mobiles are awake, a burst: an SVP5 polling a mobile the network has made inactive
- * (every --svp5-period-th SVP6) and an SVP3 with their link parameters (every
- * --svp3-period-th). Returns 1 if it sent a frame. */
+/* The sweep: every CYCLE_TIME, on a fixed grid of the TX clock, a group of SVPs without other
+ * frames between them: an SVP3 with the link parameters of the battery saving mobiles (every
+ * --svp3-period-th sweep), an SVP5 polling a mobile the network has made inactive (every
+ * --svp5-period-th), the SVP6, an SVP1 with the link parameters of the mobiles in normal mode and,
+ * with channel orders on, an SVP2 (every MOBITEX_SVP2_EVERY-th). An FRI follows.
+ *
+ * A battery saving mobile may time its sleep by the first SVP it hears after 2 s without one, so
+ * the group starts on the grid, never early, and no SVP is sent between two groups. Returns 1 if
+ * it sent a frame. */
 static int mobitex_tx_sweep(mobitex_t *mobitex)
 {
 	double now = mobitex->link_now;
 
-	if (!mobitex->sweep_next) {
-		mobitex->sweep_next = now + MOBITEX_SWEEP_FIRST_S;
-		mobitex->sweep_svp1_next = now;
-	}
+	if (!mobitex->sweep_next)
+		mobitex_sweep_start(mobitex, now);
 	if (mobitex->sweep_state == MOBITEX_SWEEP_BETWEEN) {
-		if (!mobitex_sweep_plan(mobitex, now))
+		mobitex->link_tx_until = mobitex->sweep_next - MOBITEX_SWEEP_MARGIN_S;
+		if (now < mobitex->sweep_next)
 			return 0;
-		mobitex->sweep_state = MOBITEX_SWEEP_BURST;
+		if (now - mobitex->sweep_next > MOBITEX_SWEEP_LATE_S)
+			LOGP_CHAN(DDSP, LOGL_NOTICE, "Sweep %.0f ms late.\n",
+				  (now - mobitex->sweep_next) * MOBITEX_MS_PER_S);
+		mobitex->sweep_svp3 = ((mobitex->sweep_count + 1) % mobitex->link.svp3_period == 0);
+		mobitex->sweep_svp5 = link_svp5_target(mobitex, mobitex_svp5_slot(mobitex)) != 0;
+		mobitex->sweep_state = MOBITEX_SWEEP_SVP6;
 	}
 	mobitex->link_tx_until = now;
+	if (mobitex->sweep_state == MOBITEX_SWEEP_SVP1) {
+		mobitex_tx_svp(mobitex, MOBITEX_SVP1);
+		mobitex->sweep_svp1_next = now + mobitex->tx_svp_interval;
+		mobitex->sweep_state = MOBITEX_SWEEP_SVP2;
+		return 1;
+	}
+	if (mobitex->sweep_state == MOBITEX_SWEEP_SVP2) {
+		mobitex->sweep_state = MOBITEX_SWEEP_BETWEEN;
+		mobitex->link_tx_until = mobitex->sweep_next - MOBITEX_SWEEP_MARGIN_S;
+		mobitex->tx_fri_pending = 1;
+		if (!mobitex_svp2_orders || mobitex->sweep_count % MOBITEX_SVP2_EVERY)
+			return 0;
+		mobitex_tx_svp(mobitex, MOBITEX_SVP2);
+		return 1;
+	}
+	if (mobitex->sweep_svp3) {
+		mobitex->sweep_svp3 = 0;
+		mobitex_tx_svp(mobitex, MOBITEX_SVP3);
+		return 1;
+	}
 	if (mobitex->sweep_svp5) {
 		mobitex->sweep_svp5 = 0;
 		mobitex->tx_svp5_man = link_svp5_target(mobitex, mobitex_svp5_slot(mobitex));
@@ -2306,14 +2324,8 @@ static int mobitex_tx_sweep(mobitex_t *mobitex)
 			return 1;
 		}
 	}
-	if (mobitex->sweep_svp3) {
-		mobitex->sweep_svp3 = 0;
-		mobitex_tx_svp(mobitex, MOBITEX_SVP3);
-		return 1;
-	}
-	if (now < mobitex->sweep_next)
-		return 0;
 	mobitex_tx_svp6(mobitex, now);
+	mobitex->sweep_state = MOBITEX_SWEEP_SVP1;
 	return 1;
 }
 
@@ -2364,19 +2376,20 @@ static int mobitex_tx_free_cycle(mobitex_t *mobitex, double elapsed)
 	return 1;
 }
 
-/* Between the SVP6: an SVP1 every --svp-interval for the mobiles in normal mode, when it ends
- * before the sweep's burst; an FRI follows. */
-static void mobitex_tx_svp1_due(mobitex_t *mobitex)
+/* Between two sweeps: with --svp-interval, a further SVP1 that often, when it ends before the next
+ * sweep; an FRI follows. Else an FRI alone, one free cycle after the other. */
+static void mobitex_tx_between_sweeps(mobitex_t *mobitex)
 {
-	enum mobitex_sweep_type type = MOBITEX_SVP1;
-
-	if (mobitex->link_now < mobitex->sweep_svp1_next || !link_fits(mobitex, mobitex_frame_seconds(mobitex, 1)))
+	if (mobitex->tx_svp_interval > 0.0 && mobitex->link_now >= mobitex->sweep_svp1_next) {
+		if (!link_fits(mobitex, mobitex_frame_seconds(mobitex, 1)))
+			return;
+		mobitex_tx_svp(mobitex, MOBITEX_SVP1);
+		mobitex->sweep_svp1_next = mobitex->link_now + mobitex->tx_svp_interval;
+		mobitex->tx_fri_pending = 1;
 		return;
-	if (mobitex_svp2_orders && ++mobitex->tx_svp_seq % MOBITEX_SVP2_EVERY == 0)
-		type = MOBITEX_SVP2;
-	mobitex_tx_svp(mobitex, type);
-	mobitex->sweep_svp1_next = mobitex->link_now + mobitex->tx_svp_interval;
-	mobitex->tx_fri_pending = 1;
+	}
+	if (mobitex->link_now - mobitex->link_last_fri >= MOBITEX_FRI_IDLE_S)
+		mobitex->tx_fri_pending = 1;
 }
 
 /* ---- Transmitter: mobile mode ---- */
@@ -2467,7 +2480,7 @@ void mobitex_tx_idle_tick(mobitex_t *mobitex)
 	}
 
 	/* The link layer's timers first, and the hourly network time into the queue. Then the sweep,
-	 * whose burst and SVP6 keep their time; then the link layer's frames (answers, grants, repairs,
+	 * whose SVPs keep their time; then the link layer's frames (answers, grants, repairs,
 	 * MRMs), each only when the answer it asks for meets no other uplink transmission. With an FRI
 	 * due, the link layer starts nothing that keeps the uplink busy. */
 	link_timers(mobitex, elapsed);
@@ -2485,7 +2498,7 @@ void mobitex_tx_idle_tick(mobitex_t *mobitex)
 	}
 	if (mobitex->tx_silence_pending && mobitex_tx_free_cycle(mobitex, elapsed))
 		return;
-	mobitex_tx_svp1_due(mobitex);
+	mobitex_tx_between_sweeps(mobitex);
 }
 
 /* ---- Transmitter: MRM frames ---- */

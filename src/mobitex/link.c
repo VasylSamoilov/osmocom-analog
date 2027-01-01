@@ -423,7 +423,7 @@ static void link_mpak_undeliverable(mobitex_t *mobitex, mobitex_mobile_t *mo, mo
  * AKT, a BKD, an SVP6 that lists it or an SVP5 that polls it, and when it queues a packet of its
  * own; an ACK it receives does not start it.
  *
- * The first SVP6 head at or after the time (s, on the grid of the sweep). */
+ * The start of the first sweep, with its SVP6, at or after the time (s). */
 static double link_svp6_at(const mobitex_t *mobitex, double at)
 {
 	double cycle = mobitex->tx_cycle_time * MOBITEX_SVP6_TIME_UNIT_S, head = mobitex->sweep_next;
@@ -507,7 +507,7 @@ void link_svp5_sent(mobitex_t *mobitex, uint32_t man, double frame_s)
 	mo->recover_at = mobitex->link_now;
 }
 
-/* Does a frame of frame_s seconds, started now, end before the sweep's burst? Nothing may overlap
+/* Does a frame of frame_s seconds, started now, end before the next sweep? Nothing may overlap
  * the sweeps a battery saving mobile wakes for. */
 int link_fits(const mobitex_t *mobitex, double frame_s)
 {
