@@ -21,6 +21,7 @@ libosmoconsole_a_SOURCES = \
 	model.c \
 	overview.c \
 	path.c \
+	pager.c \
 	program.c \
 	radios.c \
 	show.c \

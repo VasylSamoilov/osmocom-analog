@@ -81,6 +81,9 @@ typedef struct app {
 	char		row[NAME_MAX_BYTES];		/* the row of it that is chosen, see row_t */
 	int		row_at;
 	int		page_rows;			/* of the list that has the keys, for PgUp and PgDn */
+	int		all_values;			/* of a program that has a page of its own kind: show the components */
+	char		pager_row[2][24];		/* the chosen rows of the pager page: in the queue, below it */
+	int		pager_at[2];
 	input_t		filter;
 	dialog_t	dialog;
 	start_t		start;
@@ -123,6 +126,16 @@ void program_wants(const app_t *app, wants_t *wants);
 /* Ask for the descriptions of components that came after the list was read */
 void program_describe(link_t *link);
 void program_second(app_t *app);
+
+/* pager.c */
+/* 1 if the page of a pager program is shown, 0: that of its components */
+int pager_shown(const app_t *app);
+/* 1 if it is a pager program */
+int pager_is(const link_t *link);
+void pager_draw(app_t *app, int row, int rows);
+void pager_key(app_t *app, enum key key, const char *text);
+void pager_wants(const link_t *link, wants_t *wants, double every);
+void pager_second(app_t *app);
 
 /* dialog.c, dialog_draw.c, form.c */
 void dialog_close(app_t *app);

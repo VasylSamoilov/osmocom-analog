@@ -44,7 +44,9 @@ void app_open(app_t *app, const char *name)
 		return;
 	if (strcmp(app->program, name)) {
 		app->path[0] = app->row[0] = '\0';
-		app->path_at = app->row_at = 0;
+		app->path_at = app->row_at = app->all_values = 0;
+		memset(app->pager_row, 0, sizeof(app->pager_row));
+		memset(app->pager_at, 0, sizeof(app->pager_at));
 		input_set(&app->filter, "");
 	}
 	snprintf(app->program, sizeof(app->program), "%s", name);
@@ -160,7 +162,9 @@ void app_draw(app_t *app)
 	}
 	draw_header(app);
 	draw_tabs(app);
-	if (app->page == PAGE_PROGRAM)
+	if (pager_shown(app))
+		pager_draw(app, 2, screen->rows - FRAME_ROWS);
+	else if (app->page == PAGE_PROGRAM)
 		program_draw(app, 2, screen->rows - FRAME_ROWS);
 	else
 		overview_draw(app, 2, screen->rows - FRAME_ROWS);
@@ -180,6 +184,7 @@ static unsigned long wanted_for(const app_t *app, const link_t *link)
 
 	if (app->page == PAGE_PROGRAM) {
 		hash = hash * HASH_FACTOR + !strcmp(link->name, app->program);
+		hash = hash * HASH_FACTOR + (unsigned long)pager_shown(app);
 		for (p = app->path; *p; p++)
 			hash = hash * HASH_FACTOR + (unsigned char)*p;
 	}
@@ -311,7 +316,9 @@ void app_key(app_t *app, enum key key, const char *text)
 	app->status[0] = '\0';
 	if (common_key(app, key, text))
 		return;
-	if (app->page == PAGE_PROGRAM)
+	if (pager_shown(app) && !(key == KEY_CHAR && (text[0] == 'v' || text[0] == 'S')))
+		pager_key(app, key, text);
+	else if (app->page == PAGE_PROGRAM)
 		program_key(app, key, text);
 	else
 		overview_key(app, key, text);

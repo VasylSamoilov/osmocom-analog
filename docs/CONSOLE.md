@@ -24,6 +24,12 @@ number of settings that were changed and not saved. Below are the last events of
 that starts comes in by itself, one that ends is taken off. One that has not answered for 5 seconds
 is marked.
 
+**The page of a pager program** has the messages: above the queue, with the number, address, text, state,
+transmissions and the moment each one is to be sent, below what was sent and received, newest first. `m`
+opens the form of a new message with everything that the system takes, `c` takes the selected message out
+of the queue, Enter shows all of a message. A program that only receives has the lower list alone. `v`
+changes to the page of its components and back.
+
 **The page of a program** has its components at the left (above, in a terminal with less than 100
 columns) and what the selected one has at the right: settings, status, actions, streams and events
 as `osmo-ctl <program> list` tells them, with their values, and the last events of the component. Below
@@ -59,6 +65,8 @@ started, or with `kill` and the process number of the overview.
 | Tab | the other panel; the one with the double line has the keys |
 | Enter | open the program or the component; edit the setting; run the action; show the whole value |
 | `n`, `X` | start a program; stop the selected one |
+| `m`, `c` | of a pager program: a new message; take the selected one out of the queue |
+| `v` | of a pager program: its messages, or all its components |
 | `/` | show only the components, settings and so on with a text in their name |
 | `:` | a request in the words of `osmo-ctl`: `get`, `set`, `do`, `list`, `history`, `hello`, as `do pocsag.page to=1234567 text="Call the office"` |
 | `S` | save the changed settings in the configuration file (`config.save`) |

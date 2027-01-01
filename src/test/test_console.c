@@ -626,6 +626,38 @@ static void test_keeper(void)
 	check(!rmdir(dir), "nothing else is left");
 }
 
+/*
+ * The page of messages
+ */
+
+/* 1 if a program with these components has it */
+static int has_messages(const char *components)
+{
+	link_t link = { 0 };
+	doc_t doc = { 0 };
+	int rc;
+
+	if (doc_read(&doc, strdup(components)) < 0)
+		return -1;
+	model_take_list(&link.model, doc.nodes, 1);
+	rc = pager_is(&link);
+	model_free(&link.model);
+	doc_free(&doc);
+	return rc;
+}
+
+#define SENDER		"{\"path\":\"net\",\"actions\":[{\"name\":\"page\"}]},{\"path\":\"net/queue\"}"
+#define RECEIVER	"{\"path\":\"net\",\"actions\":[{\"name\":\"page\"}],\"events\":[{\"name\":\"received\"}]}"
+
+static void test_pager(void)
+{
+	check(has_messages("{\"components\":[" SENDER "]}") == 1, "a program that sends messages");
+	check(has_messages("{\"components\":[" SENDER ",{\"path\":\"sdr/rx\"}]}") == 0, "its radio only receives");
+	check(has_messages("{\"components\":[" SENDER ",{\"path\":\"sdr/rx\"},{\"path\":\"sdr/tx\"}]}") == 1, "its radio has both");
+	check(has_messages("{\"components\":[" RECEIVER ",{\"path\":\"sdr/rx\"}]}") == 1, "one that receives them");
+	check(has_messages("{\"components\":[{\"path\":\"net\",\"actions\":[{\"name\":\"page\"}]}]}") == 0, "an action of this name without a queue");
+}
+
 int main(void)
 {
 	setlocale(LC_CTYPE, "C.UTF-8");
@@ -648,6 +680,7 @@ int main(void)
 	test_radios();
 	test_radio_file();
 	test_keeper();
+	test_pager();
 	printf("%s\n", fails ? "FAILED" : "all passed");
 	return fails ? 1 : 0;
 }
