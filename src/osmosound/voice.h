@@ -12,6 +12,8 @@
 
 #define VOICE_MAX	0.300	/* a longer buffer is cut to the target (s) */
 #define VOICE_SETTLE	1.0	/* the length of the buffer that is held is its mean of this time (s) */
+#define VOICE_PAUSE	0.020	/* the output has stood still when it took so much less than the time that has passed (s) */
+#define VOICE_PART	0.020	/* so much can come at once, the buffer may be longer by it (s) */
 #define VOICE_CHANNELS	2	/* inside; a sound with one channel goes to both */
 
 typedef struct voice {
@@ -26,7 +28,8 @@ typedef struct voice {
 	int		size, at, fill;		/* samples of the ring, the oldest one, how many */
 	int		target, max;		/* samples */
 	int		flowing;		/* the target was reached, the buffer has not run empty since */
-	double		since, sum;		/* the first second of the flow: its begin (s), the lengths of the buffer added up */
+	double		mixed;			/* time of the last samples taken (s) */
+	double		since, sum;		/* the second in which the mean is taken: its begin (s), the lengths of the buffer added up */
 	int		counted;		/* of them; -1: the mean is taken, the clock is followed */
 	double		gain;			/* of the last sample taken */
 	double		peak;			/* of the samples taken since it was read */

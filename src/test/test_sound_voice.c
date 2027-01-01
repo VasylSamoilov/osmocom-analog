@@ -55,6 +55,18 @@ static double tone_of(const sample_t *x, int n, double rate, double *rest, doubl
 
 #define STEP	240		/* samples that the output takes at once, 5 ms */
 
+/* During this time of run() the output takes nothing, or the source gives nothing and then all at once (s) */
+typedef struct rest {
+	double	from, to;
+} rest_t;
+
+static rest_t output_rests, source_rests;
+
+static int rests(const rest_t *rest, double now)
+{
+	return now >= rest->from && now < rest->to;
+}
+
 /* Play tones of 1 kHz for so many seconds; the source runs off by ppm. Returns the last second in out (48000 samples each). */
 static void run(voice_t *voice, int voices, int rate, int channels, double ppm, double seconds, double gain, sample_t *left, sample_t *right)
 {
@@ -69,7 +81,7 @@ static void run(voice_t *voice, int voices, int rate, int channels, double ppm, 
 		time_given[v] = 0.0025;
 	memset(phase, 0, sizeof(phase));
 	for (k = 0; k < parts; k++) {
-		for (v = 0; v < voices; v++) {
+		for (v = 0; v < voices && !rests(&source_rests, k * 0.005); v++) {
 			/* parts of 20 ms of the source's clock */
 			while (time_given[v] <= k * 0.005) {
 				for (i = 0; i < n; i++) {
@@ -86,7 +98,7 @@ static void run(voice_t *voice, int voices, int rate, int channels, double ppm, 
 		memset(block, 0, sizeof(block));
 		out[0] = block[0];
 		out[1] = block[1];
-		for (v = 0; v < voices; v++)
+		for (v = 0; v < voices && !rests(&output_rests, k * 0.005); v++)
 			voice_mix(&voice[v], out, STEP, gain, k * 0.005);
 		if (k >= parts - 200) {
 			memcpy(left + (k - parts + 200) * STEP, block[0], sizeof(block[0]));
@@ -95,8 +107,29 @@ static void run(voice_t *voice, int voices, int rate, int channels, double ppm, 
 	}
 }
 
+/* 3 s after such a rest the pitch is right and the buffer has its length again */
+static void check_rest(const char *what, rest_t *rest, double from, double length)
+{
+	static sample_t left[48000], right[48000];
+	double level, freq;
+	char text[100];
+	voice_t voice;
+
+	rest->from = from;
+	rest->to = from + length;
+	voice_open(&voice, 8000, 1, 48000, 0.060);
+	run(&voice, 1, 8000, 1, 0.0, from + length + 3.0, 1.0, left, right);
+	tone_of(left + 24000, 24000, 48000.0, &level, &freq);
+	snprintf(text, sizeof(text), "%s for %g ms at %g s: frequency (Hz)", what, length * 1000.0, from);
+	check(fabs(freq - 1000.0) < 0.1 && level < -60.0, text, freq);
+	check(abs(voice.fill - voice.target) < 1440, "  length of the buffer (samples)", voice.fill);
+	voice_close(&voice);
+	memset(rest, 0, sizeof(*rest));
+}
+
 int main(void)
 {
+	static const double lengths[] = { 0.1, 0.2, 0.25, 0.5 };
 	static const int rates[] = { 8000, 32000, 44100, 48000 };
 	static const double drifts[] = { -300.0, 300.0 };
 	static sample_t left[48000], right[48000];
@@ -132,6 +165,12 @@ int main(void)
 	tone_of(left + 24000, 24000, 48000.0, &rest, &freq);
 	check(fabs(freq - 1000.0) < 0.1, "the pitch is right a minute after the start (Hz)", freq);
 	voice_close(&voice[0]);
+	for (i = 0; i < 4; i++) {
+		check_rest("the output rests", &output_rests, 0.5, lengths[i]);
+		check_rest("the output rests", &output_rests, 20.0, lengths[i]);
+		check_rest("the source is late", &source_rests, 0.5, lengths[i]);
+		check_rest("the source is late", &source_rests, 20.0, lengths[i]);
+	}
 	voice_open(&voice[0], 8000, 1, 48000, 0.060);
 	voice_open(&voice[1], 8000, 1, 48000, 0.060);
 	run(voice, 2, 8000, 1, 0.0, 5.0, 0.5, left, right);

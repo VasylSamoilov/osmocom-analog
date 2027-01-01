@@ -86,6 +86,29 @@ void voice_close(voice_t *voice)
 	memset(voice, 0, sizeof(*voice));
 }
 
+/* Take the mean length of the buffer anew; meanwhile the clock is followed as measured before */
+static void settle(voice_t *voice, double now)
+{
+	voice->since = now;
+	voice->sum = 0.0;
+	voice->counted = 0;
+}
+
+/* Leave the oldest samples out until only so many are left */
+static void cut_to(voice_t *voice, int length)
+{
+	const int surplus = voice->fill - length;
+
+	if (surplus <= 0)
+		return;
+	voice->cut += (unsigned long)surplus;
+	voice->at = (voice->at + surplus) % voice->size;
+	voice->fill = length;
+	/* the sound fades in again */
+	voice->gain = 0.0;
+	settle(voice, voice->mixed);
+}
+
 static void put_ring(voice_t *voice, int count)
 {
 	int i, c, to;
@@ -96,11 +119,8 @@ static void put_ring(voice_t *voice, int count)
 			voice->ring[c][to] = voice->paced[c][i];
 		voice->fill++;
 	}
-	if (voice->fill > voice->max) {
-		voice->cut += (unsigned long)(voice->fill - voice->target);
-		voice->at = (voice->at + voice->fill - voice->target) % voice->size;
-		voice->fill = voice->target;
-	}
+	if (voice->fill > voice->max)
+		cut_to(voice, voice->target);
 }
 
 static void give_part(voice_t *voice, const float *frames, int count)
@@ -148,19 +168,23 @@ static void follow_clock(voice_t *voice, double now)
 
 void voice_mix(voice_t *voice, sample_t *const *out, int count, double gain, double now)
 {
-	const double step = (count > 0) ? (gain - voice->gain) / count : 0.0;
+	const double pause = now - voice->mixed;
+	double step;
 	sample_t value;
 	int i, c, n;
 
+	voice->mixed = now;
 	/* the target is what stays in the buffer */
 	if (!voice->flowing && voice->fill < voice->target + count)
 		return;
-	if (!voice->flowing) {
+	/* the output has stood still, or the source gives at once what was late: that would stay as a delay */
+	if (!voice->flowing || pause - (double)count / voice->out_rate > VOICE_PAUSE) {
+		if (voice->fill - count > voice->target + (int)(VOICE_PART * voice->out_rate))
+			cut_to(voice, voice->target + count);
 		voice->flowing = 1;
-		voice->since = now;
-		voice->sum = 0.0;
-		voice->counted = 0;
+		settle(voice, now);
 	}
+	step = (count > 0) ? (gain - voice->gain) / count : 0.0;
 	n = (voice->fill < count) ? voice->fill : count;
 	for (i = 0; i < n; i++) {
 		voice->gain += step;
