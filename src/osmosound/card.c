@@ -322,7 +322,7 @@ static int write_frames(worker_t *w, sample_t *const *samples, long count)
 	convert(w, samples, count);
 	rc = snd_pcm_writei(w->pcm, w->raw, (snd_pcm_uframes_t)count);
 	if (rc < 0)
-		return recover(w, (int)rc);
+		return (rc == -EAGAIN) ? 0 : recover(w, (int)rc);
 	check_pace(w, rc);
 	return 0;
 }
