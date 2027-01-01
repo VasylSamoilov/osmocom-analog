@@ -18,6 +18,7 @@ ALP_SERVICE = os.environ.get('BRAMBLE_ALP_SERVICE', 'A101101').encode()
 ADDRESS_TYPES = int(os.environ.get('BRAMBLE_ADDRESS_TYPES', '0x1C1E'), 0)
 IPPP_SERVICE = os.environ.get('BRAMBLE_IPPP_SERVICE', 'I101101').encode()
 WEB = os.environ.get('BRAMBLE_WEB', '1') != "0"
+GOWEB_HOME = os.environ.get('BRAMBLE_GOWEB_HOME', '')   # the start page of Go.Web; none: a page of our own
 STORED = os.environ.get('BRAMBLE_STORED', '1') != '0'
 DOMAIN = os.environ.get('BRAMBLE_DOMAIN', 'bramble.local')
 FIND = os.environ.get('BRAMBLE_FIND', 'find')           # <this>@<domain> answers with address book entries
@@ -65,6 +66,7 @@ PARTS_KEEP_S = 300                                      # s a datagram may take 
 WEB_IDLE_S = 300                                        # s a browser connection is kept without a datagram
 SENT_KEEP = 100                                        # messages per handheld kept for "More" and replies
 CT_DATA = 0x02          # MPAK class 0 (PSUBCOM), type 2 (DATA)
+CT_HPDATA = 0x04        # MPAK class 0, type 4 (HPDATA)
 DATAGRAM_ID_MAX = 127   # MDP datagram ids run 1..127
 TXID_MASK = 0x7FFFFFFF
 REF_MAX = 0x7FFFFFFF

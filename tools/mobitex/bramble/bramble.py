@@ -36,6 +36,8 @@ Settings (environment):
   BRAMBLE_IPPP_SERVICE  service id of the web gateway for the handheld's browser (default I101101)
   BRAMBLE_WEB      1: the browser's requests are fetched from the web (pages turned into WML);
                    0: answered "off" (default 1)
+  BRAMBLE_GOWEB_HOME  URL of the start page of the Go.Web browser (default: a page of Bramble's own
+                   with a field for a web address)
   BRAMBLE_ALP_SERVICE  service id of the address lookup (default A101101); the directory is
                    spool/addressbook.txt, one line a person: name;email;phone;fax;pager;pin;company
   BRAMBLE_STORED   1: send the mail compressed as a handheld does (padded to 8 bytes), 0: uncoded
@@ -75,7 +77,8 @@ Modules: settings.py (the environment), handheld.py (what Bramble keeps per hand
 (datagrams to the handheld), mailin.py and mailout.py (mail from and to it), service_book.py (its
 service records), services.py (registration, browser, PIN messages, lookup), contacts.py
 (contacts as vCards, the search in the address book), rimproto.py and
-rimlz.py (the formats), ippp.py and wml.py (the browser's protocol and pages).
+rimlz.py (the formats), ippp.py and wml.py (the browser's protocol and pages), goweb.py (the same for
+the Go.Web browser).
 """
 
 import os
@@ -86,14 +89,16 @@ import sys
 import time
 import traceback
 
+import goweb
 import rimproto as rp
-from delivery import Delivery
+from delivery import RETURNED_DELIVERED, RETURNED_STATE, Delivery
 from handheld import Handheld
 from mailin import MailIn
 from mailout import MailOut
 from service_book import NOTICE_PATH, RECORD_PATH, ServiceBook
 from services import Services
-from settings import BASE_HOST, BASE_PORT, CT_DATA, KEYS, LISTEN, MAN, REG_MAN, REG_PORT, SPOOL, log
+from settings import (BASE_HOST, BASE_PORT, CT_DATA, CT_HPDATA, KEYS, LISTEN, MAN, REG_MAN, REG_PORT,
+                      SPOOL, log)
 
 DATAGRAM_MAX = 4096
 SELECT_TIMEOUT_S = 1.0
@@ -122,6 +127,7 @@ class Bramble(Delivery, MailIn, MailOut, ServiceBook, Services):
         self.hh = {}
         self.done = queue.Queue()   # (handheld, connection, answer) from the web fetches
         self.hooked = queue.Queue()  # (handheld, ref, delivered, failed) from the hooks
+        self.goweb = goweb.Gateway(self.send_mpak)
         self.strangers = set()      # addresses whose datagrams were dropped, for logging each once
         for d in ('inbox', 'outbox', 'delivered', 'state'):
             os.makedirs(os.path.join(SPOOL, d), exist_ok=True)
@@ -165,6 +171,9 @@ class Bramble(Delivery, MailIn, MailOut, ServiceBook, Services):
         self.pump(h)
 
     def uplink(self, man, dest, ct, pl):
+        if ct == CT_HPDATA:
+            self.goweb.uplink(man, dest, pl[3:])
+            return
         if ct != CT_DATA:
             log('MAN %06X: MPAK class/type 0x%02X, not DATA, ignored' % (man, ct))
             return
@@ -277,7 +286,11 @@ class Bramble(Delivery, MailIn, MailOut, ServiceBook, Services):
             elif kind == FROM_BASE_MPAK:
                 self.uplink(man, int.from_bytes(data[4:7], 'big'), data[7], data[8:])
             elif kind & TYPE_MASK == FROM_BASE_RETURNED:
-                self.returned(kind, man, data[7], data[8:])
+                if data[7] == CT_HPDATA:
+                    log('MAN %06X: Go.Web packet came back (traffic state %d%s)'
+                        % (man, kind & RETURNED_STATE, ', delivered' if kind & RETURNED_DELIVERED else ''))
+                else:
+                    self.returned(kind, man, data[7], data[8:])
             else:
                 log('datagram 0x%02X from the base ignored' % kind)
         except Exception:  # noqa: BLE001
@@ -292,6 +305,7 @@ class Bramble(Delivery, MailIn, MailOut, ServiceBook, Services):
             if r:
                 self.datagram(*self.sock.recvfrom(DATAGRAM_MAX))
             self.browser_answers()
+            self.goweb.answers()
             self.hook_answers()
             self.tick()
             if self.base and time.time() - last >= INBOX_SCAN_S:

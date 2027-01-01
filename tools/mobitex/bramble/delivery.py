@@ -19,12 +19,12 @@ MDP_ID_OFFSET = 3       # the datagram id in a returned MPAK's data (after the 3
 class Delivery:
     """The datagrams to the handheld (a part of Bramble)"""
 
-    def send_mpak(self, man, data, sender=MAN):
+    def send_mpak(self, man, data, sender=MAN, class_type=CT_DATA):
         if not self.base:
             log('no base yet, MPAK for %06X not sent' % man)
             return
         self.sock.sendto(bytes([MPAK_TO_BASE]) + man.to_bytes(3, 'big') + sender.to_bytes(3, 'big') +
-                         bytes([CT_DATA]) + b'\0\0\0' + data, self.base)
+                         bytes([class_type]) + b'\0\0\0' + data, self.base)
 
     def delivered(self, man, fn):
         d = os.path.join(SPOOL, 'delivered', '%06X' % man)

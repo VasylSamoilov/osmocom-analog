@@ -64,8 +64,9 @@ Build order:
    has what a RIM 950 needs on the air: FRI CFlags 4, the free-cycle window, the SBF_ACK (`--revision-info`),
    the SVP6 list length both terminals read (`--svp6-count both`, the default). Tested with RIM's SDK 2.5
    simulator (957) through a directory bridge, and on air with a real 957, which registers and exchanges mail
-   both ways, plain and encrypted. Open: calendar (CICAL); the browser on a real handheld. The 2.5
-   browser (IPPP) and the address lookup (ALP) are in Bramble (`services.py`, `blackberry.md`).
+   both ways, plain and encrypted. The 2.5 browser (IPPP), the address lookup (ALP) and the Go.Web
+   browser of software 2.1 are in Bramble (`services.py`, `goweb.py`, `blackberry.md`). Open work is
+   in section 7.
 
 Test harness: first check whether osmocom's mobile mode can do a whole ABD → ATD → MRM → ACK exchange against
 the base through the bridge; if not, grow the bridge's synthetic mobiles (`FAKE_MANS`) into a scripted terminal
@@ -130,3 +131,26 @@ Low priority:
 - After the radio repair (`blackberry-radio-repair.md`): whether the radio comes back by itself after a restart, and the
   cause of "Device Error 109".
 - `tools/mobitex/bb-desktop` with a real handheld, beginning with its `list` command.
+
+## 7. Bramble (BlackBerry gateway)
+
+Tested in the simulator only, to be tried on a real 957 (software 2.1):
+
+- Go.Web: set both gateway MANs to the mail gateway's and "Encryption Method" to "Type I" in its preferences, open
+  the start page, a link, a form, a page with pictures.
+- Contacts both ways, address book search by mail, attached texts and file names, forwarding with files, PIN messages
+  between two handhelds, the notification level.
+
+To build:
+
+- Calendar over the air (CICAL). The handheld software 2.7 has programs for it that could show in the simulator what the
+  handheld expects.
+- Handheld mail to the Internet: it ends in `spool/outbox` now; hand it to an SMTP server.
+- Attached e-mails (message/rfc822) are dropped without a note to the reader.
+- Text of PDF and Word attachments, pictures in mail. Software 2.7 has a document viewer; 2.1 and 2.5 show text only.
+- Mail text in other alphabets: it goes out as Latin-1, so Cyrillic becomes "?".
+- Go.Web: a readable answer for a handheld set to "Type II" (only logged now), which would otherwise wait without a
+  message.
+- Fax, phone, pager and voice recipients without a hook are confirmed although nothing was sent: answer with an error
+  instead?
+- An address book for the live spool, from a `.vcf` or `.csv` file.

@@ -85,6 +85,16 @@ Bramble fetches any host a handheld names, also 127.0.0.1 and addresses of the l
 handheld on the base reaches what the machine running Bramble reaches. Where that is not wanted,
 run Bramble with `BRAMBLE_WEB=0`, or where it cannot reach the local network.
 
+Web browsing with Go.Web (handheld software 2.1): its requests come to the gateway MAN beside the
+mail; pages are shown with text styles, links, lists, forms and black and white pictures (with the
+Python package Pillow), long ones cut into pages with a "More" link. In the handheld's Go.Web
+preferences set both gateway MANs to the mail gateway's (`0x0186BF` is 100031, `0x0186CF` is 100047)
+and "Encryption Method" to "Type I"; "Type II" is not supported, so everything goes over the air
+unencrypted, also what is typed into forms. `BRAMBLE_GOWEB_HOME=<URL>` is the start page (default: a
+page with a field for a web address); `BRAMBLE_WEB=0` turns it off too. `goweb.py` has the protocol
+and the converter; self-test: `python3 goweb.py --selftest` (`python3 goweb.py URL` shows the records
+of a page). Tested with RIM's simulator only.
+
 Recipients that are not e-mail: `BRAMBLE_HOOKS=<dir>` names a directory of hook programs, run
 per recipient: `<dir>/pager` (`TAP:`), `phone` (`PHN:`), `fax` (`FAX:`), `voice` (`IVR:`), if the
 file exists and is executable. Arguments: the number (and the name of a fax); the text on stdin;
