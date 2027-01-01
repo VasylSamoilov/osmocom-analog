@@ -7,6 +7,8 @@
 #include <math.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <signal.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/un.h>
 #include "../libsample/sample.h"
@@ -169,6 +171,36 @@ static void recording(void *sdr, sample_t **samples)
 	      && fabs((recorded(first) + recorded(next)) / (double)RATE - seconds) < 0.1, "both files have their part");
 	unlink(first);
 	unlink(next);
+}
+
+/* a recording that has ended because its file cannot be written: what the requests answer */
+static void recording_failed(void *sdr, sample_t **samples)
+{
+	const char *name = "test_sdr_control_full.wav", *other = "test_sdr_control_other.wav";
+	struct rlimit old, small;
+	int i;
+
+	unlink(name);
+	unlink(other);
+	signal(SIGXFSZ, SIG_IGN);
+	getrlimit(RLIMIT_FSIZE, &old);
+	small = old;
+	small.rlim_cur = 100000;
+	setrlimit(RLIMIT_FSIZE, &small);
+	check(strstr(ask("{\"op\":\"set\",\"addr\":\"sdr/rx/record.file\",\"value\":\"./test_sdr_control_full.wav\"}"), "\"ok\":true") != NULL, "a recording starts that can write 100000 bytes");
+	for (i = 0; i < 300 && !strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/record.state\"}"), "\"failed\""); i++)
+		receive(sdr, samples, 1);
+	setrlimit(RLIMIT_FSIZE, &old);
+	check(strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/record.state\"}"), "\"failed\"") != NULL, "it ends with the state failed");
+	check(strstr(ask("{\"op\":\"do\",\"addr\":\"sdr/rx/record.next_file\"}"), "has ended by an error") != NULL, "a next file is refused with that reason");
+	ask("{\"op\":\"set\",\"addr\":\"sdr/rx/record.file\",\"value\":\"\"}");
+	check(strstr(ask("{\"op\":\"set\",\"addr\":\"sdr/rx/record.file\",\"value\":\"./test_sdr_control_full.wav\"}"), "exists, give another name") != NULL, "its name is refused, the file is there");
+	check(strstr(ask("{\"op\":\"set\",\"addr\":\"sdr/rx/record.file\",\"value\":\"./test_sdr_control_other.wav\"}"), "\"ok\":true") != NULL
+	      && strstr(ask("{\"op\":\"get\",\"addr\":\"sdr/rx/record.state\"}"), "\"recording\"") != NULL, "another name records again");
+	ask("{\"op\":\"set\",\"addr\":\"sdr/rx/record.file\",\"value\":\"\"}");
+	usleep(300000);
+	unlink(name);
+	unlink(other);
 }
 
 /* a transmitter that gives the whole band, to a file; nothing is received */
@@ -336,7 +368,7 @@ static void iq_stream(void *sdr, sample_t **samples)
 int main(void)
 {
 	char file[] = "test_sdr_control.cs16", path[] = "test_sdr_control.sock";
-	char *argv[] = { "test", "--sdr-rx-file", file, "--sdr-samplerate", "240000", "--sdr-file-centre", "150000000", "--sdr-file-format", "cs16" };
+	char *argv[] = { "test", "--sdr-rx-file", file, "--sdr-samplerate", "240000", "--sdr-file-centre", "150000000", "--sdr-file-format", "cs16", "--sdr-file-loop" };
 	double rx[2] = { CENTRE - 25000.0, CENTRE + 25000.0 };
 	struct sockaddr_un a = { .sun_family = AF_UNIX };
 	sample_t *samples[2];
@@ -349,7 +381,7 @@ int main(void)
 	write_file(file);
 	sdr_config_init();
 	sdr_config_add_options();
-	if (options_command_line(9, argv, handle_options) <= 0 || sdr_configure(48000) <= 0)
+	if (options_command_line(10, argv, handle_options) <= 0 || sdr_configure(48000) <= 0)
 		return 1;
 	sdr = sdr_open(0, NULL, NULL, rx, am, 2, 0.0, 48000, BUFFER, 1.0, 5000.0, 3000.0, 0.0);
 	if (!sdr)
@@ -392,6 +424,7 @@ int main(void)
 	spectrum_stream(sdr, samples);
 	channel_stream(sdr, samples);
 	recording(sdr, samples);
+	recording_failed(sdr, samples);
 	calibration(sdr);
 
 	/* the device cannot go on */

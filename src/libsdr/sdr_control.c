@@ -572,7 +572,7 @@ static int record_apply(void *obj, const void *cfg, char *why, size_t len)
 	int rc = sdr_set_record(instance, obj != NULL, c->file);
 
 	if (rc == -EEXIST)
-		snprintf(why, len, "file: '%.150s' exists", c->file);
+		snprintf(why, len, "file: '%.150s' exists, give another name", c->file);
 	else if (rc == -EINVAL)
 		snprintf(why, len, "file: no regular file, or a format that takes no IQ samples");
 	else if (rc < 0)
@@ -596,8 +596,12 @@ static int record_next(void *obj, const void __attribute__((unused)) *args, json
 {
 	int rc = sdr_record_next(instance, obj != NULL);
 
-	if (rc < 0)
+	if (rc == -ENOENT)
 		snprintf(why, len, "no recording runs");
+	else if (rc == -EIO)
+		snprintf(why, len, "the recording has ended by an error, see state: give another name in file");
+	else if (rc < 0)
+		snprintf(why, len, "no next file (%s)", strerror(-rc));
 	return rc;
 }
 

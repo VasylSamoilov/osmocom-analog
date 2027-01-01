@@ -1474,6 +1474,6 @@ void wave_destroy_record(wave_rec_t *rec)
 	}
 	record_free(rec);
 
-	if (state != FINISH_DISK)
+	if (state != FINISH_DISK && state != FINISH_FAILED)
 		LOGP(DWAVE, LOGL_NOTICE, "*** WAVE file written.\n");
 }
