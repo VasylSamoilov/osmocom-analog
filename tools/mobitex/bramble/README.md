@@ -52,7 +52,8 @@ already has a plain mail record goes on sending through that one, not encrypted,
 is accepted on it. Bramble logs a warning for each such mail; `key_in_use` in `spool/state/<MAN>.json`
 says whether its last mail was encrypted. The record itself is not protected: whoever
 receives the downlink while it is sent has the key. An example directory is `keys.example/`
-(`abcdef.key`: a throwaway key for the demo MAN 0xABCDEF). Needs the Python package pycryptodome.
+(`abcdef.key` for the demo MAN 0xABCDEF, `ED6903.key` and `EE866E.key` of two test handhelds). These
+keys are public and protect nothing; make new ones for real mail. Needs the Python package pycryptodome.
 
 Address lookup (handheld software 2.5): `spool/addressbook.txt`, one line a person:
 `name;email;phone;fax;pager;pin;company`; the handheld searches it by name, e-mail or company.
