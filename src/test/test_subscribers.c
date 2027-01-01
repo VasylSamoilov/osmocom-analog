@@ -141,7 +141,7 @@ int main(void)
 		got = ask("{\"op\":\"hello\"}");
 		check(strstr(got, "{\"event\":\"added\",\"addr\":\"net/subscribers/5550004\",") == got
 		   && strstr(got, "\"values\":{\"number\":\"5550004\",\"state\":\"registered\",\"how\":\"attach\",\"ids\":{\"esn\":\"1\"},\"channel\":\"25\",")
-		   && strstr(got, "\"count\":1,\"heard\":true,\"call\":0,\"name\":\"\",\"note\":\"\"}}\n{\"ok\":true"), "a new phone: one added with all its values");
+		   && strstr(got, "\"count\":1,\"heard\":true,\"call\":0,\"name\":\"\",\"note\":\"\"}}\n{\"event\":\"happened\",\"addr\":\"net/subscribers.heard\","), "a new phone: one added with all its values, then that it was heard");
 		subscriber_heard("5550004", SUBSCRIBER_SEEN, "call", NULL, "26");
 		got = ask("{\"op\":\"hello\"}");
 		check(strstr(got, "{\"event\":\"changed\",\"addr\":\"net/subscribers/5550004.how\",") == got && strstr(got, "\"value\":\"call\"}")
@@ -150,6 +150,16 @@ int main(void)
 		got = ask("{\"op\":\"hello\"}");
 		check(strstr(got, "{\"event\":\"changed\",\"addr\":\"net/subscribers/5550004.state\",") == got && strstr(got, "\"value\":\"gone\"}"),
 		      "it no longer answers: told at once");
+		subscriber_heard("5550004", SUBSCRIBER_DEREGISTERED, "detach", NULL, "27");
+		got = ask("{\"op\":\"hello\"}");
+		check(strstr(got, "{\"event\":\"happened\",\"addr\":\"net/subscribers.heard\",") && strstr(got, "{\"number\":\"5550004\",\"state\":\"deregistered\",\"how\":\"detach\",\"channel\":\"27\"}"),
+		      "a phone that is heard is an event of the list");
+		subscriber_heard("5550004", SUBSCRIBER_REGISTERED, "attach", NULL, NULL);
+		ask("{\"op\":\"hello\"}");
+		subscriber_gone("5550004");
+		check(strstr(ask("{\"op\":\"hello\"}"), "\"addr\":\"net/subscribers.gone\",") != NULL, "also one that no longer answers");
+		subscriber_gone("5550004");
+		check(!strstr(ask("{\"op\":\"hello\"}"), "subscribers.gone"), "once");
 		got = ask("{\"op\":\"do\",\"addr\":\"net/subscribers/5550004.forget\"}");
 		check(strstr(got, "{\"ok\":true}\n{\"event\":\"removed\",\"addr\":\"net/subscribers/5550004\",") == got, "forgotten: removed");
 		ask("{\"op\":\"unsubscribe\",\"addr\":\"net/subscribers\"}");

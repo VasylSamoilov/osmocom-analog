@@ -218,9 +218,25 @@ static void list_get_status(void __attribute__((unused)) *obj, void *status)
 	st->file = file_name[0] ? file_name : NULL;
 }
 
+/* the events give the phone as it is in the list after them */
+static const control_field_t event_fields[] = {
+	{ .name = "number", .type = CONTROL_STRING, .offset = offsetof(info_t, number) },
+	{ .name = "state", .type = CONTROL_ENUM, .offset = offsetof(info_t, state), .choices = states },
+	{ .name = "how", .type = CONTROL_STRING, .offset = offsetof(info_t, how), .help = "what the phone sent last" },
+	{ .name = "channel", .type = CONTROL_STRING, .offset = offsetof(info_t, channel), .help = "where it was heard last" },
+	{ .name = NULL }
+};
+
+static const control_event_t list_events[] = {
+	{ .name = "heard", .help = "a phone has registered, deregistered, called or answered", .fields = event_fields },
+	{ .name = "gone", .help = "a registered phone no longer answers", .fields = event_fields },
+	{ .name = NULL }
+};
+
 static const control_component_t list = {
 	.path = list_path, .help = "phones the network has heard",
 	.status = list_fields, .status_size = sizeof(list_status_t), .get_status = list_get_status, .actions = list_actions,
+	.events = list_events,
 };
 
 /*
@@ -311,26 +327,36 @@ void subscriber_heard(const char *number, enum subscriber_state state, const cha
 	set_changed();
 	if (s->offered)
 		control_changed(&s->c);
+	control_event(&list, "heard", &s->info);
+}
+
+/* 1: it was registered */
+static int set_gone(subscriber_t *s)
+{
+	if (s->info.state != SUBSCRIBER_REGISTERED)
+		return 0;
+	s->info.state = SUBSCRIBER_GONE;
+	set_changed();
+	if (s->offered)
+		control_changed(&s->c);
+	return 1;
 }
 
 void subscriber_gone(const char *number)
 {
 	subscriber_t *s = (network[0] && number) ? find(number) : NULL;
 
-	if (!s || s->info.state != SUBSCRIBER_REGISTERED)
-		return;
-	s->info.state = SUBSCRIBER_GONE;
-	set_changed();
-	if (s->offered)
-		control_changed(&s->c);
+	if (s && set_gone(s))
+		control_event(&list, "gone", &s->info);
 }
 
 void subscribers_all_gone(void)
 {
-	const subscriber_t *s;
+	subscriber_t *s;
 
+	/* without an event for each of up to SUBSCRIBERS_MAX phones */
 	for (s = subscribers; s; s = s->next)
-		subscriber_gone(s->info.number);
+		set_gone(s);
 }
 
 int subscribers_print(void)

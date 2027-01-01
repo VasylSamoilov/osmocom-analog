@@ -196,7 +196,7 @@ The networks and pagers show their channels, `nmt/ch0` for the first one of `nmt
 | `mobitex.received` | an event for each frame received: base, type, MAN of sender and addressee, contents as in the log |
 | `dcf77/time` | with the receiver on: the last time received and its age, minutes received and with errors; event `received` once a minute |
 | `dcf77/signal` | with the receiver on: level of the input and of the carrier, quality, the second that is received; stream `wave`: what the decoder gets |
-| `<network>/subscribers` | networks whose phones tell their number (AMPS and TACS, B-Netz, C-Netz, IMTS, MPT 1327, NMT, Radiocom 2000, RTMS): how many are known and registered, the file; `forget_all` |
+| `<network>/subscribers` | networks whose phones tell their number (AMPS and TACS, B-Netz, C-Netz, IMTS, MPT 1327, NMT, Radiocom 2000, RTMS): how many are known and registered, the file; `forget_all`; the events `heard` (a phone registered, deregistered, called or answered: `number`, `state`, `how`, `channel`) and `gone` (it no longer answers) |
 | `<network>/subscribers/<number>` | a phone that was heard: `registered`, `deregistered` (switched off), `seen` (it only called or answered), `gone` (C-Netz: no longer answers); other identities by name (`ids`: `{"esn":"...","scm":"..."}`), radio channel (`channel` its name, `channel_path` its component), the moments `first_at` and `last_at` it was heard, its call; `name` and `note`, given with `describe` {`name`, `note`} (one that is left out becomes empty) and kept in the file; `forget`. A subscriber gets `added` for a phone that is heard for the first time and what has changed each time it is heard again, at once |
 
     osmo-ctl nmt watch nmt
