@@ -6,6 +6,8 @@ App.pages.home = (() => {
 
 	/* The page of a program that the tasks start */
 	function pageOf(program) {
+		if (program === SOUND) return 'sound';
+		if (program === OPERATOR) return 'phones';
 		const t = TASKS.find(x => x.program === program || (typeof x.program === 'function' && x.fields[0][3].includes(program)));
 
 		return t ? t.page : 'overview';

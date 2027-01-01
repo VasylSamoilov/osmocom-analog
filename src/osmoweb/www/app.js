@@ -372,6 +372,7 @@ function tick() {
 	Players.update();
 	Microphone.update();
 	Ringing.update();
+	ComputerSound.update();
 	if (App.dirty && App.current) {
 		App.dirty = false;
 		App.current.update();

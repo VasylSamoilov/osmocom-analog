@@ -43,21 +43,23 @@ App.pages.phones = (() => {
 	}
 
 	function callsCard(name, net) {
-		const table = keyedTable(['Call', 'State', 'Caller \u2192 called', 'Channel', 'Set up', ''], { State: 'words', 'Caller \u2192 called': 'words' });
+		const table = keyedTable(['Call', 'State', 'Caller \u2192 called', 'Channel', ''], { State: 'words', 'Caller \u2192 called': 'words' });
 		const none = el('p', { class: 'help' }, 'No call now.');
 		const answer = el('p', { class: 'answer' });
-		const buttons = {};
+		const buttons = {}, fault = ComputerSound.faultBox();
 
 		function buttonsOf(path) {
+			const computer = ComputerSound.button(name, path, false, ['from_phone', 'to_phone']);
 			const listen = el('button', { title: 'Hear both sides of the call in this browser', onclick: () => { const player = Players.ofCall(name, path); if (player.held()) player.stop(); else player.start(); changed(); } });
 			const release = el('button', { class: 'danger', onclick: () => request(name, { op: 'do', addr: path + '.release' }).then(a => showAnswer(answer, a)) }, 'Release');
 
-			return { listen: listen, node: el('div', { class: 'buttons' }, listen, release) };
+			return { listen: listen, computer: computer, node: el('div', { class: 'buttons' }, listen, computer.node, release) };
 		}
 
-		return { node: card('Calls', none, table.node, answer), update: prog => {
+		return { node: card('Calls', none, table.node, answer, fault.node), update: prog => {
 			const rows = componentsOf(prog, new RegExp('^' + net + '/calls/\\d+$'));
 
+			fault.update();
 			none.hidden = rows.length > 0;
 			table.node.hidden = !rows.length;
 			table.update(rows, path => {
@@ -65,8 +67,9 @@ App.pages.phones = (() => {
 
 				if (!buttons[path]) buttons[path] = buttonsOf(path);
 				setText(buttons[path].listen, Players.ofCall(name, path).held() ? 'Stop listening' : 'Listen');
-				return [last(path), show(raw('state')) + (raw('held') ? ', held' : '') + ', ' + show(raw('direction')), parties(prog, net, { caller: raw('caller'), called: raw('called') }),
-					show(raw('channel')) + (raw('codec') ? ', ' + raw('codec') : ''), raw('started_at') ? ageText(raw('started_at') * 1000) : '\u2013', buttons[path].node];
+				buttons[path].computer.update();
+				return [last(path), show(raw('state')) + (raw('held') ? ', held' : '') + ', ' + show(raw('direction')) + (raw('started_at') ? ', ' + ageText(raw('started_at') * 1000) : ''), parties(prog, net, { caller: raw('caller'), called: raw('called') }),
+					show(raw('channel')) + (raw('codec') ? ', ' + raw('codec') : ''), buttons[path].node];
 			});
 			for (const path of Object.keys(buttons)) {
 				if (!rows.includes(path)) delete buttons[path];

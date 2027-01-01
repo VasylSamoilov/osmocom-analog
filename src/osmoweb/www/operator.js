@@ -96,9 +96,10 @@ function operatorPanel(name) {
 	const to = el('input', { type: 'text', required: true, pattern: '[!-~]{1,32}' }), from = el('input', { type: 'text' });
 	const answer = el('span', { class: 'answer' }), sound = el('p', { class: 'answer bad' });
 	const none = el('p', { class: 'help' }, 'No call now.');
-	const table = keyedTable(['Call', 'State', 'Caller', 'Called', 'Since', ''], { State: 'state-cell', Since: 'time' });
+	const table = keyedTable(['Call', 'State', 'Caller', 'Called', 'Since', '']);
 	const ended = keyedTable(['Ended', 'Direction', 'Caller', 'Called', 'Answered for', 'Cause (Q.850)'], { Ended: 'time' });
 	const before = el('div', {}, el('h3', {}, 'Calls before'), ended.node);
+	const fault = ComputerSound.faultBox();
 	const buttons = {}, hear = {};	/* hear: calls dialled or answered here, their sound is played once they are listed */
 	const states = { setup: 'dialled', alerting: 'rings at the phone', active: 'answered', disconnect: 'over, tone' };
 
@@ -124,14 +125,16 @@ function operatorPanel(name) {
 			microphone: el('button', { onclick: () => { if (Microphone.isOpen(name, path)) Microphone.stop(); else Microphone.start(name, path); changed(); } }),
 			release: el('button', { class: 'danger', onclick: () => act(path, 'release', ringsHere(App.programs[name], path) ? { cause: REJECTED } : {}) }),
 		};
-		b.all = el('div', { class: 'buttons' }, b.answer, b.listen, b.microphone, b.release);
+		b.play = ComputerSound.button(name, path, false, ['received']);
+		b.speak = ComputerSound.button(name, path, true, ['microphone']);
+		b.all = el('div', { class: 'buttons' }, b.answer, b.listen, b.microphone, b.play.node, b.speak.node, b.release);
 		return b;
 	}
 
 	return {
 		node: el('div', {},
 			el('div', { class: 'row' }, labelled('Number', to), labelled('Caller shown to the phone', from), el('button', { class: 'primary', onclick: dial }, 'Call'), answer),
-			none, table.node, sound, before),
+			none, table.node, sound, fault.node, before),
 		update: () => {
 			const prog = App.programs[name];
 			const rows = componentsOf(prog, OPERATOR_CALL), over = prog.events.filter(e => e.addr === 'phone/calls.ended');
@@ -150,15 +153,18 @@ function operatorPanel(name) {
 				setText(b.listen, player.held() ? 'Stop listening' : 'Listen');
 				setText(b.microphone, Microphone.isOpen(name, path) ? 'Close the microphone' : 'Open the microphone');
 				b.microphone.disabled = state !== 'active';
+				b.play.update();
+				b.speak.update(state === 'active');
 				setText(b.release, ringsHere(prog, path) ? 'Refuse' : 'Release');
-				return [path.split('/').pop(), ringsHere(prog, path) ? { text: 'rings here', cls: 'state-cell warn' } : { text: states[state] || show(state), cls: 'state-cell' + (state === 'active' ? ' good' : '') },
-					v('caller'), v('called'), v(valueOf(prog, path, 'answered_at') == null ? 'started_at' : 'answered_at'), b.all];
+				return [path.split('/').pop(), ringsHere(prog, path) ? { text: 'rings here', cls: 'warn' } : { text: states[state] || show(state), cls: state === 'active' ? 'good' : '' },
+					v('caller'), v('called'), ageText((valueOf(prog, path, 'answered_at') || valueOf(prog, path, 'started_at')) * 1000), b.all];
 			});
 			for (const path of Object.keys(buttons)) {
 				if (!rows.includes(path)) delete buttons[path];
 			}
 			setText(sound, Microphone.message);
 			sound.hidden = !Microphone.message;
+			fault.update();
 			ended.update(over.map(e => String(e.number)), key => {
 				const e = over.find(x => String(x.number) === key), v = e.values;
 

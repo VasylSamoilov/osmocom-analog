@@ -22,10 +22,11 @@ without it.
 | FM radio | each station of `osmoradio`: tuning while it runs (a frequency in MHz, steps, a click into the spectrum, or a search for the next station; not with several stations; a running radio may refuse it), the spectrum of this program or of the running radio that it uses, frequency, level, signal to noise, pilot, stereo; RDS as received (name, text, PI, type, clock, traffic flags, errors), its service of traffic messages (RDS-TMC) and a table of those received, with the codes of the standard; the received audio in the browser with a level meter; receiver settings; for a sent station the RDS that is sent, changeable while it runs. The sound goes on while another page is shown, "Mute" in the header stops it; so does that of a call. |
 | Pager | send a message, the queue, what was sent and received. |
 | Phones | a phone network on one screen: at the left its channels with state, phones, received level and signal, and the phones that were heard; at the right the telephone, the calls with "Release" and "Listen" (both sides in the browser), and "Activity", the last 30 events, the newest first. Below are the phone that is open, the calls that are over with their cause, and the short messages. In a narrow window all of it is in one column. "Open" shows a phone: a name and a note for it (kept by the program with its list of phones), its identities, the orders to it (power, another channel, indicators, a short message, as far as the network has them) and what has happened with it. For NMT the short messages: send, the queue, received and delivered ones. "Telephone" dials phones and answers their calls, see "The telephone". |
+| Sound | the sound devices of the computer on which the programs run, see "Sound at the computer" |
 | Overview | all running programs, their radio, channels and counts; the programs started from the pages with their output. |
 | All values | every component of a program with its settings, status and actions; one request as JSON; the events, with those from before the page was opened (the program keeps the last 100 of each kind). |
 
-At the top of the pages FM radio, Pager, Phones and All values is the number of settings of the program that
+At the top of the pages FM radio, Pager, Phones, Sound and All values is the number of settings of the program that
 were changed and not saved. Opened, the line lists them with the value before and the value now.
 "Save the settings" writes them into the config file (`config.save`), "Undo" gives one its value
 again and "Undo all" all of them (`config.revert`). A program that was started with `--no-config` can only undo.
@@ -54,6 +55,21 @@ way; the page shows each one that runs.
 - A browser gives a microphone only to a page at `127.0.0.1` or `localhost` or over HTTPS. For another computer use the
   option `--tls` (see "HTTPS") or the tunnel of ssh, for a telephone or a tablet `--tls`. Listening works at any
   address.
+
+### Sound at the computer
+
+"Listen" and "Open the microphone" use the sound of the browser. "Play at the computer" and "Open the computer's
+microphone" use the sound devices of the computer on which the programs run, which can be another one. They are at a
+received station, at the calls of a network and at those of the telephone. The program `osmo-sound`
+(docs/CONTROL.md, "The sound devices") does it and is started by the first of these buttons.
+
+- Both can be used at the same time, but a call takes only one microphone: the second one is refused, and the page
+  shows why.
+- The head of every page shows how many sounds are played and whether the microphone is open there.
+- The page Sound has the sounds of now with their level, "Mute" and "Stop", any other sound of a program on any
+  device, and the outputs and inputs with level, "Mute" and sample rate. "The usual output" and "The usual input" are
+  used by the buttons on the other pages. "Save the settings" keeps the settings of the devices for the next start.
+- A device is open only while a sound uses it.
 
 ### The settings of a radio
 

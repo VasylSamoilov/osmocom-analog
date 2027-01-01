@@ -358,6 +358,7 @@ function receivedStation(name, path) {
 	]);
 	const traffic = trafficMessages(name, path);
 	const player = Players.of(name, path);
+	const computer = ComputerSound.button(name, path + '/receiver', false, ['audio']), fault = ComputerSound.faultBox();
 	const tuning = tuner(name, path);
 	const spectrum = spectrumView(tuning.pick, () => v('receiver.freq'));
 	const band = el('details', { open: true }, el('summary', {}, 'Spectrum, a click tunes'), spectrum.node);
@@ -372,9 +373,9 @@ function receivedStation(name, path) {
 	const settings = componentPanel(name, path + '/receiver', ['stereo', 'mono', 'soft_mute', 'afc', 'deemphasis', 'blend_stereo', 'blend_mono', 'blend_hf_mono']);
 
 	return {
-		node: el('div', { class: 'panel' }, el('h3', {}, 'Received: ' + path), tuning.node, player.node, band,
+		node: el('div', { class: 'panel' }, el('h3', {}, 'Received: ' + path), tuning.node, player.node, el('div', { class: 'row' }, computer.node), fault.node, band,
 			el('div', { class: 'columns' }, facts.node, rds.node), traffic.node, el('details', {}, el('summary', {}, 'Receiver settings'), settings.node)),
-		update: () => { tuning.update(); const from = spectrumFrom(); band.hidden = !from; spectrum.hold(band.open ? from : ''); facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); traffic.update(); settings.update(); },
+		update: () => { tuning.update(); computer.update(); fault.update(); const from = spectrumFrom(); band.hidden = !from; spectrum.hold(band.open ? from : ''); facts.update(); setText(afc, v('receiver.afc') ? 'Switch off' : 'Switch on'); afc.hidden = v('receiver.afc') == null; rds.update(); traffic.update(); settings.update(); },
 		stop: () => spectrum.drop(),
 	};
 }

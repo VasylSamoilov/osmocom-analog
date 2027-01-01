@@ -35,7 +35,9 @@ nav a.step.current b { background: var(--accent); border-color: var(--accent); c
 .tasks { list-style: none; margin: 0; padding: 0; }
 .tasks li { padding: var(--s1) 0; }
 nav .gap { width: 1px; margin: var(--s3) var(--s2); background: var(--line); }
-#playing { display: flex; gap: var(--s2); margin-left: auto; }
+#playing { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); margin-left: auto; }
+#playing .computer { display: flex; align-items: center; color: var(--accent); white-space: nowrap; }
+#playing .computer.open { color: var(--bad); font-weight: 600; }
 #playing .ringing { display: flex; align-items: center; color: var(--warn); font-weight: 600; }
 #link { flex: none; padding: 2px var(--s3); border: 1px solid currentColor; border-radius: 12px; font-size: 12px; white-space: nowrap; font-variant-numeric: tabular-nums; }
 
@@ -122,6 +124,7 @@ th.mono { font-family: inherit; font-size: 12px; }
 table.keyed .time { min-width: 250px; }
 table.keyed .state-cell { min-width: 150px; }
 table.keyed .buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--s2); }
+table.keyed .setting > input[type=text] { width: 76px; }
 table.keyed .num { text-align: right; padding-right: var(--s5); }
 table.values { table-layout: fixed; }
 table.values col.name { width: 16%; }
@@ -160,6 +163,8 @@ pre.log:empty { height: var(--control); }
 .error-box { background: var(--bad-back); border: 1px solid var(--bad); border-radius: 4px; padding: var(--s2) var(--s3); margin: 0 0 var(--s3); }
 .error-box strong { color: var(--bad); }
 .error-box pre { margin-top: var(--s1); }
+.error-box button { margin-top: var(--s2); }
+.card > .answer:empty { display: none; }
 .answer { font-family: var(--mono); font-size: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
 details > summary { cursor: pointer; padding: 6px 0; font-weight: 600; }
 
