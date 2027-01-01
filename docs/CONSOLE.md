@@ -37,6 +37,12 @@ name and note of a phone and the orders to it, the release of a call, the cancel
 sends a short message to the selected phone, Enter shows everything about the row, for a phone also what
 has happened with it. `v` changes to the page of its components and back.
 
+**The page of the radio**, key `r` on the page of any program that has one, shows both directions side by
+side from 110 columns on: gain, antenna, analog bandwidth, frequency correction and recording, each with
+what the device uses, the levels and the counters of lost samples. Below are the clock and the channels.
+In a narrower window Tab goes from one list to the next. Enter changes a setting; one that counts only at
+the start of the program is read only. On the stored correction Enter takes it into use. The page of an SDR backend opens with it.
+
 **The page of a program** has its components at the left (above, in a terminal with less than 100
 columns) and what the selected one has at the right: settings, status, actions, streams and events
 as `osmo-ctl <program> list` tells them, with their values, and the last events of the component. Below
@@ -73,6 +79,7 @@ started, or with `kill` and the process number of the overview.
 | Enter | open the program or the component; edit the setting; run the action; show the whole value |
 | `n`, `X` | start a program; stop the selected one |
 | `m`, `c` | of a pager program: a new message; take the selected one out of the queue |
+| `r` | the radio of a program, and back |
 | `a`, `s` | of a phone network: what can be done with the selected row; a short message |
 | `v` | of a pager program or a phone network: its own page, or all its components |
 | `/` | show only the components, settings and so on with a text in their name |

@@ -461,8 +461,8 @@ static void draw_column(app_t *app, const network_t *net, int first, int last, p
 
 void network_draw(app_t *app, int row, int rows)
 {
-	static const char *const keys[] = { "a", "actions", "Enter", "all of it", "Tab", "list", "v", "all values", "s", "short message", "Esc", "back", "?", "help", "q", "quit", NULL };
-	static const char *const without[] = { "a", "actions", "Enter", "all of it", "Tab", "list", "v", "all values", "Esc", "back", "?", "help", "q", "quit", NULL };
+	static const char *const keys[] = { "a", "actions", "Enter", "all of it", "Tab", "list", "v", "all values", "r", "radio", "s", "short message", "Esc", "back", "?", "help", "q", "quit", NULL };
+	static const char *const without[] = { "a", "actions", "Enter", "all of it", "Tab", "list", "v", "all values", "r", "radio", "Esc", "back", "?", "help", "q", "quit", NULL };
 	const link_t *link = app_link(app);
 	place_t place = { row, 0, rows, app->screen.cols };
 	char path[sizeof(((network_t *)0)->name) + 20];

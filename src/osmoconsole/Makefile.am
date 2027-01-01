@@ -25,6 +25,7 @@ libosmoconsole_a_SOURCES = \
 	network.c \
 	pager.c \
 	program.c \
+	radio.c \
 	radios.c \
 	show.c \
 	start.c \

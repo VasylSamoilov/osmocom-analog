@@ -21,7 +21,7 @@
 enum page { PAGE_OVERVIEW, PAGE_PROGRAM };
 
 /* What the page of a program shows */
-enum view { VIEW_COMPONENTS, VIEW_PAGER, VIEW_NETWORK };
+enum view { VIEW_OWN, VIEW_COMPONENTS, VIEW_PAGER, VIEW_NETWORK, VIEW_RADIO };
 
 /* The panel of the program page that has the keys */
 enum panel { PANEL_COMPONENTS, PANEL_VALUES };
@@ -90,7 +90,7 @@ typedef struct app {
 	char		row[NAME_MAX_BYTES];		/* the row of it that is chosen, see row_t */
 	int		row_at;
 	int		page_rows;			/* of the list that has the keys, for PgUp and PgDn */
-	int		all_values;			/* of a program that has a page of its own kind: show the components */
+	enum view	view;				/* asked for by a key, VIEW_OWN: that of its kind */
 	int		list;				/* the one of such a page that has the keys */
 	chosen_t	chosen[VIEW_LISTS];
 	input_t		filter;
@@ -115,7 +115,7 @@ int app_second(app_t *app);
 void app_told(void *arg, link_t *link, long id, const json_node_t *answer);
 /* The program that is chosen or shown, NULL: it does not run */
 link_t *app_link(const app_t *app);
-/* What is shown of that program, and what there is beside its components */
+/* What is shown of that program; its own view: that of its kind, never VIEW_OWN */
 enum view app_view(const app_t *app);
 enum view app_own_view(const link_t *link);
 /* Show the page of the program with this name */
@@ -150,6 +150,14 @@ int network_is(const link_t *link);
 void network_draw(app_t *app, int row, int rows);
 void network_key(app_t *app, enum key key, const char *text);
 void network_wants(const link_t *link, wants_t *wants, double every);
+
+/* radio.c. is: 1 if the program has a radio */
+int radio_is(const link_t *link);
+void radio_draw(app_t *app, int row, int rows);
+void radio_key(app_t *app, enum key key);
+void radio_wants(wants_t *wants, double every);
+/* Once a second: ask for the values that count time */
+void radio_second(link_t *link);
 
 /* dialog.c, dialog_draw.c, form.c */
 void dialog_close(app_t *app);

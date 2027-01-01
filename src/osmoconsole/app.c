@@ -34,14 +34,23 @@ link_t *app_link(const app_t *app)
 
 enum view app_own_view(const link_t *link)
 {
-	return network_is(link) ? VIEW_NETWORK : pager_is(link) ? VIEW_PAGER : VIEW_COMPONENTS;
+	if (network_is(link))
+		return VIEW_NETWORK;
+	if (pager_is(link))
+		return VIEW_PAGER;
+	/* a program that is only there for the radio */
+	return (!strcmp(text_of(link->hello.nodes, "kind"), "backend") && radio_is(link)) ? VIEW_RADIO : VIEW_COMPONENTS;
 }
 
 enum view app_view(const app_t *app)
 {
 	const link_t *link = app_link(app);
 
-	return (app->page == PAGE_PROGRAM && !app->all_values && link && link->ready) ? app_own_view(link) : VIEW_COMPONENTS;
+	if (app->page != PAGE_PROGRAM || !link || !link->ready)
+		return VIEW_COMPONENTS;
+	if (app->view == VIEW_RADIO && !radio_is(link))
+		return app_own_view(link);
+	return (app->view == VIEW_OWN) ? app_own_view(link) : app->view;
 }
 
 void app_status(app_t *app, int look, const char *text)
@@ -56,7 +65,8 @@ void app_open(app_t *app, const char *name)
 		return;
 	if (strcmp(app->program, name)) {
 		app->path[0] = app->row[0] = '\0';
-		app->path_at = app->row_at = app->all_values = 0;
+		app->path_at = app->row_at = 0;
+		app->view = VIEW_OWN;
 		app->list = 0;
 		memset(app->chosen, 0, sizeof(app->chosen));
 		input_set(&app->filter, "");

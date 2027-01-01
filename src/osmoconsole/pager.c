@@ -207,8 +207,8 @@ static void draw_done(app_t *app, const list_t *list, const place_t *place)
 
 void pager_draw(app_t *app, int row, int rows)
 {
-	static const char *const sender[] = { "m", "send a message", "c", "cancel", "v", "all values", "Enter", "all of it", "Tab", "list", "Esc", "back", "?", "help", "q", "quit", NULL };
-	static const char *const receiver[] = { "v", "all values", "Enter", "all of it", "Esc", "back", "?", "help", "q", "quit", NULL };
+	static const char *const sender[] = { "m", "send a message", "c", "cancel", "v", "all values", "r", "radio", "Enter", "all of it", "Tab", "list", "Esc", "back", "?", "help", "q", "quit", NULL };
+	static const char *const receiver[] = { "v", "all values", "r", "radio", "Enter", "all of it", "Esc", "back", "?", "help", "q", "quit", NULL };
 	const link_t *link = app_link(app);
 	place_t place = { .row = row, .cols = app->screen.cols };
 	pager_t pager;

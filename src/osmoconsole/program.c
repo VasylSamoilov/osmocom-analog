@@ -208,8 +208,8 @@ static places_t place_panels(const screen_t *screen, int row, int rows)
 
 static void draw_components(app_t *app, int row, int rows)
 {
-	static const char *const with_own[] = { "v", "own page", "Enter", "edit", "Tab", "panel", "/", "filter", ":", "request", "S", "save", "Esc", "back", "?", "help", "q", "quit", NULL };
-	const char *const *keys = with_own + 2;
+	static const char *const with_own[] = { "v", "own page", "r", "radio", "Enter", "edit", "Tab", "panel", "/", "filter", ":", "request", "S", "save", "Esc", "back", "?", "help", "q", "quit", NULL };
+	const char *const *keys = with_own + 4;
 	const link_t *link = app_link(app);
 	const places_t places = place_panels(&app->screen, row, rows);
 	component_t **shown, *component;
@@ -219,6 +219,8 @@ static void draw_components(app_t *app, int row, int rows)
 
 	if (link && link->ready && app_own_view(link) != VIEW_COMPONENTS)
 		keys = with_own;
+	else if (link && link->ready && radio_is(link))
+		keys = with_own + 2;
 	draw_keys(&app->screen, app->screen.rows - 1, keys);
 	if (!link || !link->ready) {
 		screen_put(&app->screen, row + 1, 2, app->screen.cols - 2, 0, !link ? "This program does not run." : link->reason[0] ? link->reason : "Connecting");
@@ -243,6 +245,7 @@ void program_draw(app_t *app, int row, int rows)
 	switch (app_view(app)) {
 	case VIEW_PAGER: pager_draw(app, row, rows); break;
 	case VIEW_NETWORK: network_draw(app, row, rows); break;
+	case VIEW_RADIO: radio_draw(app, row, rows); break;
 	default: draw_components(app, row, rows); break;
 	}
 }
@@ -281,6 +284,7 @@ void program_wants(const app_t *app, wants_t *wants)
 	switch (app_view(app)) {
 	case VIEW_PAGER: pager_wants(app_link(app), wants, SHOWN_EVERY); break;
 	case VIEW_NETWORK: network_wants(app_link(app), wants, SHOWN_EVERY); break;
+	case VIEW_RADIO: radio_wants(wants, SHOWN_EVERY); break;
 	default:
 		if (app->path[0])
 			wants_add(wants, SHOWN_EVERY, app->path, "");
@@ -312,8 +316,12 @@ void program_second(app_t *app)
 		return;
 	program_describe(link);
 	if (app_view(app) != VIEW_COMPONENTS) {
-		if (app_view(app) == VIEW_PAGER && !is_asked(link, ASK_VALUES))
+		if (is_asked(link, ASK_VALUES))
+			return;
+		if (app_view(app) == VIEW_PAGER)
 			pager_second(app, link);
+		else if (app_view(app) == VIEW_RADIO)
+			radio_second(link);
 		return;
 	}
 	if (component && has_ticks(component) && !is_asked(link, ASK_VALUES))
@@ -398,6 +406,15 @@ static void save(app_t *app, link_t *link)
 		app_asked(app, FOR_SAVE, "config.save", link_ask_simple(link, ASK_USER, "do", "config.save"));
 }
 
+/* Show this of the program, or again the page of its kind when that is shown already */
+static void change_view(app_t *app, enum view view)
+{
+	app->view = (app->view == view) ? VIEW_OWN : view;
+	app->panel = PANEL_COMPONENTS;
+	app->list = 0;
+	memset(app->chosen, 0, sizeof(app->chosen));
+}
+
 void program_key(app_t *app, enum key key, const char *text)
 {
 	link_t *link = app_link(app);
@@ -408,6 +425,8 @@ void program_key(app_t *app, enum key key, const char *text)
 	if (key == KEY_ESC) {
 		if (view == VIEW_COMPONENTS)
 			go_back(app);
+		else if (app->view == VIEW_RADIO)
+			change_view(app, VIEW_RADIO);
 		else
 			app->page = PAGE_OVERVIEW;
 		return;
@@ -418,11 +437,13 @@ void program_key(app_t *app, enum key key, const char *text)
 		dialog_line(app);
 		return;
 	}
-	if (view != VIEW_COMPONENTS && !(key == KEY_CHAR && (text[0] == 'v' || text[0] == 'S'))) {
+	if (view != VIEW_COMPONENTS && !(key == KEY_CHAR && (text[0] == 'v' || text[0] == 'r' || text[0] == 'S'))) {
 		if (view == VIEW_PAGER)
 			pager_key(app, key, text);
-		else
+		else if (view == VIEW_NETWORK)
 			network_key(app, key, text);
+		else
+			radio_key(app, key);
 		return;
 	}
 	if (key == KEY_TAB || key == KEY_BACK_TAB)
@@ -431,10 +452,10 @@ void program_key(app_t *app, enum key key, const char *text)
 		dialog_filter(app);
 	else if (key == KEY_CHAR && text[0] == 'S')
 		save(app, link);
-	else if (key == KEY_CHAR && text[0] == 'v' && app_own_view(link) != VIEW_COMPONENTS) {
-		app->all_values = !app->all_values;
-		app->panel = PANEL_COMPONENTS;
-	}
+	else if (key == KEY_CHAR && text[0] == 'r' && radio_is(link))
+		change_view(app, VIEW_RADIO);
+	else if (key == KEY_CHAR && text[0] == 'v' && app_own_view(link) != VIEW_COMPONENTS)
+		change_view(app, VIEW_COMPONENTS);
 	if (key == KEY_CHAR)
 		return;
 	count = list_components(app, link, &shown);
