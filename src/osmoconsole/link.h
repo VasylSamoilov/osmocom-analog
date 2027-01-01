@@ -4,6 +4,7 @@
 #define _OSMOCONSOLE_LINK_H
 
 #include <poll.h>
+#include <time.h>
 #include "../libconsole/buffer.h"
 #include "../libconsole/lines.h"
 #include "../libcontrol/json.h"
@@ -68,6 +69,8 @@ typedef void (*link_told_t)(void *arg, link_t *link, long id, const json_node_t 
 
 /* The clock of retry_at and since (s) */
 double link_time(void);
+/* The second of the clock. time() tells the one before for some ms after it has begun. */
+time_t link_second(void);
 
 link_t *link_new(const char *name, int tcp);
 void link_free(link_t *link);

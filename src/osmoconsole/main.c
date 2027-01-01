@@ -245,8 +245,8 @@ static int serve(app_t *app, loop_t *loop)
 	if (read_keys(app, loop, loop->fds[0].revents) < 0)
 		return -1;
 	changed |= links_check(&app->links);
-	if (time(NULL) != loop->second) {
-		loop->second = time(NULL);
+	if (link_second() != loop->second) {
+		loop->second = link_second();
 		app_second(app);
 		changed = 1;
 	}

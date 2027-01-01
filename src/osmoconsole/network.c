@@ -172,7 +172,7 @@ static void add_since(words_t *out, const component_t *component, const char *na
 	long seconds;
 
 	if (value && value->type == JSON_NUMBER) {
-		seconds = (long)difftime(time(NULL), (time_t)strtod(value->text, NULL));
+		seconds = (long)difftime(link_second(), (time_t)strtod(value->text, NULL));
 		if (seconds < 0)
 			seconds = 0;
 		snprintf(text, sizeof(text), "%ld:%02ld", seconds / 60, seconds % 60);

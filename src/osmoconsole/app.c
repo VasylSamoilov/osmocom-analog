@@ -115,7 +115,7 @@ static void add_program(words_t *out, const app_t *app)
 static void draw_header(app_t *app)
 {
 	const int cols = app->screen.cols;
-	const time_t now = time(NULL);
+	const time_t now = link_second();
 	char left[TEXT_MAX_BYTES] = "", right[80];
 	words_t words = { left, sizeof(left), 0 };
 	struct tm tm;
